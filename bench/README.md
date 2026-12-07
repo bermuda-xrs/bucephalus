@@ -4,7 +4,7 @@
 
 `bench/` is how this project measures itself: the G1 mechanism ablation, the
 skill gate's paired trials, the noise floor, the harness-tax ladder. It is not
-a suite bundled for users, and it is not a general benchmark. The four tasks
+a suite bundled for users, and it is not a general benchmark. The five tasks
 in `bench/tasks/` are **examples of the shape**, and its own README says so.
 
 ## The product ships empty, on purpose
@@ -46,7 +46,7 @@ suite must include tasks the thing under test should NOT help with.
 | `inventory.py` | FINDINGS 1.25 as a query: what has ever run for real |
 | `report.py`, `coverage.py`, `nextstep.py` | read-only reporting over the record |
 | `measurement.py` | `open_measurement`, which makes isolation a declared value rather than a default |
-| `tasks/` | four example tasks and the format they follow |
+| `tasks/` | five example tasks and the format they follow |
 | `suites/archive/`, `tasks/archive/` | the retired aerospace suite. Every published result remains reproducible from it; see FINDINGS 1.13 for why it was retired |
 
 ## One run over many machines

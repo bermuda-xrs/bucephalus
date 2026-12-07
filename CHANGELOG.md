@@ -10,6 +10,18 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Docs say what the code does - 2026-12-08 (no HARNESS_VERSION change: docs and console copy only)
+
+- README: the console menus are Workspace, Settings and System; `/health`, the page and its assets are open on
+  loopback and the token also comes as `X-Bucephalus-Token` or `?token=`; the TUI exists (`bucephalus tui`);
+  Telegram approvals work through the bot's buttons; install is from source (nothing on PyPI); the POSIX limits run
+  in CI on Ubuntu and macOS VMs.
+- KICKSTART: no hard-coded test or invariant counts; `--profile` belongs to the bench scripts, not the CLI; the
+  calibration runs on the eval split, as README says.
+- bench READMEs count five example tasks.
+- Console: channel and webhook pages name the real limits (smaller budget, fewer tools) and the approval buttons;
+  Settings says the Config page can rewrite the config; every doc on the Docs page is marked frozen or live.
+
 ## No ring around the cursor - 2026-11-29 (no HARNESS_VERSION change: console only)
 
 - The lens that follows the pointer no longer draws a white ring at its edge.
