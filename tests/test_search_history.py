@@ -349,5 +349,5 @@ def test_the_tools_prompt_text_is_unchanged():
     from agent.execute.tools import default_registry
 
     spec = default_registry().get("search_history")
-    assert spec.description == "search goals and answers from earlier sessions"
+    assert spec.description == "search goals, answers and actions from earlier sessions"
     assert sorted(spec.schema["properties"]) == ["limit", "offset", "query"]

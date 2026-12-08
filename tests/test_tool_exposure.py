@@ -186,7 +186,7 @@ def test_a_real_delegated_child_gets_the_narrowed_policy(tmp_path):
     policy = ctx.tool_policy(result.child_task_id)
     assert "git_push" in policy.denied, "the parent's denial is inherited"
     assert "memory_write" in policy.denied, "and the child defaults are added"
-    assert "delegate" in policy.denied
+    assert "memory_consolidate" in policy.denied
 
     opened = ctx.conn.execute(
         "SELECT payload_json FROM events WHERE task_id=? AND type='delegation.opened'",

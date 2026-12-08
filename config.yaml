@@ -13,7 +13,6 @@ backends:
     cache_write_per_mtok: 6.25      # ~1.25x input, 5-minute TTL
     context_window: 1000000         # advertised maximum
     usable_context_window: 200000   # what M3.4 budgets against; see the ceiling note
-    can_parallel: true
     trust_tier: cloud
     effort: "high"                  # low|medium|high|xhigh|max
     thinking: "adaptive"            # adaptive|disabled  (disabled only at effort<=high)
@@ -30,7 +29,6 @@ backends:
     cache_write_per_mtok: 3.75
     context_window: 1000000
     usable_context_window: 200000
-    can_parallel: true
     trust_tier: cloud
     effort: "low"                   # narrow job, no need to burn tokens
     thinking: "adaptive"
@@ -64,8 +62,6 @@ backends:
     cache_write_per_mtok: 0.0
     context_window: 131072
     usable_context_window: 32768    # CPU inference: long prompts cost wall-clock
-    can_parallel: false
-    speculative_decoding: false     # no drafter ships with Granite
     thinking: "disabled"            # CPU-only here; see 0.1b
     accepts_temperature: true
     max_output_tokens: 2048
@@ -82,7 +78,6 @@ backends:
     cache_write_per_mtok: 0.0
     context_window: 131072
     usable_context_window: 16384
-    can_parallel: false
     thinking: "disabled"            # OFF — output tokens are wall-clock here
     max_output_tokens: 1024         # hard cap against runaway generation
     accepts_temperature: true
@@ -109,7 +104,6 @@ limits:
   context_fill_ratio: 0.28          # HARD CAP — see M3.4
   default_task_budget_usd: 0.50
   default_task_budget_seconds: 600
-  max_refinement_iterations: 6
   max_steps: 24
   delegation_min_isolated_tokens: 1000
 
@@ -137,7 +131,6 @@ gate:
   min_discordant_pairs: 10
 
 autonomy:                           # M13
-  mode: "plan_then_run"             # plan_then_run | interactive | manual
   plan_required: true               # no execution without an approved plan
   auto_review: true                 # reviewer agent handles USER-tier boundaries
   auto_review_backend: "review"     # MUST differ from the executing backend
@@ -149,8 +142,6 @@ ui:
   theme: "./themes/default.toml"
   banner_art: "./assets/banner.ans"
   # background_image: "./my-background.png"    # web/desktop surfaces only; or set one in Settings
-  background_opacity: 0.15
-  spinner: "braille"
 
 channels:                           # A4 — inbound message channels
   telegram:

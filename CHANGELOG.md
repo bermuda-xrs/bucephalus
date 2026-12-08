@@ -10,6 +10,18 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Phantom names and dead keys out - 2026-12-08 (HARNESS_VERSION 25)
+
+- Prompts: `search_history` says it finds goals, answers and actions; the planner's `action_mode` is `direct` or
+  `code` (`delegate` did nothing). Stored plans that say `delegate` still load.
+- `delegate` and `clarify` leave the child, channel and schedule deny-lists: no tool has either name.
+- Config keys nothing read are gone: `autonomy.mode`, `limits.max_refinement_iterations` (also off the Config
+  page), `ui.background_opacity`, `ui.spinner`, and each backend's `can_parallel` and `speculative_decoding`. A
+  config that still sets one gets the unknown-key note, by name.
+- `policy.md`: the reviewer may approve `edit_file`, `apply_patch` and `edit_lines` under the same rules as
+  `write_file` (in scope, never untrusted arguments, reversible); `run_command` still goes to a human. The trusted
+  tier names only `git_push`, the one tool there.
+
 ## Small fixes found by the feature review - 2026-12-08 (no HARNESS_VERSION change: bench, config and console)
 
 - `bench/nextstep.py` names the suite in every command it hands out (from the ledger, or `<suite>` until there is

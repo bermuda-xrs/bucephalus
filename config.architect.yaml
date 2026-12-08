@@ -56,7 +56,6 @@ limits:
   max_steps: 12
 
 autonomy:
-  mode: "plan_then_run"
   plan_required: true
   auto_review: true
   auto_review_backend: "review"

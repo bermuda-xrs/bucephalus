@@ -72,7 +72,6 @@ backends:
     cache_write_per_mtok: 0.0
     context_window: 131072
     usable_context_window: 16384
-    can_parallel: false
     thinking: "disabled"
     accepts_temperature: true
     max_output_tokens: 512
@@ -90,7 +89,6 @@ backends:
     cache_write_per_mtok: 0.0
     context_window: 131072
     usable_context_window: 8192
-    can_parallel: false
     thinking: "disabled"
     accepts_temperature: true
     max_output_tokens: 128
@@ -115,7 +113,6 @@ limits:
   context_fill_ratio: 0.28
   default_task_budget_usd: 0.0
   default_task_budget_seconds: 1800
-  max_refinement_iterations: 2
   max_steps: 10
   delegation_min_isolated_tokens: 1000
 
@@ -130,7 +127,6 @@ gate:
   min_lift_pp: 5.0
 
 autonomy:
-  mode: "plan_then_run"
   plan_required: false
   auto_review: true
   auto_review_backend: "review"
@@ -142,4 +138,3 @@ autonomy:
 ui:
   theme: "./themes/default.toml"
   banner_art: "./assets/banner.ans"
-  spinner: "braille"

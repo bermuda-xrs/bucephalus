@@ -8,8 +8,6 @@ class ToolNotExposed(RuntimeError):
 
 
 CHILD_DENIED = frozenset({
-    "delegate",
-    "clarify",
     "memory_write",
     "memory_consolidate",
 })
