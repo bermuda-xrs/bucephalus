@@ -13,7 +13,7 @@ import yaml
 
 PHRASE = "apply config"
 TENFOLD = 10
-LIMITS = {"max_steps": int, "max_refinement_iterations": int, "max_parallel_tools": int,
+LIMITS = {"max_steps": int, "max_parallel_tools": int,
           "default_task_budget_seconds": int, "default_task_budget_usd": float,
           "delegation_min_isolated_tokens": int, "context_fill_ratio": float}
 NO_TENFOLD = {"context_fill_ratio", "delegation_min_isolated_tokens"}

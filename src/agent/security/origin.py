@@ -18,7 +18,6 @@ SCHEDULE_DENIED = frozenset({
     "append_to_outbox",
     "memory_write",
     "memory_consolidate",
-    "delegate",
 })
 
 CHANNEL_DENIED = frozenset({
@@ -27,7 +26,6 @@ CHANNEL_DENIED = frozenset({
     "append_to_outbox",
     "memory_write",
     "memory_consolidate",
-    "delegate",
 })
 
 CHANNEL_BUDGET_FRACTION = 0.2

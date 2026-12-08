@@ -40,7 +40,6 @@ backends:
     cache_write_per_mtok: 0.0
     context_window: 131072
     usable_context_window: 16384    # CPU inference: long prompts cost wall clock
-    can_parallel: false
     thinking: "disabled"            # a 3B that reasons for 2000 tokens is slower
     accepts_temperature: true
     max_output_tokens: 512
@@ -58,7 +57,6 @@ backends:
     cache_write_per_mtok: 0.0
     context_window: 131072
     usable_context_window: 8192
-    can_parallel: false
     thinking: "disabled"
     accepts_temperature: true
     max_output_tokens: 128          # it only emits VERDICT + BECAUSE
@@ -84,7 +82,6 @@ limits:
   context_fill_ratio: 0.28
   default_task_budget_usd: 0.0      # nothing here costs money
   default_task_budget_seconds: 1800 # ...but it costs a LOT of wall clock
-  max_refinement_iterations: 2
   # 6 was a step budget masquerading as difficulty: 11 of 30 tasks never
   # reached a single verification. Reading inputs, writing a program,
   # recovering from one syntax error and emitting a final does not fit in 6.
@@ -134,7 +131,6 @@ gate:
 # adding information and makes the p-value anti-conservative.
 
 autonomy:
-  mode: "plan_then_run"
   plan_required: false              # a 3B planner is not worth the wall clock
   auto_review: true
   auto_review_backend: "review"     # granite4.1:8b, different from the executor
@@ -155,4 +151,3 @@ autonomy:
 ui:
   theme: "./themes/default.toml"
   banner_art: "./assets/banner.ans"
-  spinner: "braille"

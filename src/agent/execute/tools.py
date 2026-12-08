@@ -878,7 +878,7 @@ def default_registry() -> ToolRegistry:
             side_effecting=False,
             max_arg_taint=Taint.UNTRUSTED,
             output_taint=Taint.UNTRUSTED,
-            description="search goals and answers from earlier sessions",
+            description="search goals, answers and actions from earlier sessions",
         )
     )
     r.register(

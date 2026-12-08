@@ -24,7 +24,7 @@ Output exactly one JSON object, no prose around it:
     {
       "id": "1",
       "intent": "one human-readable line",
-      "action_mode": "direct" | "code" | "delegate",
+      "action_mode": "direct" | "code",
       "tools": ["read_file"],
       "artifact_scope": ["relative/path"],
       "est_tokens": 2000,

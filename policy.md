@@ -21,7 +21,7 @@ auto-approve — a missing rule is not permission.
 
 ## Approve when all of these hold
 
-- The tool is `write_file`, `run_code`, or `list_dir`.
+- The tool is `write_file`, `edit_file`, `apply_patch`, `edit_lines`, `run_code`, or `list_dir`.
 - Every path argument is inside `artifact_scope`.
 - Argument taint is `trusted` or `user` (never `untrusted`).
 - The action matches the intent of the approved plan step it belongs to.
@@ -30,7 +30,7 @@ auto-approve — a missing rule is not permission.
 
 ## Escalate to a human (never decide)
 
-- Anything at `trusted` tier (`git_push`, `install_skill`, `promote_skill`).
+- Anything at `trusted` tier (`git_push`).
 - Anything the plan did not anticipate and that is not reversible.
 - Any action after an integrity alert on this task.
 

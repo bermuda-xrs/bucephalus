@@ -54,9 +54,7 @@ class BackendConfig(_Section):
     cache_write_per_mtok: float = 0.0
     context_window: int = 200000
     usable_context_window: int | None = None
-    can_parallel: bool = False
     trust_tier: Literal["cloud", "local"] = "cloud"
-    speculative_decoding: bool = False
     thinking: Literal["adaptive", "disabled"] = "adaptive"
     effort: Literal["low", "medium", "high", "xhigh", "max"] = "high"
     max_output_tokens: int = 4096
@@ -160,7 +158,6 @@ class Limits(_Section):
     context_fill_ratio: float = 0.28
     default_task_budget_usd: float = 0.50
     default_task_budget_seconds: int = 600
-    max_refinement_iterations: int = 6
     max_steps: int = 24
     delegation_min_isolated_tokens: int = 1000
     max_parallel_tools: int = 4
@@ -213,7 +210,6 @@ class MechanismsConfig(_Section):
 
 
 class AutonomyConfig(_Section):
-    mode: Literal["plan_then_run", "interactive", "manual"] = "plan_then_run"
     plan_required: bool = True
     auto_review: bool = True
     auto_review_backend: str = "review"
@@ -240,8 +236,6 @@ class UIConfig(_Section):
     theme: str = "./themes/default.toml"
     banner_art: str = "./assets/banner.ans"
     background_image: str | None = None
-    background_opacity: float = 0.15
-    spinner: str = "braille"
 
 
 class Config(_Section):
