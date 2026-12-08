@@ -10,6 +10,18 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Small fixes found by the feature review - 2026-12-08 (no HARNESS_VERSION change: bench, config and console)
+
+- `bench/nextstep.py` names the suite in every command it hands out (from the ledger, or `<suite>` until there is
+  one), and the calibration runs on that suite's eval split instead of the archived `aero_calc`. `measure.ps1` takes
+  `-Suite` and checks `<root>/.measurement.lock`, the lock `runlock` takes.
+- `/theme` serves the theme `ui.theme` names, falling back to the packaged one; the root `assets/banner.ans` (pre-rename
+  art) is now the packaged banner, so the CLI, TUI and console show the same one.
+- `config.yaml` no longer names a background image that does not exist.
+- `config.openai.yaml` keeps its own database and anchor (`agent.openai.db`, `anchor/chain.openai.anchor`), so its
+  runs cannot mix with the Ollama ones.
+- `pyproject.toml`: the "pinned sandbox library" note sits on `sympy`, the pinned one.
+
 ## Docs say what the code does - 2026-12-08 (no HARNESS_VERSION change: docs and console copy only)
 
 - README: the console menus are Workspace, Settings and System; `/health`, the page and its assets are open on

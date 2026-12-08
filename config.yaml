@@ -148,7 +148,7 @@ autonomy:                           # M13
 ui:
   theme: "./themes/default.toml"
   banner_art: "./assets/banner.ans"
-  background_image: "./assets/bg.png"    # web/desktop surfaces only
+  # background_image: "./my-background.png"    # web/desktop surfaces only; or set one in Settings
   background_opacity: 0.15
   spinner: "braille"
 

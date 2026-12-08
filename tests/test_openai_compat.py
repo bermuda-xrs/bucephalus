@@ -255,6 +255,8 @@ def test_the_configs_differ_only_where_they_are_meant_to():
     for key in ("limits", "gate", "autonomy", "active_local_tier",
                 "compress_observations_over_tokens"):
         assert a[key] == b[key], f"{key} differs"
+    for key in ("db_path", "anchor_path"):
+        assert a[key] != b[key], f"{key} is shared, so the two adapters' runs would mix"
 
 
 def test_a_streamed_native_tool_call_becomes_the_action_the_loop_reads():
