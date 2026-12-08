@@ -55,8 +55,8 @@
 # ###########################################################################
 # ---------------------------------------------------------------------------
 
-db_path: "./agent.local.db"
-anchor_path: "./anchor/chain.local.anchor"
+db_path: "./agent.openai.db"
+anchor_path: "./anchor/chain.openai.anchor"
 skills_path: "./skills_store"
 
 backends:

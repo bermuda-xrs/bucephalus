@@ -2,6 +2,7 @@
 #
 #   .\measure.ps1 status      where things stand and what may run next
 #   .\measure.ps1 next        run the next step IF the gates allow it
+#                             (-Suite <name> until the ledger records one)
 #   .\measure.ps1 watch       tail the running step
 #   .\measure.ps1 stop        stop the running step (the ledger keeps the work)
 #
@@ -22,7 +23,10 @@ param(
     [string]$Command = "status",
 
     # The calibration needs a skill id; ignored by every other step.
-    [string]$SkillId = ""
+    [string]$SkillId = "",
+
+    # The suite to measure, until the ledger records one.
+    [string]$Suite = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -35,7 +39,7 @@ if (-not $py) { $py = "python" }
 
 $env:PYTHONUTF8 = "1"
 $runs = Join-Path $here "runs"
-$lock = Join-Path $runs ".measurement.lock"
+$lock = Join-Path $here ".measurement.lock"
 $log = Join-Path $runs "measure.log"
 
 function Get-RunningStep {
@@ -130,6 +134,14 @@ switch ($Command) {
                 exit 2
             }
             $cmd = $cmd -replace "<skill_id>", $SkillId
+        }
+
+        if ($cmd -match "<suite>") {
+            if (-not $Suite) {
+                Write-Host "This step needs -Suite: .\measure.ps1 next -Suite <name>" -ForegroundColor Yellow
+                exit 2
+            }
+            $cmd = $cmd -replace "<suite>", $Suite
         }
 
         $argv = $cmd -split "\s+"

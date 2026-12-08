@@ -39,7 +39,8 @@ def read_ledger(path: Path) -> tuple[dict, dict]:
 
 def assess(runs_dir: Path, n_tasks: int = 30) -> dict:
     ledger = runs_dir / "noise-floor.json.partial.jsonl"
-    _, rows = read_ledger(ledger)
+    sig, rows = read_ledger(ledger)
+    suite = sig.get("suite") or "<suite>"
     noise = _load(runs_dir / "noise-floor.json")
     cal = _load(runs_dir / "calibration.json")
 
@@ -64,7 +65,7 @@ def assess(runs_dir: Path, n_tasks: int = 30) -> dict:
             proceed=True,
             next_command=(
                 "python bench/noise.py --config config.local.yaml "
-                "--profile local --runs 1 --resume --out runs/noise-floor.json"),
+                f"--profile local --suite {suite} --runs 1 --resume --out runs/noise-floor.json"),
             note=(f"{done}/{n_tasks} tasks measured, {passed} passed so far "
                   f"({rate:.0%}). Nothing to decide until pass 1 completes."),
         )
@@ -96,7 +97,7 @@ def assess(runs_dir: Path, n_tasks: int = 30) -> dict:
             proceed=True,
             next_command=(
                 "python bench/noise.py --config config.local.yaml "
-                f"--profile local --runs {TOTAL_PASSES} --resume "
+                f"--profile local --suite {suite} --runs {TOTAL_PASSES} --resume "
                 "--out runs/noise-floor.json"),
             note=(f"Pass rate {rate:.1%} is inside the band. "
                   f"{passes_done} of {TOTAL_PASSES} passes complete."),
@@ -134,13 +135,12 @@ def assess(runs_dir: Path, n_tasks: int = 30) -> dict:
             proceed=True,
             next_command=(
                 "python bench/run.py --config config.local.yaml --profile "
-                "local paired <skill_id> --suite aero_calc --resume "
+                f"local paired <skill_id> --suite {suite} --split eval --resume "
                 "--out runs/calibration.json"),
             note=(f"{flaky} flaky, within the limit of {limit}. Run the "
-                  "calibration skill on ALL 30 as a positive control on the "
-                  "instrument. Check the upper bound first: "
-                  "python bench/coverage.py --skill "
-                  "examples/skills/aero_units_discipline.md"),
+                  "calibration skill on the eval split as a positive control on "
+                  "the instrument. Check the upper bound first with "
+                  "bench/coverage.py --skill <the skill file>."),
         )
         return state
 

@@ -1167,11 +1167,12 @@ def create_app(ctx: AgentContext) -> FastAPI:
 
     @app.get("/theme")
     def get_theme() -> dict:
+        from ..cli import _asset
         from ..tui.theme import banner_text, load
 
-        pkg = Path(__file__).resolve().parents[1]
-        t = load(pkg / "themes" / "default.toml", pkg)
-        return {"colors": t["colors"], "banner": banner_text(t, pkg, glyphs=True)}
+        t = load(_asset(ctx.config.ui.theme, ctx) or "")
+        t["banner_path"] = str(_asset(t["banner_path"], ctx) or "")
+        return {"colors": t["colors"], "banner": banner_text(t, glyphs=True)}
 
     @app.get("/background")
     def get_background():

@@ -106,6 +106,20 @@ def test_the_theme_route_serves_the_theme_files_colours_and_banner(plane):
     assert theme["banner"] == art, "the banner is not the theme's banner"
 
 
+def test_the_theme_route_reads_the_configured_theme(ctx, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from agent.control.server import create_app
+
+    (tmp_path / "mine.toml").write_text('[colors]\ndanger = "#123456"\n', encoding="utf-8")
+    ctx.config.ui.theme = str(tmp_path / "mine.toml")
+    app = create_app(ctx)
+    c = TestClient(app, base_url="http://127.0.0.1")
+    theme = c.get("/theme", headers={"Authorization": "Bearer " + app.state.token}).json()
+    assert theme["colors"]["danger"] == "#123456"
+    assert "BUCEPHALUS" in theme["banner"] or "B  U  C" in theme["banner"]
+
+
 def test_the_console_compares_plans_against_statuses_the_planner_writes():
     planner = (Path(__file__).resolve().parents[1] / "src" / "agent" / "plan"
                / "planner.py").read_text(encoding="utf-8")

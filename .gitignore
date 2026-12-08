@@ -14,6 +14,8 @@ dist/
 .token_calibration.json
 work/
 agent.local.db
+agent.openai.db
+anchor/chain.openai.anchor
 anchor/chain.local.anchor
 agent.local.db-wal
 agent.local.db-shm

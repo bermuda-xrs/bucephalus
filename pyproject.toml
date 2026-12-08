@@ -12,13 +12,13 @@ dependencies = [
     "pyyaml>=6.0",
     "fastapi>=0.110",
     "uvicorn>=0.29",
-    "sympy==1.13.3",
-  # A8 - the TUI. Python-only, no new runtime.
-  "textual>=0.80",          # SANDBOX LIBRARY, pinned: model-written
+    "sympy==1.13.3",          # SANDBOX LIBRARY, pinned: model-written
                               # code imports it. See TOOLSET_VERSION -
                               # an unpinned version would let two runs
                               # import different code under one
                               # toolset version.
+  # A8 - the TUI. Python-only, no new runtime.
+  "textual>=0.80",
     "rich>=13.0",             # readable CLI output
     "platformdirs>=4.0",      # state paths once installed
 ]

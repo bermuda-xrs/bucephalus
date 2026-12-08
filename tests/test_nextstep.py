@@ -131,3 +131,33 @@ def test_all_runs_done_but_no_report_says_so(tmp_path):
     assert s["proceed"] is False
     assert "report missing" in s["phase"]
     assert "--resume" in s["note"]
+
+
+def _noise_parser():
+    spec = importlib.util.spec_from_file_location("bench_noise_args", ROOT / "bench" / "noise.py")
+    src = spec.loader.get_source(spec.name)
+    return "--suite" in src and 'required=True' in src.split('"--suite"', 1)[1].split(")", 1)[0]
+
+
+def test_every_handed_out_command_names_a_suite(tmp_path):
+    assert _noise_parser()
+    s = ns.assess(tmp_path)
+    assert "--suite <suite>" in s["next_command"]
+    _ledger(tmp_path, _rows(10, 1), sig={"suite": "mine"})
+    assert "--suite mine" in ns.assess(tmp_path)["next_command"]
+    _ledger(tmp_path, _rows(30, 15), sig={"suite": "mine"})
+    assert "--suite mine" in ns.assess(tmp_path)["next_command"]
+
+
+def test_the_calibration_runs_on_the_eval_split_of_the_measured_suite(tmp_path):
+    rows = _rows(30, 15) + _rows(30, 15, run=1) + _rows(30, 15, run=2)
+    _ledger(tmp_path, rows, sig={"suite": "mine"})
+    (tmp_path / "noise-floor.json").write_text(json.dumps({"flaky": 0, "n_tasks": 30}), encoding="utf-8")
+    s = ns.assess(tmp_path)
+    assert "--suite mine --split eval" in s["next_command"] and "aero_calc" not in s["next_command"]
+
+
+def test_measure_ps1_takes_the_suite_and_checks_the_lock_runlock_uses():
+    text = (ROOT / "measure.ps1").read_text(encoding="utf-8")
+    assert "[string]$Suite" in text and '"<suite>"' in text
+    assert 'Join-Path $here ".measurement.lock"' in text and 'Join-Path $runs ".measurement.lock"' not in text
