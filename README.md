@@ -14,8 +14,10 @@ Everything here exists to keep that measurement honest.
 
 ## Install
 
+Not on PyPI yet (0.1.0 is unreleased). From a source checkout:
+
 ```bash
-pip install bucephalus
+pip install -e .        # or .\setup.ps1 on Windows
 ```
 
 State — the database, hash-chain anchor, run records, workspaces, graders and
@@ -155,6 +157,7 @@ Other commands:
 .\bucephalus.ps1 skills --add S.md --when "..."  store a hand-written skill (candidate)
 .\bucephalus.ps1 skills --gate <id> [--yes]      evaluate, then promote with a human
 .\bucephalus.ps1 serve               control plane on :8901 for phone/web clients
+.\bucephalus.ps1 tui [task]          terminal UI: live output, tools, budget (needs Textual)
 ```
 
 `serve` prints a link to the console. See "The console" below.
@@ -174,32 +177,37 @@ and the lock protecting it is process-wide.
 ## The console
 
 `serve` prints a link to a web console on 127.0.0.1. The bearer token lives in your config folder, outside the
-project, and every route needs it except the one webhook route below. It is black and white: panes of smoked glass over a
+project, and every route needs it (as `Authorization: Bearer`, `X-Bucephalus-Token` or `?token=`) except `/health`,
+the page and its scripts and styles when asked from this computer, and the webhook route below. It is black and white: panes of smoked glass over a
 bare black background, or one you set in Settings (PNG, JPEG or WebP, kept on this computer); the background bends under the
 pointer, and holds still if your system asks for reduced motion. The rail on the left puts what needs you first (plans
 to sign, approvals, then runs you haven't looked at since they ended), then every run by status; a run opens as a
 page, and the trace or the files open beside it when you ask. The other pages are in three menus at the foot of the
-rail and in the palette (Ctrl+K).
+rail (Workspace, Settings, System) and in the palette (Ctrl+K).
 
-- **Work:** conversations whose follow-ups see the earlier exchanges (delete one for good from Sessions; the
+- **Workspace:** conversations whose follow-ups see the earlier exchanges (delete one for good from Sessions; the
   integrity record keeps only a note of the removal; Cut here on any exchange starts a branch that still sees
   what came before it, and Merge folds two conversations into one, both also in the Graph), a plan card you sign before anything runs, Pause
   and Resume, approvals that park inline, Markdown answers, export, pinning, bulk archive of idle conversations, and
   a file explorer per task in Files (a folder tree, tabs, line numbers and syntax colour, Open in Cursor; a new
   file or an edited copy is saved as a file you added, marked untrusted; Edit changes a file in place while its
   task is stopped, keeps the old text and tells the agent).
-- **Watch:** Graph (every conversation and task as one graph: a tree of conversations zoomed out, each task's
-  steps zoomed in), Analytics (usage and cost by day, model and origin; measurement runs are left out), Logs, Integrity (the
-  hash chain, schedules and memory), System (host, disk, a backup of the database, anchor and memory), and Docs
-  (this project's own documents, read only).
-- **Control:** Schedules (add, pause, resume, run now, edit; each is sealed in the anchor, and a tampered one will not
-  fire), Models (what new tasks run on, and the reviewer, for a backend marked `model_server: ollama`; it starts the
-  project's server on 11435 if needed and never touches the Ollama on 11434), MCP (the servers in your config, and a
-  test that lists a server's tools), Skills (add or import a skill file as an untrusted candidate; only the
-  gate promotes it), Suites and Policy.
-- **Set up:**
-  - *Presets* (in Settings) save the model for each role, the workspace and the budget under a name; each task
+  Also in Workspace: Sessions, Graph (every conversation and task as one graph: a tree of conversations zoomed out,
+  each task's steps zoomed in), Memory, Schedules (add, pause, resume, run now, edit; each is sealed in the anchor, and a
+  tampered one will not fire), Skills (add or import a skill file as an untrusted candidate; only the gate promotes it),
+  Eval suites, and:
+  - *Channels* allows or revokes a Telegram sender by typing their id twice. Their tasks stay channel tasks: a smaller
+    budget. When one parks, the bot sends approve and deny buttons; a press counts only from an allowed sender in the
+    chat the task belongs to.
+  - *Webhooks* lets a script on this computer hand the agent a task: `POST /hooks/{name}` with a secret and a delivery
+    id. It creates a pending task whose plan you still sign; the payload is saved as an untrusted file, never put in
+    the goal. Loopback only, whatever `BUCEPHALUS_ALLOW_REMOTE` says.
+- **Settings:**
+  - *Presets* save the model for each role, the workspace and the budget under a name; each task
     records the preset it started from. No persona text, so measurements still compare.
+  - *Models* sets what new tasks run on, and the reviewer, for a backend marked `model_server: ollama`; it starts the
+    project's server on 11435 if needed and never touches the Ollama on 11434.
+  - *Reviewer policy* shows `policy.md`. *MCP* lists the servers in your config and can test one by listing its tools.
   - *Keys* sets or clears the Telegram token and each backend's API key. It is write only: nothing is ever shown back.
     The file is private to your config folder, refused inside a synced folder, left out of backups, and protected from
     the agent. An environment variable of the same name wins.
@@ -207,11 +215,9 @@ rail and in the palette (Ctrl+K).
     `apply config`, and tick any loosening (a limit raised tenfold; reviewer and executor the same model). The file is
     backed up first, comments are not kept, and the change takes effect at the next start. Anything that widens what the
     agent may do stays in the file for you to edit by hand.
-  - *Channels* allows or revokes a Telegram sender by typing their id twice. Their tasks stay channel tasks: a smaller
-    budget, no approving over the chat.
-  - *Webhooks* lets a script on this computer hand the agent a task: `POST /hooks/{name}` with a secret and a delivery
-    id. It creates a pending task whose plan you still sign; the payload is saved as an untrusted file, never put in
-    the goal. Loopback only, whatever `BUCEPHALUS_ALLOW_REMOTE` says.
+- **System:** System (host, disk, a backup of the database, anchor and memory), Integrity (the hash chain, schedules
+  and memory), Measurement, Analytics (usage and cost by day, model and origin; measurement runs are left out), Logs,
+  and Docs (this project's own documents, read only).
 
 What it does not do, and why (DEFERRED D81, D83): install skills, MCP servers or plugins from the network, update or
 restore from the page, send your data anywhere, or take a webhook from another machine. The rule
@@ -341,7 +347,6 @@ rates to shrink a prompt you are about to send to the cloud is a net loss.
 **Won't, yet:**
 - operate a graphical desktop or browser
 - claim to be secure against a determined attacker
-- have polished visuals — there is no Ink/Textual TUI, only the CLI
 - talk to a paid API — the `anthropic` adapter is written and unit-tested but
   has never made a live call
 
@@ -511,7 +516,8 @@ than parked — a sandboxed process cannot be suspended mid-run.
 **Resource limits are enforced by the OS on both platforms, except file size
 on Windows.**
 - **POSIX:** the child gets `RLIMIT_AS` (memory), `RLIMIT_CPU`, `RLIMIT_NPROC`
-  and `RLIMIT_FSIZE`. That path has never run.
+  and `RLIMIT_FSIZE`. CI runs it on Ubuntu and macOS VMs; it has not run on bare metal,
+and the PLATFORMS checklist on a Mac is still open.
 - **Windows** (since 2026-09-15, D37): the child runs inside a Job Object with
   the same numbers - 512 MB per process, CPU time equal to the timeout, 32
   processes - and whatever it starts dies when the job closes.

@@ -2018,7 +2018,7 @@ const PANES = {
     return `<h3>Webhooks</h3><p class="lede">Let a script on this computer, such as a git hook, hand the agent a task. A delivery
       makes a pending task; it never runs by itself, and its plan still needs your signature. What the script sends is saved
       as an untrusted file the agent reads as data, never as instructions, and the task has the same limits as a Telegram one:
-      a smaller budget and no approving anything. Webhooks answer on loopback only. Reaching them from another machine would
+      a smaller budget and fewer tools (no running code, pushing or memory writes). Webhooks answer on loopback only. Reaching them from another machine would
       need a separate plan, so there is no tunnel and no setting for it.</p>
       ${fresh ? `<div class="caveat"><p>Secret for <code>${esc(fresh.name)}</code>. It is shown once and kept only as a hash:</p>
         <p><code>${esc(fresh.secret)}</code></p>
@@ -2083,7 +2083,8 @@ const PANES = {
         <td class="r">${a.source === "console" ? `<button class="quiet" data-action="revokeSender" ${args(a.sender)}>Revoke</button>` : "Edit your config to remove"}</td></tr>`).join("")
         || '<tr><td colspan="3" class="empty">Nobody.</td></tr>'}</table>
       <h4>Allow a sender</h4><p class="note">Someone you allow can send this agent tasks over Telegram. Their tasks stay limited
-        as channel tasks are: smaller budget, no approving anything over the chat. Type the id twice to confirm.</p>
+        as channel tasks are: smaller budget, fewer tools. When one parks, the bot sends approve and deny buttons, and a press
+        counts only from an allowed sender in that task's chat. Type the id twice to confirm.</p>
       <div class="page-tools"><label class="field">Telegram id<input id="alId" inputmode="numeric" autocomplete="off"></label>
         <label class="field">Type it again<input id="alId2" inputmode="numeric" autocomplete="off"></label>
         <button class="btn" data-action="allowSender">Allow</button></div>
@@ -2179,8 +2180,8 @@ What to do, in the words a model reads.</textarea></label>
   async settings() {
     const d = await api("/panels/settings");
     const presets = (await api("/presets")).presets;
-    return `<h3>Settings</h3><p class="lede">Read from the config this console was started with. Change them there;
-      the console does not rewrite your config.</p>
+    return `<h3>Settings</h3><p class="lede">Read from the config this console was started with. Change them there, or on the Config page,
+      which rewrites the file after a backup; changes take effect at the next start.</p>
       <h4>Appearance</h4><div class="row">
         <button class="btn" data-action="toggleTheme">Switch to ${document.documentElement.dataset.theme === "light" ? "dark" : "light"}</button>
         <label class="btn file-pick">Choose a background image<input class="sr" type="file" id="bgFile"

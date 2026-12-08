@@ -26,7 +26,9 @@ def test_the_list_holds_the_source_docs_marked_frozen_or_live(api):
     assert d["available"] and d["docs"][0]["name"] == "README.md"
     assert by["FINDINGS.md"]["kind"] == "frozen" and by["AUDIT-2026-09.md"]["kind"] == "frozen"
     assert by["INVARIANTS.md"]["kind"] == "frozen" and by["HANDOVER.md"]["kind"] == "live"
-    assert by["CHANGELOG.md"]["kind"] == "live" and by["PROPOSALS.md"]["kind"] == ""
+    assert by["CHANGELOG.md"]["kind"] == "live" and by["PROPOSALS.md"]["kind"] == "frozen"
+    assert by["KICKSTART.md"]["kind"] == "live" and by["UNATTENDED-LOG.md"]["kind"] == "frozen"
+    assert [x["name"] for x in d["docs"] if x["kind"] not in ("frozen", "live")] == []
     assert by["HANDOVER.md"]["title"] and all(x["name"].endswith(".md") for x in d["docs"])
 
 

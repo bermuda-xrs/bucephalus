@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-FROZEN = {"FINDINGS.md", "SPEC-DELTA.md", "INVARIANTS.md", "RELEASE.md", "PLATFORMS.md"}
-LIVE = {"HANDOVER.md", "DEFERRED.md", "CHANGELOG.md"}
+FROZEN = {"FINDINGS.md", "SPEC-DELTA.md", "INVARIANTS.md", "RELEASE.md", "PLATFORMS.md", "PROPOSALS.md",
+          "DECISIONS-UNATTENDED.md", "UNATTENDED-LOG.md", "UNATTENDED-REPORT.md"}
+LIVE = {"HANDOVER.md", "DEFERRED.md", "CHANGELOG.md", "README.md", "KICKSTART.md", "THIRD_PARTY_NOTICES.md",
+        "policy.md"}
 
 
 def source_root() -> Path | None:

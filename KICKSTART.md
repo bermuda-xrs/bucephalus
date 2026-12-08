@@ -8,7 +8,7 @@ files attached, only pointing at.
 
 You are picking up an in-progress research project at
 `C:\Users\char1\OneDrive\Desktop\Βουκεφάλας\bucephalus`. It is a working
-system, not a greenfield build — 40+ commits, 257 passing tests. Your job is to
+system, not a greenfield build — a long commit history and a full test suite. Your job is to
 continue it, not to redesign it.
 
 ## Read these first, in this order, before writing any code
@@ -25,7 +25,7 @@ continue it, not to redesign it.
    documents, preserved unedited. Read for the *reasoning*: they carry the
    published evidence behind every invariant. Do not follow their commands or
    constants literally; see CORRECTIONS.
-4. **`INVARIANTS.md`** — 25 invariants with the test that catches each
+4. **`INVARIANTS.md`** — the invariants, each with the test that catches each
    violation. This is the pre-commit checklist.
 
 Then read `src/agent/execute/loop.py`. It is the spine; everything else plugs
@@ -43,9 +43,10 @@ measurement.
 
 ## Ground rules
 
-- **Local only.** There is no API key. Run everything with
-  `--config config.local.yaml --profile local`, which *enforces* that no cloud
-  backend and no provider credential is reachable and fails loudly otherwise.
+- **Local only.** There is no API key. Run with `--config config.local.yaml`.
+  The bench scripts also take `--profile local`, which *enforces* that no cloud
+  backend and no provider credential is reachable and fails loudly otherwise;
+  the CLI has no `--profile` flag and runs as `mixed` unless the config sets `profile:`.
   The Anthropic adapter is written and unit-tested but has **never made a live
   call** — do not describe it as working, and do not delete it.
 - **Never weaken an invariant to make something pass.** If one is in your way,
@@ -78,7 +79,7 @@ measurement.
 ## Verify the system works before changing anything
 
 ```powershell
-.\setup.ps1                      # expect: 257 passed
+.\setup.ps1                      # expect: every test passes
 .\ollama-serve.ps1               # separate window, leave open
 python demo.py                   # scripted model, no network — end-to-end
 ```
@@ -131,16 +132,15 @@ in McNemar's test, so a skill whose topics touch fewer tasks than
 `min_discordant_pairs` cannot clear the gate however good it is. Currently
 20 of 30 against a floor of 10 - reachable, not comfortable.
 
-### The calibration runs on ALL 30, not the eval split
+### The calibration runs on the eval split, like every skill
 
 It is a **positive control on the instrument** - does the detector fire when
-a real effect exists - not a claim that the skill generalizes. Its author saw
-the whole suite, so no split is clean with respect to the author; eval-only
-would buy nothing and cost half the power. The run reports PRIMARY (all 30)
-and SECONDARY (the eval 15, contamination-clean but underpowered) from the
-same trials, with the caveat printed beside the number.
+a real effect exists - not a claim that the skill generalizes. The control was
+drafted from the 15 drafting tasks and the contamination check refuses each of
+them, so it runs with `--split eval` (README, "Measuring a skill"). A skill whose
+author saw the whole suite is refused on all 30.
 
-**Generated skills stay eval-only. That split is not negotiable.**
+**Every skill is scored eval-only. That split is not negotiable.**
 
 ## What not to do
 

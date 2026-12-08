@@ -1,6 +1,6 @@
 # Your own task suite
 
-The four files here are **examples of the shape**, not a benchmark. The suite
+The five files here are **examples of the shape**, not a benchmark. The suite
 that matters is the one you write for your own domain — it is the only one
 that can measure skill lift on the work you actually do, and it is the
 denominator of every number this system reports.
