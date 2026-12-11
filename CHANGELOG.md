@@ -10,6 +10,14 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Router tidied, Anthropic stall watch - 2026-12-11 (no HARNESS_VERSION change: no prompt bytes)
+
+- `router/cascade.py` is `router/router.py`: the cascade it was named for was deleted on 2026-10-05. The
+  never-set `Router.user_override` is gone; `DEFAULT_AGREEMENT` and `normalize` moved to `assure/verifiers.py`,
+  their only user.
+- The Anthropic adapter runs the stall watch the Ollama and OpenAI adapters run: a trickling stream or an SDK
+  timeout is a `ModelStall`, and `BUCEPHALUS_INJECT_STALL` reaches it. UNVERIFIED live (D31, under D26).
+
 ## Phantom names and dead keys out - 2026-12-08 (HARNESS_VERSION 25)
 
 - Prompts: `search_history` says it finds goals, answers and actions; the planner's `action_mode` is `direct` or

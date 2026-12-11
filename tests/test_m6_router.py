@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from agent.router.cascade import normalize
+from agent.assure.verifiers import normalize
 
 
 def test_router_respects_allowlist(ctx, task):
@@ -138,3 +138,15 @@ def test_the_semantic_cache_is_reachable_and_hits(ctx, task, workspace, scripted
     assert hits >= 1, (
         f"{compressions} compressions and {hits} hits: two identical reads "
         "should summarise once and serve the second from the cache")
+
+
+def test_the_router_module_no_longer_claims_a_cascade():
+    import importlib
+
+    import pytest
+
+    from agent.router.router import Router
+
+    with pytest.raises(ImportError):
+        importlib.import_module("agent.router.cascade")
+    assert not hasattr(Router(None), "user_override")

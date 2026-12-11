@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import Protocol
 
+from ..kernel.events import canonical
 from ..kernel.types import TaskContract, VerifyResult
 
 
@@ -155,6 +156,17 @@ def _validate(data, schema: dict, path: str = "$") -> list[str]:
     return errs
 
 
+DEFAULT_AGREEMENT = 2 / 3
+
+
+def normalize(text: str) -> str:
+    s = text.strip()
+    try:
+        return canonical(json.loads(s))
+    except (json.JSONDecodeError, ValueError):
+        return re.sub(r"\s+", " ", s).strip().lower()
+
+
 class SelfConsistencyVerifier:
     kind = "self_consistency"
 
@@ -164,8 +176,6 @@ class SelfConsistencyVerifier:
 
     def check(self, artifact: str, contract: TaskContract,
               root: str | None = None, task=None) -> VerifyResult:
-        from ..router.cascade import DEFAULT_AGREEMENT, normalize
-
         if not artifact.strip():
             return _refuse(self.kind, "empty answer")
         backend = self.ctx.backends[self.ctx.active_local_tier() or "cloud"]

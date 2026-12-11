@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from agent.router.cascade import DEFAULT_AGREEMENT
+from agent.assure.verifiers import DEFAULT_AGREEMENT
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "agent"
 
