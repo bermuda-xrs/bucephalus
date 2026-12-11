@@ -17,6 +17,8 @@ what still stands between here and a first iteration.
   their only user.
 - The Anthropic adapter runs the stall watch the Ollama and OpenAI adapters run: a trickling stream or an SDK
   timeout is a `ModelStall`, and `BUCEPHALUS_INJECT_STALL` reaches it. UNVERIFIED live (D31, under D26).
+- `pytest-xdist` capped below 3.9: 3.9.0 with pytest 9.1 drops the `@group` tag, so every `xdist_group` was
+  ignored and CI failed on all three OSes. `setup.ps1` now keeps the pytest and xdist caps too (tested).
 
 ## Phantom names and dead keys out - 2026-12-08 (HARNESS_VERSION 25)
 

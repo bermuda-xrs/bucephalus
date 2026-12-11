@@ -24,3 +24,12 @@ def test_setup_installs_every_dependency_pyproject_declares():
 def test_the_desktop_app_declares_the_window_library_it_imports():
     proj = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     assert "pywebview" in {_name(r) for r in proj["optional-dependencies"].get("desktop", [])}
+
+
+def test_setup_keeps_every_upper_cap_pyproject_declares():
+    proj = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    setup = (ROOT / "setup.ps1").read_text(encoding="utf-8")
+    for req in proj["dependencies"] + proj["optional-dependencies"]["dev"]:
+        cap = re.search(r"<[^,;\s]+", req)
+        if cap:
+            assert f'"{_name(req)}{cap.group(0)}"' in setup, req
