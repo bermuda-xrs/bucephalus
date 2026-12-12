@@ -6,6 +6,7 @@ import time
 from ..config import BackendConfig
 from ..kernel.types import ModelResponse, TokenUsage
 from .base import BackendBase, BackendError
+from .stall import StallWatch, injected_stall, injecting_timeout, next_call_index
 
 
 class AnthropicBackend(BackendBase):
@@ -63,11 +64,26 @@ class AnthropicBackend(BackendBase):
         elif self.cfg.effort in ("low", "medium", "high"):
             kwargs["thinking"] = {"type": "disabled"}
 
-        with self.client.messages.stream(**kwargs) as stream:
-            for text in stream.text_stream:
-                if on_chunk is not None and text:
-                    on_chunk(text)
-            resp = stream.get_final_message()
+        watch = StallWatch(f"anthropic|{self.model}")
+        n = next_call_index()
+        injected = injected_stall(n, watch.baseline)
+        if injected is not None:
+            raise injected
+        import anthropic
+
+        try:
+            if injecting_timeout(n):
+                raise anthropic.APITimeoutError(None)
+            with self.client.messages.stream(**kwargs) as stream:
+                for text in stream.text_stream:
+                    if on_chunk is not None and text:
+                        on_chunk(text)
+                    watch.count(text)
+                    watch.judge()
+                resp = stream.get_final_message()
+        except anthropic.APITimeoutError as e:
+            raise watch.timeout_as_stall("api.anthropic.com", e, t0) from e
+        watch.finish(resp.usage.output_tokens)
 
         if getattr(resp, "stop_reason", None) == "refusal":
             details = getattr(resp, "stop_details", None)

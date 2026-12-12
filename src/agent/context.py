@@ -18,7 +18,7 @@ from .kernel.types import ModelResponse, Taint
 from .ledger.entries import LedgerEntry
 from .models.registry import (build_backends, cache_reporting_backend_names,
                               cloud_backend_names)
-from .router.cascade import Router
+from .router.router import Router
 from .security.taint import TaintTracker
 from .skills.store import SkillStore
 from .userdata.store import UserStore

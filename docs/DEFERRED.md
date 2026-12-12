@@ -153,7 +153,12 @@ rerouted.
 
 ---
 
-## D31 — the Anthropic path has no stall detection (UNDER D26: one decision unblocks both)
+## D31 — the Anthropic path's stall detection is UNVERIFIED (wired 2026-12-11; UNDER D26: one decision unblocks both)
+
+**2026-12-11: wired, by instruction.** The adapter now runs the same `StallWatch` as the other two: a stream that
+falls below 25% of its running median is a `ModelStall`, an SDK timeout is one too, and `BUCEPHALUS_INJECT_STALL`
+reaches it. Tested only against a fake stream (`tests/test_anthropic_streaming.py`). **Still open:** one live call
+confirms the rate keys on real chunks; it closes with D26.
 
 **Found:** 2026-09-13, writing D25.
 

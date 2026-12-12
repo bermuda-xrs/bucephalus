@@ -30,7 +30,8 @@ dependencies = [
 dev = ["pytest>=8.0,<9.2",  # 9.2 keeps node ids where pytest-xdist 3.8 cannot
                              # tag them: every xdist_group is silently ignored
                              # (tests/test_xdist_groups_hold.py)
-       "pytest-asyncio>=0.23", "pytest-xdist>=3.5", "pytest-timeout>=2.3", "pytest-cov>=5", "httpx>=0.27",
+       "pytest-xdist>=3.5,<3.9",  # 3.9.0 with pytest 9.1 drops the @group tag the same way
+       "pytest-asyncio>=0.23", "pytest-timeout>=2.3", "pytest-cov>=5", "httpx>=0.27",
        "scipy>=1.13",   # only to check skills/gate.binom_greater against binomtest
        "ruff>=0.6"]     # CI lint, bug rules only (tool.ruff below)
 desktop = ["pywebview>=5.0"]   # src/agent/desktop.py; the frozen app bundles it
