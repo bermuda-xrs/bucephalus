@@ -10,6 +10,16 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## W1: durable run board - 2026-12-13 (no HARNESS_VERSION change: bumped once at the end of Wave A)
+
+- `bucephalus plan <task> --board` makes a long task: the planner writes `runs/<task_id>/` in the data folder
+  (`spec.md` with each item's done check, `features.json`, `progress.md`). `approve` pins the spec's SHA-256 in the
+  ledger; an edited or missing `spec.md` stops the run (`verify_plan_pin` checks it on every step).
+- `run` on a board task works one item at a time, each in a fresh child task that verifies and commits as any task
+  does, then updates the board. Writes are atomic, so a kill resumes from the last committed board: no item lost or
+  done twice. `supervise` resumes a board run left `running` by a crash.
+- A malformed `features.json`, or an item not in the approved spec, is refused and fails the run.
+
 ## Router tidied, Anthropic stall watch - 2026-12-11 (no HARNESS_VERSION change: no prompt bytes)
 
 - `router/cascade.py` is `router/router.py`: the cascade it was named for was deleted on 2026-10-05. The
