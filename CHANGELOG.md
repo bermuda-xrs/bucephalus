@@ -27,7 +27,7 @@ what still stands between here and a first iteration.
 - HARNESS_VERSION 26 is Wave A's one bump: W2 is the only Wave A change to prompt bytes (the tool manual lists
   `recall` and `expand`; a boundary's tail carries the `Remembered:` note). 25's numbers compare except where a
   task crossed a session boundary.
-- `scripts/measure_recall.py`: needle recall and cache-hit rate, recall on vs off. Paid; not run (D84).
+- `scripts/measure_recall.py`: needle recall and cache-hit rate, recall on vs off. Paid; not run (D89).
 
 ## Router tidied, Anthropic stall watch - 2026-12-11 (no HARNESS_VERSION change: no prompt bytes)
 

@@ -110,7 +110,7 @@ Not working: multi_file with the kept items together; config_edit and arithmetic
 without GTK or Qt; D78 and D80.
 
 Needs the user: the W2 recall measurement, `python scripts/measure_recall.py --config <config> --yes` (paid cloud
-calls; D84); cloud compute for the 8B arithmetic run (plan item 1; 7.23 GB, 4.69 GB free here); D26 credentials;
+calls; D89); cloud compute for the 8B arithmetic run (plan item 1; 7.23 GB, 4.69 GB free here); D26 credentials;
 a Mac for the PLATFORMS checklist (CI runs only the suite there) or bare-metal Linux.
 
 multi_file leave-one-out (2026-10-26, same seeds, n = 14 per arm): base 11, kept 7; kept without B2 7, B6 7, C1 6,
