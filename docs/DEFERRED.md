@@ -15,7 +15,7 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D81 | decided: dashboard features not built, each needs its own plan and the user's go |
 | D83 | decided: webhooks answer on loopback only; reaching them from another machine needs its own plan |
 | D82 | known: a schedule added before 2026-11-08 is sealed as it stands at its first tick |
-| D84 | known: a plan-limit switch lasts for the process; a subscription run has no token cap yet |
+| D85 | known: a plan-limit switch lasts for the process; a subscription run has no token cap yet |
 
 ---
 
@@ -311,7 +311,7 @@ file, never put in the goal, and the task is a channel task: pending, plan unsig
 Not built: a tunnel, a public URL or any setting that lets another machine reach a hook. That needs its own plan: TLS,
 a signature over the body (HMAC, which needs the secret kept, not hashed), replay windows, and an abuse budget.
 
-## D84 - a plan-limit switch lasts for the process; no token cap for subscription runs (2026-12-13)
+## D85 - a plan-limit switch lasts for the process; no token cap for subscription runs (2026-12-13)
 
 - A switch made after a plan limit (asked or `auto:`) is held in `AgentContext.plan_switch`: it lasts until the
   process ends, also past the limit's reset, and a run resumed in a new process meets the limit again and asks
