@@ -309,3 +309,9 @@ file, never put in the goal, and the task is a channel task: pending, plan unsig
 
 Not built: a tunnel, a public URL or any setting that lets another machine reach a hook. That needs its own plan: TLS,
 a signature over the body (HMAC, which needs the secret kept, not hashed), replay windows, and an abuse budget.
+
+## D84 - the search layer is BM25 only, and two of its kinds have no writer yet (2026-12-13)
+
+`kernel/search.find` ranks with FTS5's BM25 and nothing else. Embeddings come in only if a measured miss rate on
+real queries justifies them (the `ponytail:` note at `find`). `arsenal` and `run` are kinds with no writer until W4
+(the arsenal) and W1 (the run board) call `put()`. Closes when both write, or when a miss rate is measured.

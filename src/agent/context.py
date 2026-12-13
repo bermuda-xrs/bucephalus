@@ -60,6 +60,9 @@ class AgentContext:
         from .paths import user_data_dir
 
         self.memory = MemoryStore(user_data_dir() / "memory")
+        from .kernel.search import sync_memory
+
+        sync_memory(self.conn, self.memory)
         self._memory_frozen: dict[str, dict] = {}
         self._notes_frozen: dict[str, str] = {}
         self.mcp_servers: list = []

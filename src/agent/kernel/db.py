@@ -242,13 +242,37 @@ CREATE TABLE IF NOT EXISTS deviations (
 
 CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
     body,
-    source     UNINDEXED,      -- 'contract' | 'artifact'
+    source     UNINDEXED,
     ref        UNINDEXED,
     task_id    UNINDEXED,
     kind       UNINDEXED,
     created_at UNINDEXED,
+    taint      UNINDEXED,
     tokenize = 'porter unicode61'
 );
+
+CREATE TRIGGER IF NOT EXISTS trg_search_skill_ai AFTER INSERT ON skills
+WHEN new.status = 'promoted'
+BEGIN
+    INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint)
+    VALUES (new.name || ' - ' || coalesce(json_extract(new.contract_json, '$.applies_when'), '')
+                || char(10) || new.body,
+            'skill', new.id, '', 'skill', new.created_at,
+            CASE json_extract(new.provenance_json, '$.trust')
+                 WHEN 'untrusted' THEN 'untrusted' ELSE 'trusted' END);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_search_skill_au AFTER UPDATE OF status ON skills
+BEGIN
+    DELETE FROM search_index WHERE kind = 'skill' AND ref = old.id;
+    INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint)
+    SELECT new.name || ' - ' || coalesce(json_extract(new.contract_json, '$.applies_when'), '')
+               || char(10) || new.body,
+           'skill', new.id, '', 'skill', new.created_at,
+           CASE json_extract(new.provenance_json, '$.trust')
+                WHEN 'untrusted' THEN 'untrusted' ELSE 'trusted' END
+    WHERE new.status = 'promoted';
+END;
 
 CREATE TRIGGER IF NOT EXISTS trg_search_task_ai_v2 AFTER INSERT ON tasks
 BEGIN
@@ -506,6 +530,17 @@ def _search_indexes_no_grader(conn: sqlite3.Connection) -> bool:
     return True
 
 
+def _search_index_has_taint(conn: sqlite3.Connection) -> bool:
+    if any(r[1] == "taint" for r in conn.execute("PRAGMA table_info(search_index)")):
+        return False
+    from .search import rebuild
+
+    conn.execute("DROP TABLE search_index")
+    conn.executescript(SCHEMA_SQL)
+    rebuild(conn)
+    return True
+
+
 def _search_indexes_actions(conn: sqlite3.Connection) -> bool:
     if (conn.execute("SELECT 1 FROM search_index WHERE source='action' LIMIT 1").fetchone()
             or not conn.execute("SELECT 1 FROM events WHERE type='tool.intent' LIMIT 1").fetchone()):
@@ -537,6 +572,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _calls_allow_unreturned(conn)
     _plans_keyed_by_task(conn)
     _search_indexes_no_grader(conn)
+    _search_index_has_taint(conn)
     try:
         _search_indexes_actions(conn)
     except sqlite3.OperationalError:
