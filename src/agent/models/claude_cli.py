@@ -5,9 +5,7 @@ import logging
 import os
 import queue
 import shutil
-import signal
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -47,8 +45,7 @@ class Overloaded(BackendError):
 def find_claude(cfg: BackendConfig) -> list[str]:
     if cfg.command:
         return [cfg.command] if isinstance(cfg.command, str) else list(cfg.command)
-    win = sys.platform == "win32"
-    usual = [Path.home() / ".local" / "bin" / ("claude.exe" if win else "claude"),
+    usual = [Path.home() / ".local" / "bin" / "claude.exe", Path.home() / ".local" / "bin" / "claude",
              Path(os.environ.get("APPDATA", "~")) / "npm" / "claude.cmd",
              Path("/usr/local/bin/claude"), Path("/opt/homebrew/bin/claude")]
     hit = shutil.which("claude") or next((str(p) for p in usual if p.is_file()), None)
@@ -81,21 +78,10 @@ def build_argv(exe: list[str], route: str, d: Path, effort: str) -> list[str]:
 
 
 def _spawn(argv: list[str], env: dict, cwd: Path):
-    kw = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "env": env, "cwd": str(cwd)}
-    if sys.platform == "win32":
-        from ..execute.winjob import JobLimits, close_job, spawn_in_job
+    from ..platform import current
 
-        proc, job = spawn_in_job(argv, JobLimits(memory_bytes=16 * 2**30, cpu_seconds=10**6, max_processes=256),
-                                 creationflags=subprocess.CREATE_NEW_PROCESS_GROUP, **kw)
-        return proc, lambda: close_job(job)
-    proc = subprocess.Popen(argv, start_new_session=True, **kw)  # noqa: S603
-
-    def kill() -> None:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
-    return proc, kill
+    return current.spawn_tree(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=env, cwd=str(cwd))
 
 
 def _pump(stream, sink) -> None:
@@ -159,7 +145,7 @@ class ClaudeCliBackend(BackendBase):
         if injected is not None:
             raise injected
         exe = find_claude(self.cfg)
-        d = Path(tempfile.mkdtemp(prefix="bucephalus-claude-"))
+        d = Path(tempfile.mkdtemp(prefix="bucephalus-claude-")).resolve()
         kill = None
         try:
             self._files(d, prefix, tools, max_tokens, temperature, schema)

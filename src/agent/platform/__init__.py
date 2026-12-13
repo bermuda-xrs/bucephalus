@@ -28,6 +28,8 @@ INTERFACE = {
     "lock_file": "exclusive, non-blocking lock on an open file; raises OSError if held",
     "unlock_file": "release lock_file's lock",
     "background_popen_flags": "Popen keyword arguments for a helper server that runs with no window",
+    "spawn_tree": "start argv so that the returned closer kills it and every descendant (a job object on "
+                  "Windows, a new session on POSIX); returns (proc, closer)",
     "hold_awake": "keep the machine from sleeping while on is True, from the calling thread; no-op where not needed",
 }
 
