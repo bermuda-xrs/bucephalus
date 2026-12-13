@@ -7,6 +7,7 @@ import time
 from ..kernel.integrity import IntegrityError
 from ..kernel.types import Taint
 from ..ledger.artifacts import write_artifact
+from ..who import local_user
 from .types import Plan, PlanStep
 
 PLANNER_PREFIX = """\
@@ -248,7 +249,7 @@ def approve_plan(ctx, task, plan: Plan, edits: list[dict] | None = None) -> Plan
     ctx.log.append(
         task.id,
         "plan.approved",
-        {"plan_id": plan.id, "hash": plan.id, "edits": edits or []},
+        {"plan_id": plan.id, "hash": plan.id, "edits": edits or [], "by": local_user(ctx.config)},
     )
     ctx.anchor.record(f"plan:{task.id}", plan.id)
     return plan

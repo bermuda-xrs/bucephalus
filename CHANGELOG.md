@@ -10,6 +10,18 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Draft PR after a task, human attribution - 2026-12-13 (no HARNESS_VERSION change: no prompt bytes)
+
+- `bucephalus pr <task>` (G-A, `gitmode.pr_open`): pushes the task's `bucephalus/<id>` branch through hardened git
+  (no force, one refspec, credentials left to `gh` as the credential helper) and runs `gh pr create --draft`. It
+  refuses a channel or schedule task, another branch, uncommitted task files, the default branch, a protected branch,
+  and a diff touching `.github/workflows/`, with the reason. The body has the goal, progress and verdict when present,
+  the checks, the cost and a who section; the URL is recorded as `pr.opened`. `bucephalus run` offers it.
+- Who (G-H, local part, `who.py`): the requester is the OS user or `display_name` for attended tasks and the origin
+  for channel and schedule tasks; each approval and plan approval records who approved; the push records its
+  approver. Git-mode commits carry `Requested-by:`, `Approved-by:` and `Agent:` trailers. `bucephalus status`, the
+  task API and the console card show it. No `@` is written. `github_actor` is left empty for G-B (D86).
+
 ## Router tidied, Anthropic stall watch - 2026-12-11 (no HARNESS_VERSION change: no prompt bytes)
 
 - `router/cascade.py` is `router/router.py`: the cascade it was named for was deleted on 2026-10-05. The

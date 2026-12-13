@@ -5,8 +5,9 @@ import time
 import uuid
 
 from ..kernel.db import transaction
-from ..kernel.tasks import create_task
+from ..kernel.tasks import create_task, load_task
 from ..kernel.types import Budget, TaskContract
+from ..who import who
 
 
 def create(conn, title: str = "") -> dict:
@@ -168,6 +169,7 @@ def thread(ctx, cid: str) -> dict:
                       "body": plan.body()} if plan else None),
             "approvals": ctx.pending_approvals(tid),
             "answer": shown_answer(answer[0]) if answer else None,
+            "who": who(ctx, load_task(ctx.conn, tid)),
         })
     spent = {"usd": round(sum(i["budget"].get("spent_usd", 0) for i in items), 6),
              "seconds": round(sum(i["budget"].get("spent_seconds", 0) for i in items), 1)}

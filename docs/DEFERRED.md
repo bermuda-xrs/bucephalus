@@ -15,6 +15,7 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D81 | decided: dashboard features not built, each needs its own plan and the user's go |
 | D83 | decided: webhooks answer on loopback only; reaching them from another machine needs its own plan |
 | D82 | known: a schedule added before 2026-11-08 is sealed as it stands at its first tick |
+| D86 | open: G-A and G-H local part built; the desktop does not offer the PR, and the progress and verdict paths wait on W1 and W5 |
 
 ---
 
@@ -309,3 +310,14 @@ file, never put in the goal, and the task is a channel task: pending, plan unsig
 
 Not built: a tunnel, a public URL or any setting that lets another machine reach a hook. That needs its own plan: TLS,
 a signature over the body (HMAC, which needs the secret kept, not hashed), replay windows, and an abuse budget.
+
+## D86 - draft PR and attribution: what is not wired yet (2026-12-13)
+
+`bucephalus pr <task>` (G-A) and the who record (G-H, local part) are built. Still open:
+- The end-of-task offer is a line after `bucephalus run`. The console and the desktop show the who line and the PR
+  link but have no button to open one. The IDE offer comes with I1.
+- The PR body reads `runs/<task-id>/progress.md` and `runs/<task-id>/verdict.md` under the state folder when they
+  exist. W1 and W5 are written against a run id, so the two paths must be checked when those land.
+- A protected branch is found with `gh api repos/{owner}/{repo}/branches/<branch>`; a 404 (a new branch) counts as
+  unprotected, and rulesets are not read. GitHub still enforces them at push time.
+- The GitHub actor (`github_actor`, always empty now) and the merge commit's names come with G-B and G-M.

@@ -22,6 +22,7 @@ from .kernel.tasks import create_task, load_task
 from .kernel.types import Budget, TaskContract
 from .plan.planner import approve_plan, draft_plan, load_plan, reject_plan
 from .skills.gate import decay_pass, evaluate_skill, promote
+from .who import who
 
 DEFAULT_THEME = {
     "accent": "#7DB4C8",
@@ -165,6 +166,7 @@ def cmd_run(ctx, args, console) -> int:
         )
     )
     _print_budget(ctx, console, args.task_id, theme)
+    _offer_pr(ctx, console, args.task_id)
     return 0 if result.status == "done" else 2
 
 
@@ -184,10 +186,28 @@ def _print_budget(ctx, console, task_id, theme) -> None:
         console.print(f"[{theme['warning']}]cache alarm: {alarm}[/]")
 
 
+def cmd_pr(ctx, args, console) -> int:
+    from .gitmode import GitModeError, pr_open
+
+    try:
+        out = pr_open(ctx, load_task(ctx.conn, args.task_id), remote=args.remote)
+    except GitModeError as e:
+        console.print(f"[red]refused: {e}[/red]")
+        return 1
+    console.print(f"draft PR: {out['url']}")
+    console.print(Text("\n".join(f"{k}: {v}" for k, v in out["who"].items())))
+    return 0
+
+
+def _offer_pr(ctx, console, task_id: str) -> None:
+    if ctx.conn.execute("SELECT 1 FROM events WHERE task_id=? AND type='git.committed'", (task_id,)).fetchone():
+        console.print(f"open a draft PR: bucephalus pr {task_id}")
+
+
 def cmd_status(ctx, args, console) -> int:
     theme = load_theme(ctx)
     t = Table(title="tasks")
-    for c in ("task", "status", "goal", "cost", "steps"):
+    for c in ("task", "status", "goal", "cost", "steps", "requested by"):
         t.add_column(c)
     rows = ctx.conn.execute(
         "SELECT id, status FROM tasks ORDER BY created_at DESC, rowid DESC LIMIT 20"
@@ -195,7 +215,8 @@ def cmd_status(ctx, args, console) -> int:
     for tid, status in rows:
         task = load_task(ctx.conn, tid)
         m = ctx.telemetry.metrics(tid)
-        t.add_row(tid[:14], status, task.contract.goal[:48], f"${m.cost_usd:.4f}", str(m.n_calls))
+        t.add_row(tid[:14], status, task.contract.goal[:48], f"${m.cost_usd:.4f}", str(m.n_calls),
+                  who(ctx, task)["requested_by"])
     console.print(t)
     pend = ctx.pending_approvals()
     if pend:
@@ -1028,6 +1049,11 @@ def build_parser() -> argparse.ArgumentParser:
     tn.add_argument("--max-configs", type=int, default=16)
     tn.add_argument("--out", default="")
     tn.set_defaults(fn=cmd_tune)
+
+    pr = sub.add_parser("pr", help="push a finished task's bucephalus/ branch and open a draft PR (needs gh)")
+    pr.add_argument("task_id")
+    pr.add_argument("--remote", default="origin")
+    pr.set_defaults(fn=cmd_pr)
 
     sv = sub.add_parser("serve", help="run the control plane")
     sv.add_argument("--host", default="127.0.0.1")

@@ -830,19 +830,21 @@ def _git_commit(ctx, task) -> None:
     if not ctx.config.git_mode:
         return
     from ..gitmode import GitModeError, commit_scope
+    from ..who import plain, trailers, who
 
     row = ctx.conn.execute("SELECT payload_json FROM events WHERE task_id=? AND type='git.worktree'", (task.id,)).fetchone()
     wt = json.loads(row[0]) if row else None
     where, scopes = (wt["path"], wt["scopes"]) if wt else (ctx.config.root, task.contract.artifact_scope)
     branch = f"bucephalus/{task.id}"
+    w = who(ctx, task)
     try:
-        sha = commit_scope(where, scopes, branch, f"bucephalus {task.id}: {task.contract.goal[:72]}",
-                           expect=wt.get("identity") if wt else None)
+        sha = commit_scope(where, scopes, branch, plain(f"bucephalus {task.id}: {task.contract.goal[:72]}") + "\n\n"
+                           + "\n".join(trailers(w)), expect=wt.get("identity") if wt else None)
     except (GitModeError, OSError, subprocess.TimeoutExpired) as e:
         ctx.log.append(task.id, "git.skipped", {"why": str(e)[:300]})
         return
     if sha:
-        ctx.log.append(task.id, "git.committed", {"branch": branch, "sha": sha})
+        ctx.log.append(task.id, "git.committed", {"branch": branch, "sha": sha, "who": w})
 
 
 def _keep_final_state(ctx, task) -> None:

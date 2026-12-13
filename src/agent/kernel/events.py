@@ -111,6 +111,7 @@ EVENT_TYPES = frozenset(
         "git.committed",
         "git.skipped",
         "git.worktree",
+        "pr.opened",
         "task.preset",
     }
 )
