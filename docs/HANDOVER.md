@@ -62,7 +62,7 @@ rebuilt `bucephalus.exe`'s window, and the WSL2 suite (see the Branch row for wh
 | Tests | not written down | `python -m pytest tests -q`; skips are live-credential tests (D26) and other-OS tests |
 | Lint | bug rules only | `python -m ruff check src tests scripts packaging demo.py` |
 | CI | `.github/workflows/ci.yml`: ruff and the parallel suite on GitHub's Windows, Ubuntu and macOS runners, Python 3.11, every push and PR; first green 2026-10-28 (`bermuda-xrs/bucephalus#2`). The dev extras cap pytest below 9.2, which silently drops every `xdist_group` (`tests/test_xdist_groups_hold.py`) | the repository's Actions tab |
-| Run board | a long task (`plan --board`) keeps `spec.md`, `features.json`, `progress.md` in `runs/<task_id>/`; spec pinned at approval; resumes from the board (W1, D84) | `src/agent/plan/board.py` |
+| Run board | a long task (`plan --board`) keeps spec.md, features.json and progress.md in runs/<task_id>/; spec pinned at approval; resumes from the board (W1, D84) | `src/agent/plan/board.py` |
 | Open issues | `docs/DEFERRED.md`, open entries only | its state table |
 | CLI | 31 subcommands, each smoke-tested | `.\bucephalus.ps1 --help` |
 | Platforms | Windows. POSIX has run six times, in WSL2 (`docs/evidence/wsl-2026-10-12/` is the last full checklist; the suite passed again 2026-10-25). Since 2026-10-28 CI runs the suite on GitHub-hosted Ubuntu and macOS VMs: macOS (`src/agent/platform/darwin.py`) first ran there and needed four fixes (zombies, orphan adoption, commit ratio, a 35 s reverse DNS lookup; `bermuda-xrs/bucephalus#2`). Bare-metal Linux never, and the PLATFORMS checklist has never been run on a Mac | `docs/PLATFORMS.md` section 5 is the checklist |

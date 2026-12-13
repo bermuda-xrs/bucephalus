@@ -56,7 +56,7 @@ def _spec_hash(d: Path) -> str:
 def pin_spec(ctx, task) -> None:
     d = run_dir(ctx, task.id)
     if (d / "spec.md").is_file():
-        ctx.log.append(task.id, _PIN, {"hash": _spec_hash(d)})
+        ctx.log.append(task.id, "board.spec_pinned", {"hash": _spec_hash(d)})
 
 
 def _pinned(ctx, task_id: str) -> str | None:
