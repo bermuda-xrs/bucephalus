@@ -59,3 +59,15 @@ class BackendBase:
 
 class BackendError(RuntimeError):
     pass
+
+
+class PlanLimit(BackendError):
+    pass
+
+
+class Billing(BackendError):
+    pass
+
+
+class NotLoggedIn(BackendError):
+    pass

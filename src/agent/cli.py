@@ -197,6 +197,11 @@ def cmd_status(ctx, args, console) -> int:
         m = ctx.telemetry.metrics(tid)
         t.add_row(tid[:14], status, task.contract.goal[:48], f"${m.cost_usd:.4f}", str(m.n_calls))
     console.print(t)
+    for name, b in ctx.backends.items():
+        if hasattr(b, "login_status"):
+            st = b.login_status()
+            console.print(f"{name}: signed in to Claude ({st['plan'] or 'plan unknown'})" if st["logged_in"]
+                          else f"[{theme['warning']}]{name}: not signed in to Claude - run `claude auth login`[/]")
     pend = ctx.pending_approvals()
     if pend:
         console.print(f"[{theme['warning']}]{len(pend)} approval(s) waiting — bucephalus approvals[/]")

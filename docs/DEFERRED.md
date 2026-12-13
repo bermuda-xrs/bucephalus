@@ -14,6 +14,7 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D80 | known: what a hook collects from the workspace (a `conftest.py`) runs outside the sandbox |
 | D81 | decided: dashboard features not built, each needs its own plan and the user's go |
 | D83 | decided: webhooks answer on loopback only; reaching them from another machine needs its own plan |
+| D87 | open: `claude_cli` has made no live call; `scripts/measure_claude_cli_cache.py --yes` (the user's Pro plan) decides the relay |
 | D82 | known: a schedule added before 2026-11-08 is sealed as it stands at its first tick |
 
 ---
@@ -309,3 +310,10 @@ file, never put in the goal, and the task is a channel task: pending, plan unsig
 
 Not built: a tunnel, a public URL or any setting that lets another machine reach a hook. That needs its own plan: TLS,
 a signature over the body (HMAC, which needs the secret kept, not hashed), replay windows, and an abuse budget.
+
+## D87 - `claude_cli` has made no live call (2026-12-13)
+
+Tested only against `tests/fixtures/fake_claude.py`. The stream-json shapes, the error field names and the
+`CLAUDE_CODE_EXTRA_BODY` path follow Claude Code 2.1.337 and the DirectSDK plugin's description. Closing it needs the
+user: run `scripts/measure_claude_cli_cache.py --yes` (10 calls on `sonnet`, spends the Pro plan). If the cache-read
+share after call 1 is above 80% and no call shows extra turns, the admission relay stays unbuilt.

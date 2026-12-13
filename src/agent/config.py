@@ -39,7 +39,7 @@ def ignored_keys(m: BaseModel, path: str = "") -> list[str]:
 
 
 class BackendConfig(_Section):
-    kind: Literal["anthropic", "ollama", "openai", "mock"]
+    kind: Literal["anthropic", "ollama", "openai", "mock", "claude_cli"]
     model: str
     endpoint: str | None = None
     base_url: str | None = None
@@ -85,6 +85,11 @@ class BackendConfig(_Section):
     calc_tool: bool = False
     observation_tokens: int | None = None
     assumed_tokens_per_sec: float = 5.0
+
+    command: str | list[str] | None = None
+    config_dir: str | None = None
+    claude_telemetry: bool = False
+    read_idle_s: float = 180.0
 
     @property
     def budgeted_window(self) -> int:

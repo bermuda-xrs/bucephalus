@@ -10,6 +10,23 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## `claude_cli` backend (S2) - 2026-12-13 (no HARNESS_VERSION change: no prompt bytes)
+
+- New `kind: claude_cli` (`models/claude_cli.py`, `models/inert_mcp.py`): one fresh, unmodified `claude -p` per call in
+  a private temp folder; the prefix goes to `--system-prompt-file`, the tail to one stream-json user frame. Claude
+  Code's tools, skills and setting sources are off; our tools are listed by an MCP server that refuses every call, and
+  `mcp__bucephalus__*` tool_use maps back to the Anthropic-shaped action. Usage with cache fields; `total_cost_usd`
+  kept as `list_price_usd`. Fields: `command`, `config_dir`, `claude_telemetry` (off), `read_idle_s`.
+- Child env drops every `ANTHROPIC_*` variable and keystore secrets, sets `DISABLE_AUTOUPDATER`,
+  `DISABLE_FEEDBACK_COMMAND`, and with telemetry off the non-essential-traffic variables. Nothing under `~/.claude` or
+  `CLAUDE_CONFIG_DIR` is opened (spy test). The process tree dies on cancel, timeout or stall (job object; process
+  group on POSIX). `rate_limit` -> `PlanLimit`, `billing_error` -> `Billing`, not signed in -> `NotLoggedIn` (no
+  retry); `overloaded`/`server_error` retried once. Pinned routes: opus/sonnet/fable `[1m]` (1M), haiku 200K.
+- `bucephalus status` shows each `claude_cli` backend's sign-in state and plan (`claude auth status`).
+- Flags checked against the installed Claude Code 2.1.337 (`--system-prompt-file` and `--max-turns` are hidden from
+  `--help`; found in the binary). No admission relay. `scripts/measure_claude_cli_cache.py` (10 calls, refuses
+  without `--yes`) waits for the user: it spends their Pro plan. D87.
+
 ## Router tidied, Anthropic stall watch - 2026-12-11 (no HARNESS_VERSION change: no prompt bytes)
 
 - `router/cascade.py` is `router/router.py`: the cascade it was named for was deleted on 2026-10-05. The
