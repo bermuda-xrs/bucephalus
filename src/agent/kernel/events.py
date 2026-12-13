@@ -112,6 +112,10 @@ EVENT_TYPES = frozenset(
         "git.skipped",
         "git.worktree",
         "task.preset",
+        "budget.warning",
+        "budget.stopped",
+        "plan_limit.asked",
+        "backend.switched",
     }
 )
 

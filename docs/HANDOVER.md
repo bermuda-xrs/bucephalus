@@ -65,6 +65,7 @@ rebuilt `bucephalus.exe`'s window, and the WSL2 suite (see the Branch row for wh
 | Open issues | `docs/DEFERRED.md`, open entries only | its state table |
 | CLI | 31 subcommands, each smoke-tested | `.\bucephalus.ps1 --help` |
 | Platforms | Windows. POSIX has run six times, in WSL2 (`docs/evidence/wsl-2026-10-12/` is the last full checklist; the suite passed again 2026-10-25). Since 2026-10-28 CI runs the suite on GitHub-hosted Ubuntu and macOS VMs: macOS (`src/agent/platform/darwin.py`) first ran there and needed four fixes (zombies, orphan adoption, commit ratio, a 35 s reverse DNS lookup; `bermuda-xrs/bucephalus#2`). Bare-metal Linux never, and the PLATFORMS checklist has never been run on a Mac | `docs/PLATFORMS.md` section 5 is the checklist |
+| Cost | every call lands in `calls` with its four token counts, dollars and `billing` (`api` or `plan`); a run (task tree) stops at `cost.run_budget_usd` ($100, or `budget_usd:` in `runs/<run_id>/spec.md`) and warns at 80%; a plan limit asks, or switches per `cost.on_plan_limit` | `python -c "from agent.cost import run_ledger"` with a task id |
 | Security posture | the capability gate is the boundary; the sandbox (Job Object limits, advisory path/network fence) constrains a mistaken agent, not a hostile one: D32 | |
 | Phase program | complete | `RELEASE.md`, "ITERATION TWO: COMPLETE" |
 | Running now | nothing | `Get-Process python, ollama -ErrorAction SilentlyContinue` |

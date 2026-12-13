@@ -12,6 +12,7 @@ import httpx
 
 from .. import proc
 from ..platform import current
+from ..keystore import scrubbed
 
 USER_PORT = 11434
 KEEP_ALIVE = "30m"
@@ -92,7 +93,7 @@ def start_server(endpoint: str, root: Path, wait_s: float = 30.0) -> None:
     exe = shutil.which("ollama")
     if not exe:
         raise Refused("ollama is not installed (https://ollama.com)")
-    env = {**os.environ, "OLLAMA_HOST": f"127.0.0.1:{u.port}",
+    env = {**scrubbed(dict(os.environ)), "OLLAMA_HOST": f"127.0.0.1:{u.port}",
            "OLLAMA_KEEP_ALIVE": KEEP_ALIVE, "OLLAMA_CONTEXT_LENGTH": CONTEXT_LENGTH}
     models = os.environ.get("BUCEPHALUS_OLLAMA_MODELS") or Path(root).parent / "ollama-models"
     if Path(models).is_dir():

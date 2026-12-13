@@ -10,6 +10,27 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Cost ledger, run budget and plan-limit plumbing (X2 W6 + S5) - 2026-12-13 (no HARNESS_VERSION change: no prompt bytes)
+
+- A price table per model (`cost.PRICES`, Anthropic list prices of 2026-11-03; a 5-minute cache write is 1.25x
+  input). A backend's own `*_cost_per_mtok` still wins; an unknown model costs 0 rather than a guess.
+- `calls` gets a `billing` column: `api` (real dollars) or `plan` (a subscription: list-price equivalent, recorded
+  but never counted against a budget, nor as "Spent" in analytics). `claude_cli` is the first `plan` kind.
+- A run is a task and its descendants. `cost.run_ledger` totals input, output, cache-read and cache-write tokens and
+  dollars per run and per item (task). The run budget is `cost.run_budget_usd` (default $100), overridden by a
+  `budget_usd: N` line in `runs/<run_id>/spec.md`. At 80% it warns once (`budget.warning`); at 100% the next model
+  call is refused and the task ends `budget_exhausted` (`budget.stopped`).
+- Analytics shows the cache-hit rate and the plan list-price total.
+- `PlanLimit`, `Billing` and `NotLoggedIn` are `BackendError` subclasses in `models/base.py`. `Billing` and
+  `NotLoggedIn` stop the task; nothing retries them.
+- `cost.on_plan_limit`: `ask` (default) pauses the task with one approval per API-key or local backend to switch to
+  (leaving them pending is "wait"); an unattended task stays paused and notifies once. `auto:api:<backend>` or
+  `auto:local:<backend>` switch without asking. Every switch is a `backend.switched` event. An unknown backend, a
+  tier mismatch or another subscription is a config error.
+- The Config page's backend list carries `billing` and, for a subscription backend that offers `login_status()`, its
+  login state and plan name only.
+- `keystore.scrubbed(env, cfg)` drops stored and declared secrets; the git, shadow and `ollama serve` children use it.
+
 ## Router tidied, Anthropic stall watch - 2026-12-11 (no HARNESS_VERSION change: no prompt bytes)
 
 - `router/cascade.py` is `router/router.py`: the cascade it was named for was deleted on 2026-10-05. The
