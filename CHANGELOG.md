@@ -10,6 +10,22 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## W2 recall: compacted history can be searched and read back - 2026-12-13 (HARNESS_VERSION bump at the end of Wave A)
+
+- Each tombstone records the ids of the ledger entries it replaced (`LedgerEntry.replaces`); folding tombstones into
+  the index keeps every id, and park and rewind seeds carry them. A dropped entry with no artifact is stored as a
+  `ledger_entry` artifact first, so every id reads back.
+- Two tools: `recall(query, k)` searches everything this task saw, compacted or not, through the FTS5 index and
+  returns short snippets with ids and each entry's own taint; `expand(id, page)` reads an entry back 4,000
+  characters a page. Both outputs are untrusted to the gate, so recalled text never gains trust.
+- Tool output and `ledger_entry` artifacts are indexed under source `ledger`. `search_history` still never returns
+  them (`search` takes `sources`, default unchanged); an existing database is backfilled once on open.
+- The session boundary keeps the stable prefix byte-identical: the memory snapshot stays the task's first, and a fact
+  flushed to memory rides the tail as a `Remembered:` note. The first call after a boundary now hits the cache even
+  when memory changed (it was a full miss, P5). Tier 1 changes reach the prefix at the next task.
+- `expand_artifact` loses its familiar-names alias `expand`: the new tool has that name.
+- `scripts/measure_recall.py`: needle recall and cache-hit rate, recall on vs off. Paid; not run (D84).
+
 ## Router tidied, Anthropic stall watch - 2026-12-11 (no HARNESS_VERSION change: no prompt bytes)
 
 - `router/cascade.py` is `router/router.py`: the cascade it was named for was deleted on 2026-10-05. The

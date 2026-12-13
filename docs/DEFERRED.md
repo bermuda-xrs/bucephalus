@@ -15,6 +15,7 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D81 | decided: dashboard features not built, each needs its own plan and the user's go |
 | D83 | decided: webhooks answer on loopback only; reaching them from another machine needs its own plan |
 | D82 | known: a schedule added before 2026-11-08 is sealed as it stands at its first tick |
+| D84 | open: W2 recall is built; its needle and cache-hit measurement waits for the user |
 
 ---
 
@@ -309,3 +310,11 @@ file, never put in the goal, and the task is a channel task: pending, plan unsig
 
 Not built: a tunnel, a public URL or any setting that lets another machine reach a hook. That needs its own plan: TLS,
 a signature over the body (HMAC, which needs the secret kept, not hashed), replay windows, and an abuse budget.
+
+## D84 - W2 recall is not measured (2026-12-13)
+
+`recall` and `expand` are built and tested offline. X2 W2 asks for two numbers: needle recall with recall on and off
+after several compactions, and the cache-hit rate before and after. `scripts/measure_recall.py` makes them: it plants
+an access code in the first of N padded files, shrinks the usable window so the task compacts several times, runs the
+task with and without the two tools and prints found, compactions and cache-hit share per arm. It calls the configured
+cloud backend, so it refuses to run without `--yes`. Closes when the user runs it and the numbers are recorded here.

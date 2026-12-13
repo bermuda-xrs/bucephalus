@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from typing import Callable
 
 from .entries import LedgerEntry
 
@@ -59,10 +60,11 @@ def extract_exact_strings(content: str, limit: int = 12) -> list[str]:
     return found
 
 
-def tombstone(entry: LedgerEntry, exact: list[str]) -> LedgerEntry:
-    aid = entry.artifact_id or "inline"
+def tombstone(entry: LedgerEntry, exact: list[str], eid: str | None = None) -> LedgerEntry:
+    eid = eid or entry.artifact_id
+    aid = eid or "inline"
     contains = ", ".join(exact) if exact else "nothing quotable"
-    expand = f' · expand_artifact("{aid}")' if entry.artifact_id else ""
+    expand = f' · expand_artifact("{aid}")' if eid else ""
     body = (
         f"[artifact {aid} · {entry.kind} · {entry.n_tokens:,} tokens · dropped · "
         f"contains: {contains}{expand}]"
@@ -70,11 +72,12 @@ def tombstone(entry: LedgerEntry, exact: list[str]) -> LedgerEntry:
     return LedgerEntry(
         kind="tombstone",
         content=body,
-        artifact_id=entry.artifact_id,
+        artifact_id=eid,
         taint=entry.taint,
         pinned=False,
         exact_strings=exact,
         label=entry.label,
+        replaces=[eid] if eid else [],
     )
 
 
@@ -99,6 +102,7 @@ def _fold_tombstones(entries: list[LedgerEntry], budget: int) -> list[LedgerEntr
     if len(folded) < 2:
         return entries
     ids: list[str] = []
+    replaces = [r for i in folded for r in entries[i].replaces]
     count = 0
     for i in folded:
         e = entries[i]
@@ -117,13 +121,15 @@ def _fold_tombstones(entries: list[LedgerEntry], budget: int) -> list[LedgerEntr
             + ". expand_artifact(id) returns any of them in full.]")
     index = LedgerEntry(kind="tombstone", content=body,
                         taint=join_taint(*(entries[i].taint for i in folded)),
-                        exact_strings=[str(count), *ids], label=INDEX_LABEL)
+                        exact_strings=[str(count), *ids], label=INDEX_LABEL,
+                        replaces=list(dict.fromkeys(replaces)))
     folded_set, first = set(folded), folded[0]
     return [index if i == first else e for i, e in enumerate(entries)
             if i == first or i not in folded_set]
 
 
-def compact(entries: list[LedgerEntry], target_tokens: int, objective: str | None = None) -> list[LedgerEntry]:
+def compact(entries: list[LedgerEntry], target_tokens: int, objective: str | None = None,
+            remember: Callable[[LedgerEntry], str | None] | None = None) -> list[LedgerEntry]:
     from ..kernel.types import join_taint
 
     keep: list[LedgerEntry] = []
@@ -140,7 +146,7 @@ def compact(entries: list[LedgerEntry], target_tokens: int, objective: str | Non
             running += e.n_tokens
         else:
             exact = extract_exact_strings(e.content)
-            t = tombstone(e, exact)
+            t = tombstone(e, exact, remember(e) if remember else None)
             keep.append(t)
             running += t.n_tokens
             if objective and e.kind == "observation":

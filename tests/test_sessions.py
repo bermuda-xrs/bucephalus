@@ -115,15 +115,14 @@ def test_one_open_session_per_task(ctx):
         sessions.open_session(ctx.conn, ctx.log, a.id, {})
 
 
-def test_a_fact_flushed_before_compaction_is_in_the_next_prefix(
+def test_a_fact_flushed_before_compaction_rides_the_tail_and_the_prefix_stays(
         sctx, task, boundary):
-    assert _run(sctx, task, REMEMBER(FACT), boundary).status == "done", (
-        "the prefix changed at the boundary; a PrefixGuard not reset there "
-        "crashes the step AFTER the one this test inspects")
+    assert _run(sctx, task, REMEMBER(FACT), boundary).status == "done"
     calls = sctx.backends["cloud"].calls
-    assert FACT not in calls[3]["prefix"], "not before the boundary"
-    assert FACT not in calls[4]["prefix"], "not in the flush call itself"
-    assert FACT in calls[5]["prefix"], "the rebuilt prefix carries it"
+    assert calls[5]["prefix"] == calls[3]["prefix"] == calls[6]["prefix"], (
+        "compaction rewrites only the tail; the prefix stays byte-identical")
+    assert FACT not in calls[5]["prefix"]
+    assert FACT in calls[5]["tail"], "the model still sees what it remembered"
     assert FACT in sctx.memory.read_raw("memory")
     child = _events(sctx, task, "session.opened")[-1]
     assert child["flush"] == "written" and child["memory_changed"] is True
@@ -148,14 +147,13 @@ def test_the_flush_is_skipped_visibly_under_isolation(sctx, task, boundary):
     assert child["flush"] == "skipped" and "isolation" in child["why"]
 
 
-def test_a_changed_prefix_is_a_full_miss_at_the_boundary(sctx, task, boundary):
+def test_a_memory_flush_still_hits_the_cache_at_the_boundary(sctx, task, boundary):
     _run(sctx, task, REMEMBER(FACT), boundary)
     rows = _calls(sctx, task)
     assert [p for p, _, _ in rows][4] == "memory_flush"
-    flush, first_after = rows[4], rows[5]
-    assert flush[1] > 0, "the flush reuses the unchanged prefix"
-    assert first_after[1] == 0 and first_after[2] > 0, (
-        "P5: the prefix changed at the boundary, so a block cache misses")
+    first_after = rows[5]
+    assert first_after[1] > 0 and first_after[2] == 0, (
+        "the prefix did not change at the boundary, so the block cache hits")
 
 
 def test_an_unchanged_prefix_is_a_full_hit_at_the_boundary(sctx, task, boundary):

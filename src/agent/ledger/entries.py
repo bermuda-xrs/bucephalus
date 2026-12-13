@@ -19,6 +19,7 @@ class LedgerEntry:
     n_tokens: int = 0
     exact_strings: list[str] = field(default_factory=list)
     label: str = ""
+    replaces: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not self.n_tokens:

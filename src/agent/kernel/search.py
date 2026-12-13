@@ -12,6 +12,8 @@ SNIPPET_TOKENS = 24
 MAX_BODY_CHARS = 400
 
 INDEXED_ARTIFACT_KINDS = ("answer", "plan", "doc", "skill_draft")
+LEDGER_KINDS = ("tool_output", "ledger_entry")
+HISTORY_SOURCES = ("contract", "artifact", "action")
 
 # ponytail: one task's actions take one result, picked from the best ACTION_SCAN matches; past that a page can
 # come up short. Raise it, or dedupe in SQL, if histories outgrow it.
@@ -68,17 +70,19 @@ def _session_of(conn: sqlite3.Connection, task_id: str) -> str:
 
 def search(conn: sqlite3.Connection, query: str, limit: int = DEFAULT_LIMIT,
            offset: int = 0,
-           allowed_tasks: set[str] | None = None) -> list[Hit]:
+           allowed_tasks: set[str] | None = None,
+           sources: tuple[str, ...] = HISTORY_SOURCES) -> list[Hit]:
     limit = max(1, min(int(limit), MAX_LIMIT))
     offset = max(0, int(offset))
     if not (query or "").strip():
         return []
     if allowed_tasks is not None and not allowed_tasks:
         return []
-    scope_sql, scope_args = "", []
+    scope_sql = " AND source IN (%s)" % ",".join("?" * len(sources))
+    scope_args = list(sources)
     if allowed_tasks is not None:
-        scope_sql = " AND task_id IN (%s)" % ",".join("?" * len(allowed_tasks))
-        scope_args = sorted(allowed_tasks)
+        scope_sql += " AND task_id IN (%s)" % ",".join("?" * len(allowed_tasks))
+        scope_args += sorted(allowed_tasks)
     try:
         rows = conn.execute(
             f"""SELECT snippet(search_index, 0, '', '', ' … ', {SNIPPET_TOKENS}),
@@ -131,6 +135,13 @@ def rebuild(conn: sqlite3.Connection) -> int:
             INDEXED_ARTIFACT_KINDS,
         )
         conn.execute(
+            f"""INSERT INTO search_index(body, source, ref, task_id, kind, created_at)
+                SELECT content, 'ledger', id, task_id, kind, created_at
+                FROM artifacts WHERE kind IN ({",".join("?" * len(LEDGER_KINDS))})
+                ORDER BY created_at, rowid""",
+            LEDGER_KINDS,
+        )
+        conn.execute(
             """INSERT INTO search_index(body, source, ref, task_id, kind, created_at)
                SELECT substr(coalesce(json_extract(payload_json, '$.tool'), '') || ' ' ||
                              coalesce(json_extract(payload_json, '$.preview'), ''), 1, 400),
@@ -154,13 +165,17 @@ def verify(conn: sqlite3.Connection) -> dict:
         INDEXED_ARTIFACT_KINDS,
     ).fetchone()[0]
     actions = conn.execute("SELECT COUNT(*) FROM events WHERE type = 'tool.intent'").fetchone()[0]
-    expected = contracts + arts + actions
+    ledger = conn.execute(
+        f"SELECT COUNT(*) FROM artifacts WHERE kind IN ({','.join('?' * len(LEDGER_KINDS))})",
+        LEDGER_KINDS).fetchone()[0]
+    expected = contracts + arts + actions + ledger
     return {
         "indexed": indexed,
         "expected": expected,
         "contracts": contracts,
         "artifacts": arts,
         "actions": actions,
+        "ledger": ledger,
         "consistent": indexed == expected,
         "excluded_tool_outputs": conn.execute(
             "SELECT COUNT(*) FROM artifacts WHERE kind = 'tool_output'"
