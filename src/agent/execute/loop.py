@@ -523,16 +523,12 @@ def _run_task(ctx, task_id: str) -> TaskResult:
         except BudgetStop:
             return finish(ctx, task, "budget_exhausted", answer=best_answer)
 
-    except (TaskPaused, PlanLimit) as p:
-        if isinstance(p, PlanLimit):
-            p = TaskPaused(ask_plan_limit(ctx, task, p.backend, str(p)), f"plan limit on {p.backend}")
-        spend(ctx.conn, ctx.log, task, seconds=time.time() - started)
-        _write_park_seed(ctx, task, entries)
-        set_status(ctx.conn, ctx.log, task, TaskStatus.PAUSED, p.reason)
-        checkpoint(ctx.log, ctx.anchor, task.id)
-        return TaskResult(
-            task.id, "paused", reason=p.reason, approval_id=p.approval_id
-        )
+    except TaskPaused as p:
+        return _park(ctx, task, entries, started, p)
+
+    except PlanLimit as e:
+        return _park(ctx, task, entries, started,
+                     TaskPaused(ask_plan_limit(ctx, task, e.backend, str(e)), f"plan limit on {e.backend}"))
 
     except ModelStall as e:
         ctx.log.append(task.id, "task.model_stalled",
@@ -555,6 +551,14 @@ def _run_task(ctx, task_id: str) -> TaskResult:
 
     finally:
         ctx.executing_backend = None
+
+
+def _park(ctx, task, entries, started: float, p: TaskPaused) -> TaskResult:
+    spend(ctx.conn, ctx.log, task, seconds=time.time() - started)
+    _write_park_seed(ctx, task, entries)
+    set_status(ctx.conn, ctx.log, task, TaskStatus.PAUSED, p.reason)
+    checkpoint(ctx.log, ctx.anchor, task.id)
+    return TaskResult(task.id, "paused", reason=p.reason, approval_id=p.approval_id)
 
 
 MAX_VERIFY_CONTINUATIONS = 3
