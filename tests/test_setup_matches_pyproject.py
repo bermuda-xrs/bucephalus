@@ -14,7 +14,7 @@ def _name(req: str) -> str:
 def test_setup_installs_every_dependency_pyproject_declares():
     proj = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     declared = {_name(r) for r in proj["dependencies"] + proj["optional-dependencies"]["dev"]
-                + proj["optional-dependencies"]["desktop"]}
+                + proj["optional-dependencies"]["desktop"] + proj["optional-dependencies"]["ide"]}
     setup = (ROOT / "setup.ps1").read_text(encoding="utf-8")
     line = setup[setup.index("pip install --quiet `"):setup.index("Write-Host", setup.index("pip install --quiet `"))]
     installed = {_name(w) for w in line.replace("`", " ").split() if not w.startswith(("-", "&", '"$venv'))}
@@ -29,7 +29,7 @@ def test_the_desktop_app_declares_the_window_library_it_imports():
 def test_setup_keeps_every_upper_cap_pyproject_declares():
     proj = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     setup = (ROOT / "setup.ps1").read_text(encoding="utf-8")
-    for req in proj["dependencies"] + proj["optional-dependencies"]["dev"]:
+    for req in proj["dependencies"] + proj["optional-dependencies"]["dev"] + proj["optional-dependencies"]["ide"]:
         cap = re.search(r"<[^,;\s]+", req)
         if cap:
             assert f'"{_name(req)}{cap.group(0)}"' in setup, req

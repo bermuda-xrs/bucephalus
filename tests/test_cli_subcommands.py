@@ -126,11 +126,11 @@ def cli(tmp_path_factory):
                 "COLUMNS": "200", "TERM": "dumb", "NO_COLOR": "1"})
 
     class Runner:
-        def __call__(self, *argv, timeout=180, expect=0):
+        def __call__(self, *argv, timeout=180, expect=0, input=None):
             r = subprocess.run(  # noqa: S603
                 [sys.executable, "-m", "agent.cli", "--config",
                  str(config_path), *argv],
-                cwd=str(ROOT), env=env, capture_output=True, text=True,
+                cwd=str(ROOT), env=env, capture_output=True, text=True, input=input,
                 encoding="utf-8", errors="replace", timeout=timeout)
             if expect is not None:
                 assert r.returncode == expect, (
@@ -564,6 +564,12 @@ def test_snapshot_is_wal_safe(cli):
     n = c.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
     c.close()
     assert n > 0, "the snapshot has no tasks: the WAL did not travel"
+
+
+def test_acp_answers_initialize_on_stdio_and_exits_at_eof(cli):
+    pytest.importorskip("acp")
+    r = cli("acp", input='{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}' + chr(10))
+    assert json.loads(r.stdout.splitlines()[0])["result"]["agentInfo"]["name"] == "bucephalus"
 
 
 def test_channel_refuses_while_disabled(cli):

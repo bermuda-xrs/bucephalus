@@ -10,6 +10,17 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## I1: editors over ACP - 2026-12-13 (HARNESS_VERSION bumped at the end of Wave A)
+
+- `bucephalus acp` serves the Agent Client Protocol on stdio (`channel/acp.py`, the official
+  `agent-client-protocol` SDK in a new `[ide]` extra; `setup.ps1` and CI install it). Zed and JetBrains add it as a
+  custom agent: `docs/IDE.md`. Without the extra it exits 2 and names the install.
+- An editor thread is a conversation; each prompt is a task with the new origin `ide`: attended, `LOCAL`'s policy,
+  not a channel. The editor's folder must sit inside `root` and becomes the task's scope.
+- Plan (when `plan_required`), tool calls and their results stream as ACP updates; model tokens stream as thoughts and
+  the answer as the message. A parked approval asks the editor: allow once or reject, never "always". Cancel pauses
+  the task after its current step. The manual check in Zed and JetBrains is the user's.
+
 ## Router tidied, Anthropic stall watch - 2026-12-11 (no HARNESS_VERSION change: no prompt bytes)
 
 - `router/cascade.py` is `router/router.py`: the cascade it was named for was deleted on 2026-10-05. The
