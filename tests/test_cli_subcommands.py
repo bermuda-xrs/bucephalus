@@ -126,11 +126,11 @@ def cli(tmp_path_factory):
                 "COLUMNS": "200", "TERM": "dumb", "NO_COLOR": "1"})
 
     class Runner:
-        def __call__(self, *argv, timeout=180, expect=0, input=None):
+        def __call__(self, *argv, timeout=180, expect=0):
             r = subprocess.run(  # noqa: S603
                 [sys.executable, "-m", "agent.cli", "--config",
                  str(config_path), *argv],
-                cwd=str(ROOT), env=env, capture_output=True, text=True, input=input,
+                cwd=str(ROOT), env=env, capture_output=True, text=True,
                 encoding="utf-8", errors="replace", timeout=timeout)
             if expect is not None:
                 assert r.returncode == expect, (
@@ -145,7 +145,7 @@ def cli(tmp_path_factory):
             return subprocess.Popen(  # noqa: S603
                 [sys.executable, "-m", "agent.cli", "--config",
                  str(config_path), *argv],
-                cwd=str(ROOT), env=env, stdout=subprocess.PIPE,
+                cwd=str(ROOT), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True, encoding="utf-8",
                 errors="replace")
 
@@ -568,8 +568,13 @@ def test_snapshot_is_wal_safe(cli):
 
 def test_acp_answers_initialize_on_stdio_and_exits_at_eof(cli):
     pytest.importorskip("acp")
-    r = cli("acp", input='{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}' + chr(10))
-    assert json.loads(r.stdout.splitlines()[0])["result"]["agentInfo"]["name"] == "bucephalus"
+    p = cli.spawn("acp")
+    p.stdin.write('{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}' + chr(10))
+    p.stdin.flush()
+    line = p.stdout.readline()
+    p.stdin.close()
+    assert p.wait(60) == 0, p.stderr.read()[-1500:]
+    assert json.loads(line)["result"]["agentInfo"]["name"] == "bucephalus"
 
 
 def test_channel_refuses_while_disabled(cli):
