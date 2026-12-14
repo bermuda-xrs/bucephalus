@@ -10,8 +10,11 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
-## W4 arsenal: code the agent keeps, tests and reuses - 2026-12-14 (HARNESS_VERSION bump pending, once for Wave B)
+## W4 arsenal: code the agent keeps, tests and reuses - 2026-12-14 (HARNESS_VERSION 27, the Wave B bump)
 
+- HARNESS_VERSION 27 is Wave B's one bump: the three `arsenal_*` tools change the tool manual, so prompt bytes
+  change. A later Wave B PR that changes prompt bytes refreshes the 27 digest in `tests/harness_prompts.json` before
+  it merges.
 - New table `arsenal`: code, its test, a one-line signature, a description, provenance (task and run, or source URL),
   a taint flag, use and success counts, created and last-used dates. Items are keyed by a hash of the code's AST, so a
   copy differing only in comments or spacing merges into the same item and adds its provenance.

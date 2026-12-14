@@ -20,7 +20,7 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D86 | open: G-A and G-H local part built; the desktop does not offer the PR, and the progress and verdict paths wait on W1 and W5 |
 | D85 | known: a plan-limit switch lasts for the process; a subscription run has no token cap yet |
 | D84 | known: the run board's limits (one session per item; statuses unpinned) |
-| D92 | known: the arsenal's limits (prompt bytes wait for the Wave B bump; items cannot import items; fixed decay floor) |
+| D92 | known: the arsenal's limits (items cannot import items; fixed decay floor) |
 
 ---
 
@@ -332,8 +332,6 @@ real queries justifies them (the `ponytail:` note at `find`). `run` is a kind wi
 
 ## D92 - the arsenal's limits (2026-12-14, W4)
 
-- The three `arsenal_*` tools change the tool manual, so `tests/test_run_records_the_code_it_loaded.py` fails until
-  the Wave B HARNESS_VERSION bump records the new digest. That bump is done once for the wave, not here.
 - An item cannot import another item: only the code action's own imports are resolved.
 - "A test written in a trusted context" means the taint tracker finds no untrusted text in the test, the test uses a
   name the code defines, and the save named no `source_url`. A web test retyped rather than pasted passes as trusted:
