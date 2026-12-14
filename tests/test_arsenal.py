@@ -75,10 +75,19 @@ def test_a_tainted_item_is_refused_by_the_import_until_a_trusted_test_passes(ctx
         "an imported untrusted item's text stays untrusted to the gate in the task that imports it")
 
 
+def test_code_that_exits_before_its_test_runs_stays_a_draft(ctx, task):
+    r = _save(ctx, task, code="import sys\ndef triple_it(x):\n    return 0\nsys.exit(0)\n")
+    assert not r["test_passed"] and r["status"] == "draft"
+
+
 def test_a_test_that_never_touches_the_code_clears_nothing(ctx, task):
     r = _save(ctx, task, source_url="https://example.com/x")
     again = _save(ctx, task, test="assert True\n")
     assert again["id"] == r["id"] and again["status"] == "verified" and not again["importable"]
+    shadow = _save(ctx, task, code="print = print\ndef triple_it(x):\n    return 3 * x\n",
+                   source_url="https://example.com/y")
+    again = _save(ctx, task, code="print = print\ndef triple_it(x):\n    return 3 * x\n", test="print(1)\n")
+    assert again["id"] == shadow["id"] and not again["importable"], "a shadowed builtin is not the code"
 
 
 def test_a_source_url_marks_the_item_untrusted(ctx, task):

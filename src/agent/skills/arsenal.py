@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import json
 import re
+import secrets
 import time
 
 from ..kernel import search as search_mod
@@ -57,9 +59,12 @@ def save(ctx, task, code: str, test: str, signature: str, description: str, sour
     taint = Taint.UNTRUSTED if source_url else tracker.taint_of(code)
     test_trusted = (not source_url and tracker.taint_of(test) != Taint.UNTRUSTED
                     and bool(_defined(code) & _used(test)))
-    run = run_sandboxed(code + "\n\n" + test, timeout_s=TEST_TIMEOUT_S,
+    # ponytail: the sentinel stops an early exit passing as a pass; hostile code that reads its own script can
+    # still forge it - the sandbox constrains a mistaken agent, not a hostile one (D32)
+    sentinel = "ARSENAL-TEST-PASSED-" + secrets.token_hex(16)
+    run = run_sandboxed(f"{code}\n\n{test}\n\nprint({sentinel!r})\n", timeout_s=TEST_TIMEOUT_S,
                         protected_paths=[str(p) for p in task_state_paths(ctx, task)])
-    passed = run["returncode"] == 0
+    passed = run["returncode"] == 0 and sentinel in (run.get("stdout") or "")
 
     iid = item_id(code)
     prov = {"url": source_url} if source_url else {"task": task.id, "run": search_mod._session_of(ctx.conn, task.id)}
@@ -99,8 +104,9 @@ def _defined(code: str) -> set[str]:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             out.add(node.name)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-            out |= {t.id for t in ast.walk(node) if isinstance(t, ast.Name) and isinstance(t.ctx, ast.Store)}
-    return out
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            out |= {t.id for x in targets for t in ast.walk(x) if isinstance(t, ast.Name)}
+    return out - set(dir(builtins))
 
 
 def _used(test: str) -> set[str]:
