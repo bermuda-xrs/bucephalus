@@ -121,7 +121,8 @@ CREATE TABLE IF NOT EXISTS calls (
     thinking        TEXT NOT NULL DEFAULT 'unknown',
     created_at      REAL NOT NULL,
     est_input_tokens INTEGER,
-    outcome         TEXT
+    outcome         TEXT,
+    billing         TEXT NOT NULL DEFAULT 'api'
 );
 CREATE INDEX IF NOT EXISTS idx_calls_task ON calls(task_id);
 CREATE INDEX IF NOT EXISTS idx_calls_route ON calls(backend, purpose, output_tokens);
@@ -450,6 +451,7 @@ _ADDED_COLUMNS = (
     ("approvals", "consumed_at", "REAL"),
     ("calls", "model", "TEXT"),
     ("calls", "est_input_tokens", "INTEGER"),
+    ("calls", "billing", "TEXT NOT NULL DEFAULT 'api'"),
     ("conversations", "pinned", "INTEGER NOT NULL DEFAULT 0"),
     ("conversations", "branch_after", "TEXT"),
     ("schedules", "paused_at", "REAL"),

@@ -255,6 +255,7 @@ def create_app(ctx: AgentContext) -> FastAPI:
 
     @app.get("/tasks/{task_id}")
     def get_task(task_id: str) -> dict:
+        from ..who import who
         from .conversations import shown_answer
 
         task = _task(task_id)
@@ -282,6 +283,10 @@ def create_app(ctx: AgentContext) -> FastAPI:
             "answer_shown": shown_answer(answer[0]) if answer else None,
             "tokens": tokens,
             "conversation_id": conversation_of(ctx.conn, task_id),
+            "who": who(ctx, task),
+            "pr_url": pr[0] if (pr := ctx.conn.execute(
+                "SELECT json_extract(payload_json, '$.url') FROM events WHERE task_id=? AND type='pr.opened' "
+                "ORDER BY seq DESC LIMIT 1", (task_id,)).fetchone()) else None,
         }
 
     @app.get("/tasks/{task_id}/stream")

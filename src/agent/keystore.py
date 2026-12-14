@@ -30,6 +30,10 @@ def get(name: str) -> str | None:
     return os.environ.get(name) or _read().get(name) or None
 
 
+def names() -> list[str]:
+    return list(_read())
+
+
 def source(name: str) -> str | None:
     return "environment" if os.environ.get(name) else "console" if _read().get(name) else None
 
@@ -38,6 +42,11 @@ def declared(cfg) -> dict[str, str]:
     out = {cfg.channels.telegram.token_env: "the Telegram bot"}
     out.update({b.api_key_env: f"backend {n}" for n, b in cfg.backends.items() if b.api_key_env})
     return out
+
+
+def scrubbed(env: dict[str, str], cfg=None) -> dict[str, str]:
+    drop = {k.upper() for k in (*_read(), *(declared(cfg) if cfg is not None else ()))}
+    return {k: v for k, v in env.items() if k.upper() not in drop}
 
 
 def _write(d: dict[str, str]) -> None:

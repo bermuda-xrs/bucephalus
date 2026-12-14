@@ -275,6 +275,17 @@ def spawn_limited(argv: list[str], *, timeout_s: int, memory_bytes: int,
     return proc, close
 
 
+def spawn_tree(argv: list[str], **popen):
+    proc = subprocess.Popen(argv, start_new_session=True, **popen)  # noqa: S603
+
+    def close() -> None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    return proc, close
+
+
 def exit_note(proc, timeout_s: int) -> str:
     if getattr(proc, "limit_reason", None):
         return f"\nsandbox: {proc.limit_reason}"

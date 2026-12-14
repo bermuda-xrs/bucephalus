@@ -39,7 +39,7 @@ def ignored_keys(m: BaseModel, path: str = "") -> list[str]:
 
 
 class BackendConfig(_Section):
-    kind: Literal["anthropic", "ollama", "openai", "mock"]
+    kind: Literal["anthropic", "ollama", "openai", "mock", "claude_cli"]
     model: str
     endpoint: str | None = None
     base_url: str | None = None
@@ -85,6 +85,11 @@ class BackendConfig(_Section):
     calc_tool: bool = False
     observation_tokens: int | None = None
     assumed_tokens_per_sec: float = 5.0
+
+    command: str | list[str] | None = None
+    config_dir: str | None = None
+    claude_telemetry: bool = False
+    read_idle_s: float = 180.0
 
     @property
     def budgeted_window(self) -> int:
@@ -238,6 +243,11 @@ class UIConfig(_Section):
     background_image: str | None = None
 
 
+class CostConfig(_Section):
+    run_budget_usd: float = 100.0
+    on_plan_limit: str = "ask"
+
+
 class Config(_Section):
     profile: Literal["local", "mixed"] = "mixed"
     db_path: str = "./agent.db"
@@ -256,6 +266,7 @@ class Config(_Section):
     autonomy: AutonomyConfig = Field(default_factory=AutonomyConfig)
     ui: UIConfig = Field(default_factory=UIConfig)
     channels: ChannelConfig = Field(default_factory=ChannelConfig)
+    cost: CostConfig = Field(default_factory=CostConfig)
     isolate_retrieval: bool | None = None
     compaction_probe_step: int | None = None
     grader_held_out: bool = False
@@ -264,6 +275,7 @@ class Config(_Section):
     source_path: str = ""
     long_files: Literal["pages", "elide", "whole"] = "pages"
     git_mode: bool = False
+    display_name: str = ""
     profile_provenance: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("root")
@@ -317,6 +329,9 @@ def config_from_raw(raw: dict, profile: str | None = None) -> Config:
         raw["profile"] = profile
     cfg = Config.model_validate(raw)
     cfg.validate_autonomy()
+    from .cost import validate_plan_limit
+
+    validate_plan_limit(cfg)
     ignored = ignored_keys(cfg)
     if ignored:
         import sys

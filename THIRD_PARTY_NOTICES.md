@@ -94,3 +94,7 @@ WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEM
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
+
+The optional `[ide]` extra installs `agent-client-protocol` (https://github.com/agentclientprotocol/python-sdk),
+the Python SDK for the Agent Client Protocol, under the Apache License 2.0. It is a dependency, not vendored: no code
+of it is included here.
