@@ -20,6 +20,7 @@ what still stands between here and a first iteration.
 - Plan (when `plan_required`), tool calls and their results stream as ACP updates; model tokens stream as thoughts and
   the answer as the message. A parked approval asks the editor: allow once or reject, never "always". Cancel pauses
   the task after its current step. The manual check in Zed and JetBrains is the user's.
+
 ## Cost ledger, run budget and plan-limit plumbing (X2 W6 + S5) - 2026-12-13 (no HARNESS_VERSION change: no prompt bytes)
 
 - A price table per model (`cost.PRICES`, Anthropic list prices of 2026-11-03; a 5-minute cache write is 1.25x
