@@ -625,6 +625,16 @@ def cmd_channel(ctx, args, console) -> int:
     return 0
 
 
+def cmd_acp(ctx, args, console) -> int:
+    try:
+        from .channel.acp import serve
+    except ImportError:
+        print("bucephalus acp needs the editor extra: pip install 'bucephalus[ide]'", file=sys.stderr)
+        return 2
+    serve(ctx)
+    return 0
+
+
 def cmd_snapshot(ctx, args, console) -> int:
     from .kernel.db import snapshot
 
@@ -1019,6 +1029,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     ch = sub.add_parser("channel", help="run the Telegram bot (long poll)")
     ch.set_defaults(fn=cmd_channel)
+
+    sub.add_parser("acp", help="serve the Agent Client Protocol on stdio, for Zed, JetBrains and other editors").set_defaults(
+        fn=cmd_acp)
 
     tn = sub.add_parser("tune", help="search profile flags on the dev families, confirm the winner on held-out")
     tn.add_argument("model")
