@@ -21,6 +21,7 @@ agent.local.db-wal
 agent.local.db-shm
 .bucephalus_token
 bench/tasks/aero_calc/**/output/answer.json
+bench/tasks/archive/aero_calc/**/output/answer.json
 .measurement.lock
 *.partial.jsonl
 *.contended-backup

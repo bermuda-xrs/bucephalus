@@ -18,13 +18,13 @@ def compute_cost(usage: TokenUsage, backend_cfg: dict) -> float:
 
 def begin_call(conn: sqlite3.Connection, task_id: str, backend: str, purpose: str,
                escalated: bool = False, thinking: str = "unknown",
-               model: str | None = None, est_input_tokens: int | None = None) -> int:
+               model: str | None = None, est_input_tokens: int | None = None, billing: str = "api") -> int:
     cur = conn.execute(
         """INSERT INTO calls(task_id, backend, model, purpose, escalated, thinking,
-                             est_input_tokens, created_at)
-           VALUES (?,?,?,?,?,?,?,?)""",
+                             est_input_tokens, created_at, billing)
+           VALUES (?,?,?,?,?,?,?,?,?)""",
         (task_id, backend, model, purpose, int(escalated), thinking, est_input_tokens,
-         time.time()),
+         time.time(), billing),
     )
     conn.commit()
     return cur.lastrowid
@@ -95,7 +95,7 @@ class Telemetry:
         m = TaskMetrics(task_id=task_id)
         rows = self.conn.execute(
             """SELECT backend, input_tokens, output_tokens, cache_read_tokens,
-                      cache_write_tokens, cost_usd, wall_ms, escalated
+                      cache_write_tokens, CASE WHEN billing='plan' THEN 0 ELSE cost_usd END, wall_ms, escalated
                FROM calls WHERE task_id=?""",
             (task_id,),
         ).fetchall()

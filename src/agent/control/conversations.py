@@ -5,8 +5,9 @@ import time
 import uuid
 
 from ..kernel.db import transaction
-from ..kernel.tasks import create_task
+from ..kernel.tasks import create_task, load_task
 from ..kernel.types import Budget, TaskContract
+from ..who import who
 
 
 def create(conn, title: str = "") -> dict:
@@ -125,12 +126,12 @@ def update(conn, cid: str, title: str | None = None, archived: bool | None = Non
 
 
 def add_message(ctx, cid: str, text: str, scope: list[str], budget_usd: float | None,
-                budget_seconds: int | None) -> dict:
+                budget_seconds: int | None, origin: str = "local") -> dict:
     get_row(ctx.conn, cid)
     contract = TaskContract(goal=text, artifact_scope=scope)
     budget = Budget(usd=budget_usd if budget_usd is not None else ctx.config.limits.default_task_budget_usd,
                     seconds=budget_seconds or ctx.config.limits.default_task_budget_seconds)
-    task = create_task(ctx.conn, ctx.log, contract, budget)
+    task = create_task(ctx.conn, ctx.log, contract, budget, origin=origin)
     pos = ctx.conn.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM conversation_tasks "
                            "WHERE conversation_id=?", (cid,)).fetchone()[0]
     ctx.conn.execute("INSERT INTO conversation_tasks(task_id, conversation_id, position) "
@@ -168,6 +169,7 @@ def thread(ctx, cid: str) -> dict:
                       "body": plan.body()} if plan else None),
             "approvals": ctx.pending_approvals(tid),
             "answer": shown_answer(answer[0]) if answer else None,
+            "who": who(ctx, load_task(ctx.conn, tid)),
         })
     spent = {"usd": round(sum(i["budget"].get("spent_usd", 0) for i in items), 6),
              "seconds": round(sum(i["budget"].get("spent_seconds", 0) for i in items), 1)}

@@ -22,6 +22,7 @@ from .router.router import Router
 from .security.taint import TaintTracker
 from .skills.store import SkillStore
 from .userdata.store import UserStore
+from .who import local_user, plain
 
 
 MAX_PROJECT_NOTES = 8000
@@ -60,6 +61,9 @@ class AgentContext:
         from .paths import user_data_dir
 
         self.memory = MemoryStore(user_data_dir() / "memory")
+        from .kernel.search import sync_memory
+
+        sync_memory(self.conn, self.memory)
         self._memory_frozen: dict[str, dict] = {}
         self._notes_frozen: dict[str, str] = {}
         self.mcp_servers: list = []
@@ -70,6 +74,8 @@ class AgentContext:
 
         self.phase: str = "execute"
         self.executing_backend: str | None = None
+        self.plan_switch: dict[str, str] = {}
+        self._run_budgets: dict[str, float] = {}
         self.web_fetcher = None
 
         self._tool_policy: dict[str, object] = {}
@@ -107,26 +113,44 @@ class AgentContext:
         from .instrument.telemetry import abort_call, begin_call, complete_call
         from .models.stall import ModelStall
 
+        from . import cost as ledger
+        from .models.base import PlanLimit
+
         b = self.backends[backend] if isinstance(backend, str) else backend
+        b = self.backends[self.plan_switch[b.name]] if b.name in self.plan_switch else b
         task_id = task if isinstance(task, str) else task.id
         from .tokens import count_tokens
 
+        ledger.check_before(self, task_id)
+        billed = ledger.billing(b.cfg)
         est = count_tokens(kwargs.get("prefix") or "") + count_tokens(kwargs.get("tail") or "")
         cid = begin_call(self.conn, task_id, b.name, purpose, escalated=escalated,
-                         thinking=b.cfg.thinking, model=b.cfg.model, est_input_tokens=est)
+                         thinking=b.cfg.thinking, model=b.cfg.model, est_input_tokens=est, billing=billed)
         t0 = time.time()
         try:
             resp = b.complete(**kwargs)
         except BaseException as e:
             outcome = ("stalled" if isinstance(e, ModelStall) else
+                       "plan_limit" if isinstance(e, PlanLimit) else
                        "interrupted" if isinstance(e, (KeyboardInterrupt, SystemExit))
                        else "error")
             abort_call(self.conn, cid, int((time.time() - t0) * 1000), outcome)
-            raise
+            policy = self.config.cost.on_plan_limit
+            if isinstance(e, PlanLimit):
+                e.backend = b.name
+            if not isinstance(e, PlanLimit) or policy == "ask":
+                raise
+            to = policy.split(":", 2)[2]
+            self.plan_switch[b.name] = to
+            self.log.append(task_id, "backend.switched", {"from": b.name, "to": to, "why": "plan_limit",
+                                                          "how": policy})
+            return self.call_model(task, to, purpose, escalated=escalated, **kwargs)
         cost = compute_cost(resp.usage, b.cost_vector)
         complete_call(self.conn, cid, resp.usage, cost, resp.wall_ms)
-        if not isinstance(task, str):
+        if not isinstance(task, str) and billed == "api":
             spend(self.conn, self.log, task, usd=cost)
+        if billed == "api":
+            ledger.check_after(self, task_id, cost)
         return resp
 
     def freeze_project_notes(self, task) -> str:
@@ -478,7 +502,7 @@ class AgentContext:
             for r in self.conn.execute(q + " ORDER BY created_at, rowid", args).fetchall()
         ]
 
-    def resolve_approval(self, approval_id: str, approve: bool) -> dict:
+    def resolve_approval(self, approval_id: str, approve: bool, by: str | None = None) -> dict:
         row = self.conn.execute(
             "SELECT task_id, tool, status FROM approvals WHERE id=?", (approval_id,)
         ).fetchone()
@@ -497,7 +521,7 @@ class AgentContext:
         self.log.append(
             task_id,
             "human.approved" if approve else "human.denied",
-            {"approval_id": approval_id, "tool": tool},
+            {"approval_id": approval_id, "tool": tool, "by": plain(by) if by else local_user(self.config)},
         )
         from .kernel.integrity import checkpoint
 

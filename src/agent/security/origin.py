@@ -6,6 +6,7 @@ LOCAL = "local"
 BENCH = "bench"
 TELEGRAM = "telegram"
 WEBHOOK = "webhook"
+IDE = "ide"
 
 CHANNEL_ORIGINS = frozenset({TELEGRAM, WEBHOOK})
 
