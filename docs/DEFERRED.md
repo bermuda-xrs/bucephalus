@@ -360,3 +360,15 @@ share after call 1 is above 80% and no call shows extra turns, the admission rel
 - `features.json` statuses are not pinned (only `spec.md` is): the gate keeps the builder out of `runs/`, nothing else.
 - A kill between a child's spend and its board update under-charges the parent's budget by that child's last stretch.
 - `progress.md` is not yet mirrored into a draft PR (G-A).
+
+## D92 - the judge's limits (2026-12-14, W5)
+
+- Same model as the builder, by decision; a judge from another family is not built.
+- `autonomy.judge` defaults off in code (tests and configs without it run unjudged); `config.yaml` turns it on.
+- `always_pass` tasks are not judged: there is no mechanical check to sit beside.
+- The diff is `git diff` of tracked files in the artifact scope; new files reach the judge only through the
+  task's write receipts (the last three, 1,500 characters each). Not measured on a real model (no live calls).
+- The judge's reasons go back to the builder as trusted verifier feedback, like a pytest log; they are model text
+  that read untrusted artifacts.
+- A board item is returned once (`MAX_RETURNS = 1`); the returned item's next child does not see the reasons in its
+  goal, only through its own judge's feedback.

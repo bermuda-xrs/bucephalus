@@ -1,0 +1,161 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from agent.assure.verifiers import JUDGE_PREFIX, JudgeVerifier
+from agent.execute.loop import run_task
+from agent.kernel.tasks import create_task, load_task
+from agent.kernel.types import Budget, TaskContract, VerifyResult
+from agent.plan import board
+from agent.plan.planner import approve_plan
+from agent.plan.types import Plan, PlanStep
+
+SECRET = "BUILDER-PRIVATE-REASONING-7f3a"
+PASS = json.dumps({"verdict": "pass", "reasons": [{"check": "contains_all", "why": "the answer has it"}]})
+FAIL = json.dumps({"verdict": "fail", "reasons": [{"check": "flag", "why": "the file is empty"}]})
+
+
+class Flag:
+    kind = "flag"
+    inspects = "answer"
+
+    def check(self, artifact, contract, root=None):
+        return VerifyResult(passed=True, score=1.0, observation="flag ok", verifier_id=self.kind)
+
+
+def _wire(ctx, judge, builder=f'{SECRET} so I am done. <final>"the word is x"</final>'):
+    seen = []
+
+    def respond(prefix, tail):
+        if prefix == JUDGE_PREFIX:
+            seen.append(prefix + "\n" + tail)
+            return judge() if callable(judge) else judge
+        return builder
+
+    ctx.backends["cloud"]._responder = respond
+    ctx.config.autonomy.judge = True
+    return seen
+
+
+def _task(ctx, needles=("x",)):
+    return create_task(ctx.conn, ctx.log, TaskContract(
+        goal="say the word x", success_criterion="contains_all", artifact_scope=["work"],
+        output_schema={"x-contains": list(needles)}), Budget(usd=1.0, seconds=600))
+
+
+def test_builder_claiming_done_with_a_failing_check_is_rejected(ctx):
+    seen = _wire(ctx, PASS)
+    t = _task(ctx, needles=("never said",))
+    r = run_task(ctx, t.id)
+    assert r.status != "done" and load_task(ctx.conn, t.id).status.value != "done"
+    assert seen == []
+
+
+def test_judge_rejects_a_failing_mechanical_check_without_asking_the_model(ctx, task):
+    seen = _wire(ctx, PASS)
+    bad = VerifyResult(passed=False, score=0.0, observation="1 failed", verifier_id="pytest")
+    r = JudgeVerifier(ctx).check("done", task.contract, task=task, mechanical=[bad])
+    assert not r.passed and "pytest" in r.observation and seen == []
+
+
+def test_done_needs_the_mechanical_check_and_the_judge(ctx):
+    _wire(ctx, PASS)
+    assert run_task(ctx, _task(ctx).id).status == "done"
+
+
+def test_a_judge_fail_keeps_the_task_from_done_and_says_why(ctx):
+    _wire(ctx, FAIL)
+    t = _task(ctx)
+    assert run_task(ctx, t.id).status != "done"
+    detail = [json.loads(p)["detail"] for (p,) in ctx.conn.execute(
+        "SELECT payload_json FROM events WHERE task_id=? AND type='verify.failed'", (t.id,))]
+    assert detail and "the file is empty" in detail[0] and "flag" in detail[0]
+
+
+def test_judge_input_has_checks_artifact_and_mechanical_output_but_no_builder_reasoning(ctx):
+    seen = _wire(ctx, PASS)
+    ctx.backends["cloud"].queue(json.dumps({"thought": SECRET, "tool": "noop"}))
+    t = _task(ctx)
+    run_task(ctx, t.id)
+    assert seen
+    for prompt in seen:
+        assert SECRET not in prompt
+        assert "contains_all" in prompt and "the word is x" in prompt
+        assert "all 1 required strings present" in prompt
+
+
+def test_judge_strips_think_blocks_from_the_artifact(ctx, task):
+    seen = _wire(ctx, PASS)
+    ok = VerifyResult(passed=True, score=1.0, observation="ok", verifier_id="pytest")
+    JudgeVerifier(ctx).check(f"<think>{SECRET}</think>answer", task.contract, task=task, mechanical=[ok])
+    assert seen and SECRET not in seen[0] and "answer" in seen[0]
+
+
+def _boom():
+    raise RuntimeError("backend down")
+
+
+def _stall():
+    raise TimeoutError("judge timed out")
+
+
+@pytest.mark.parametrize("reply", [
+    _boom, _stall, "", "I think it passes", "{not json", json.dumps({"verdict": "maybe"}),
+    json.dumps({"verdict": "PASS"}), json.dumps(["pass"]), json.dumps({"verdict": "fail", "reasons": []}),
+])
+def test_a_judge_call_failure_counts_as_fail(ctx, task, reply):
+    _wire(ctx, reply)
+    ok = VerifyResult(passed=True, score=1.0, observation="ok", verifier_id="pytest")
+    r = JudgeVerifier(ctx).check("answer", task.contract, task=task, mechanical=[ok])
+    assert r.passed is False and r.verifier_id == "judge"
+
+
+def test_a_judge_failure_through_the_mesh_is_a_fail(ctx):
+    _wire(ctx, _boom)
+    t = _task(ctx)
+    assert run_task(ctx, t.id).status != "done"
+
+
+def test_judge_is_off_unless_configured(ctx):
+    seen = _wire(ctx, FAIL)
+    ctx.config.autonomy.judge = False
+    assert run_task(ctx, _task(ctx).id).status == "done" and seen == []
+
+
+def _board(ctx, task):
+    ctx.mesh.add("flag", Flag())
+    plan = Plan(objective="one thing", steps=[PlanStep(id="1", intent="item 1", success_criterion="flag")]).seal()
+    board.write_board(ctx, task, plan)
+    approve_plan(ctx, task, plan)
+    return board.run_dir(ctx, task.id)
+
+
+def _items(d):
+    return json.loads((d / "features.json").read_text(encoding="utf-8"))
+
+
+def test_a_judge_fail_returns_the_board_item_with_its_reasons(ctx, task):
+    verdicts = iter([FAIL] * 3 + [PASS])
+    _wire(ctx, lambda: next(verdicts), builder='<final>"built"</final>')
+    ctx.config.limits.max_steps = 3
+    d = _board(ctx, task)
+    assert run_task(ctx, task.id).status == "done"
+    item = _items(d)[0]
+    assert item["status"] == "done" and item["returns"] == 1
+    returned = [json.loads(p) for (p,) in ctx.conn.execute(
+        "SELECT payload_json FROM events WHERE task_id=? AND type='board.item_returned'", (task.id,))]
+    assert len(returned) == 1 and "the file is empty" in returned[0]["reasons"]
+    kids = [r[0] for r in ctx.conn.execute("SELECT id FROM tasks WHERE parent_id=?", (task.id,))]
+    assert len(kids) == 2
+
+
+def test_a_board_item_the_judge_keeps_failing_ends_blocked(ctx, task):
+    _wire(ctx, FAIL, builder='<final>"built"</final>')
+    ctx.config.limits.max_steps = 2
+    d = _board(ctx, task)
+    assert run_task(ctx, task.id).status == "failed"
+    item = _items(d)[0]
+    assert item["status"] == "blocked" and "the file is empty" in item["note"]
+    assert "the file is empty" in (d / "progress.md").read_text(encoding="utf-8")

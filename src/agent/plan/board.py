@@ -9,6 +9,7 @@ from pathlib import Path
 from ..kernel.integrity import IntegrityError
 
 STATUSES = ("todo", "doing", "done", "blocked")
+MAX_RETURNS = 1
 _PIN = "board.spec_pinned"
 
 
@@ -102,6 +103,13 @@ def read_features(d: Path, spec: str) -> list[dict]:
     return items
 
 
+def _judged_out(ctx, child_id: str) -> str | None:
+    row = ctx.conn.execute("SELECT type, payload_json FROM events WHERE task_id=? AND type IN "
+                           "('verify.passed', 'verify.failed') ORDER BY seq DESC LIMIT 1", (child_id,)).fetchone()
+    p = json.loads(row[1]) if row and row[0] == "verify.failed" else {}
+    return str(p.get("detail", ""))[:500] if p.get("verifier") == "judge" else None
+
+
 def _work(ctx, child_id: str):
     from ..execute.loop import run_task
 
@@ -164,9 +172,17 @@ def run_board(ctx, task_id: str):
                     set_status(ctx.conn, ctx.log, task, TaskStatus.PAUSED, r.reason)
                     return TaskResult(task.id, "paused", None, n, r.reason, r.approval_id)
             ok = child.status == TaskStatus.DONE
+            why = None if ok else _judged_out(ctx, child.id)
+            if why and item.get("returns", 0) < MAX_RETURNS:
+                del item["child"]
+                item.update(status="todo", returns=item.get("returns", 0) + 1, note=why)
+                _save(d, items)
+                ctx.log.append(task.id, "board.item_returned", {"item": item["id"], "child": child.id, "reasons": why})
+                n += 1
+                continue
             item["status"] = "done" if ok else "blocked"
             if not ok:
-                item["note"] = f"task {child.id} {child.status.value}"
+                item["note"] = why or f"task {child.id} {child.status.value}"
             _save(d, items)
             ctx.log.append(task.id, "board.item_done" if ok else "board.item_blocked",
                            {"item": item["id"], "child": child.id})

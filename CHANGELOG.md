@@ -10,6 +10,23 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## W5 judge: done needs the mechanical check and a skeptical judge - 2026-12-14 (no HARNESS_VERSION bump here; the wave bumps once)
+
+- `JudgeVerifier` (`assure/verifiers.py`): one model call with a fresh context and a skeptical rubric, on the same
+  backend the builder's steps use. Its input is the goal, the done check, the artifact (with `<think>` blocks
+  stripped), the `git diff` of the artifact scope, the files the task wrote and the mechanical verifiers' outputs.
+  It never sees the builder's ledger, thoughts or tool calls.
+- The verdict is JSON `pass`/`fail` with reasons per check. An exception, a timeout, an unparsable reply, a verdict
+  other than exactly `pass`/`fail`, or a `fail` with no reasons all count as fail, never pass. A failing mechanical
+  check is rejected without asking the judge.
+- `autonomy.judge` (code default off, `config.yaml` on): the mesh runs the judge after the task's own verifier passes,
+  so a task, and so a board item, is done only when both pass. The judge's reasons reach the builder as verifier
+  feedback. Criteria that inspect nothing (`always_pass`) are not judged.
+- Run board: a child the judge failed returns its item to `todo` with the reasons in `note` (event
+  `board.item_returned`); a second judge fail leaves it `blocked` with the reasons.
+- `judge` is in the verifier registry (on its own it always fails) and is hidden from the planner's criterion list.
+- `loop.written_files` is the evaluator's file collection, now shared with the judge.
+
 ## W2 recall: compacted history can be searched and read back - 2026-12-14 (HARNESS_VERSION 26, the Wave A bump)
 
 - Each tombstone records the ids of the ledger entries it replaced (`LedgerEntry.replaces`); folding tombstones into
