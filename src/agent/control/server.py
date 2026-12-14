@@ -287,6 +287,8 @@ def create_app(ctx: AgentContext) -> FastAPI:
             "pr_url": pr[0] if (pr := ctx.conn.execute(
                 "SELECT json_extract(payload_json, '$.url') FROM events WHERE task_id=? AND type='pr.opened' "
                 "ORDER BY seq DESC LIMIT 1", (task_id,)).fetchone()) else None,
+            "committed": ctx.conn.execute("SELECT 1 FROM events WHERE task_id=? AND type='git.committed' LIMIT 1",
+                                          (task_id,)).fetchone() is not None,
         }
 
     @app.get("/tasks/{task_id}/stream")
@@ -366,6 +368,15 @@ def create_app(ctx: AgentContext) -> FastAPI:
         task = _task(task_id)
         set_status(ctx.conn, ctx.log, task, TaskStatus.PAUSED, "human requested")
         return {"task_id": task_id, "status": "paused"}
+
+    @app.post("/tasks/{task_id}/pr")
+    def post_pr(task_id: str) -> dict:
+        from ..gitmode import GitModeError, pr_open
+
+        try:
+            return pr_open(ctx, _task(task_id))
+        except GitModeError as e:
+            raise HTTPException(409, str(e)) from e
 
     @app.get("/tasks/{task_id}/checkpoints")
     def get_checkpoints(task_id: str) -> list:

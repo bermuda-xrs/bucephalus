@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 ALWAYS = {"DISABLE_AUTOUPDATER": "1", "DISABLE_FEEDBACK_COMMAND": "1"}
 QUIET = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1"}
 MODELS = {"opus": ("opus[1m]", 1_000_000), "sonnet": ("sonnet[1m]", 1_000_000),
-          "fable": ("fable[1m]", 1_000_000), "haiku": ("haiku", 200_000)}
+          "fable": ("fable[1m]", 1_000_000), "haiku": ("haiku", 1_000_000)}
 TOOL_PREFIX = "mcp__bucephalus__"
 HARD = {"rate_limit": PlanLimit, "billing_error": Billing, "authentication_failed": NotLoggedIn}
 RETRYABLE = {"overloaded", "server_error"}
