@@ -28,9 +28,12 @@ def who(ctx, task) -> dict:
             approved.append(by)
     call = ctx.conn.execute("SELECT backend, model FROM calls WHERE task_id=? ORDER BY rowid DESC LIMIT 1",
                             (task.id,)).fetchone()
-    return {"requested_by": task.origin if is_unattended(task.origin) else local_user(ctx.config),
+    ev = ctx.conn.execute("SELECT json_extract(payload_json, '$.actor') FROM events WHERE task_id=? "
+                          "AND type='github.event' ORDER BY seq LIMIT 1", (task.id,)).fetchone()
+    actor = plain(ev[0]) if ev and ev[0] else None
+    return {"requested_by": actor or (task.origin if is_unattended(task.origin) else local_user(ctx.config)),
             "approved_by": approved, "agent": "Bucephalus", "backend": call[0] if call else None,
-            "model": call[1] if call else None, "github_actor": None}
+            "model": call[1] if call else None, "github_actor": actor}
 
 
 def trailers(w: dict) -> list[str]:

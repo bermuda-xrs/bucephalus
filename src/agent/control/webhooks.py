@@ -3,12 +3,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import re
 import secrets
 import sqlite3
 import threading
 import time
 
+from .. import keystore
 from ..kernel.tasks import create_task, load_task, set_status
 from ..kernel.types import Budget, TaskContract, TaskStatus
 from ..security.origin import WEBHOOK, clamp_budget
@@ -35,27 +37,36 @@ def _hash(secret: str) -> str:
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
-def create(ctx, name: str, goal: str, scope: str) -> dict:
+def key_name(name: str) -> str:
+    return "BUCEPHALUS_GITHUB_HOOK_" + name.upper().replace("-", "_")
+
+
+def create(ctx, name: str, goal: str, scope: str, kind: str = "plain") -> dict:
     if not NAME.match(name):
         raise Refused(400, "a name is 1 to 40 characters: lowercase letters, digits and dashes")
     if not goal.strip() or len(goal) > 500:
         raise Refused(400, "the goal is 1 to 500 characters")
     if not SCOPE.match(scope):
         raise Refused(400, "the scope is a relative folder inside the workspace")
+    if kind not in ("plain", "github"):
+        raise Refused(400, "the kind is plain or github")
     secret = secrets.token_urlsafe(32)
     try:
-        ctx.conn.execute("INSERT INTO webhooks(name, goal, scope, secret_hash, enabled, created_at) VALUES (?,?,?,?,1,?)",
-                         (name, goal.strip(), scope, _hash(secret), time.time()))
+        ctx.conn.execute("INSERT INTO webhooks(name, goal, scope, secret_hash, enabled, created_at, kind) "
+                         "VALUES (?,?,?,?,1,?,?)", (name, goal.strip(), scope, _hash(secret), time.time(), kind))
         ctx.conn.commit()
     except sqlite3.IntegrityError:
         raise Refused(409, f"{name} already exists") from None
-    return {"name": name, "secret": secret}
+    if kind == "github":
+        keystore.put(key_name(name), secret)
+    return {"name": name, "secret": secret, "kind": kind}
 
 
 def listing(ctx) -> list[dict]:
-    rows = ctx.conn.execute("SELECT name, goal, scope, enabled, created_at, last_fired FROM webhooks ORDER BY name").fetchall()
+    rows = ctx.conn.execute("SELECT name, goal, scope, enabled, created_at, last_fired, kind FROM webhooks "
+                            "ORDER BY name").fetchall()
     return [{"name": r[0], "goal": r[1], "scope": r[2], "enabled": bool(r[3]), "created_at": r[4], "last_fired": r[5],
-             "pending": _pending(ctx)} for r in rows]
+             "kind": r[6], "pending": _pending(ctx)} for r in rows]
 
 
 def _pending(ctx) -> int:
@@ -75,14 +86,45 @@ def delete(ctx, name: str) -> dict:
     ctx.conn.commit()
     if not n:
         raise Refused(404, "no such webhook")
+    if keystore.get(key_name(name)):
+        keystore.remove(key_name(name))
     return {"name": name, "removed": True}
 
 
 def authenticate(ctx, name: str, secret: str) -> None:
-    row = ctx.conn.execute("SELECT secret_hash, enabled FROM webhooks WHERE name=?", (name,)).fetchone()
+    row = ctx.conn.execute("SELECT secret_hash, enabled, kind FROM webhooks WHERE name=?", (name,)).fetchone()
     ok = hmac.compare_digest(_hash(secret or ""), row[0] if row else NOBODY)
-    if row is None or not ok or not row[1]:
+    if row is None or not ok or not row[1] or row[2] != "plain":
         raise Refused(401, "refused")
+
+
+def kind_of(ctx, name: str) -> str | None:
+    row = ctx.conn.execute("SELECT kind FROM webhooks WHERE name=?", (name,)).fetchone()
+    return row[0] if row else None
+
+
+def receive_github(ctx, name: str, headers: dict, body: bytes, client=None) -> dict:
+    from ..channel import github
+
+    h = {k.lower(): v for k, v in headers.items()}
+    row = ctx.conn.execute("SELECT enabled FROM webhooks WHERE name=? AND kind='github'", (name,)).fetchone()
+    key = keystore.get(key_name(name)) if row else None
+    if not github.verify_signature(key or NOBODY, body, h.get("x-hub-signature-256", "")) or not key or not row[0]:
+        raise Refused(401, "refused")
+    if len(body) > MAX_BODY:
+        raise Refused(413, f"larger than {MAX_BODY // 1024} KB")
+    if not DELIVERY.match(h.get("x-github-delivery", "")):
+        raise Refused(400, "no X-GitHub-Delivery")
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        raise Refused(400, "the body is not JSON") from None
+    if not isinstance(payload, dict):
+        raise Refused(400, "the body is not a JSON object")
+    with _LOCK:
+        ctx.conn.execute("UPDATE webhooks SET last_fired=? WHERE name=?", (time.time(), name))
+        return github.handle(ctx, client or github.Gh(cwd=ctx.config.root), h.get("x-github-event", ""),
+                             h["x-github-delivery"], payload)
 
 
 def receive(ctx, name: str, secret: str, delivery: str, body: bytes) -> dict:

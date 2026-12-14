@@ -63,9 +63,10 @@ rebuilt `bucephalus.exe`'s window, and the WSL2 suite (see the Branch row for wh
 | Lint | bug rules only | `python -m ruff check src tests scripts packaging demo.py` |
 | CI | `.github/workflows/ci.yml`: ruff and the parallel suite on GitHub's Windows, Ubuntu and macOS runners, Python 3.11, every push and PR; first green 2026-10-28 (`bermuda-xrs/bucephalus#2`). The dev extras cap pytest below 9.2, which silently drops every `xdist_group` (`tests/test_xdist_groups_hold.py`) | the repository's Actions tab |
 | Run board | a long task (`plan --board`) keeps spec.md, features.json and progress.md in runs/<task_id>/; spec pinned at approval; resumes from the board (W1, D84) | `src/agent/plan/board.py` |
+| GitHub intake | G-B and G-N: a signed `github` webhook kind (`X-Hub-Signature-256`, deduplicated on `X-GitHub-Delivery`), polling with ETag as the fallback, and a checks watcher started by each push; one filter (allowlisted repo, event type, `trigger` list plus write access at event time); the `github` origin has the channel denials and the clamp; `github.mode` auto, manual or plan, with `pr_push` the one push; other people's events become notifications (20 an hour per repo) | `src/agent/channel/github.py` |
 | Open issues | `docs/DEFERRED.md`, open entries only | its state table |
 | Search | one FTS5 index: `kernel/search.find(conn, query, kinds, k)` over arsenal, skill, memory, doc, history and run; BM25 only (D90); skill retrieval goes through it | `python -m pytest tests/test_search_layer.py -q` |
-| CLI | 33 subcommands, each smoke-tested; `acp` serves editors (docs/IDE.md); `bucephalus pr <task>` pushes a finished git-mode task's `bucephalus/<id>` branch and opens a draft PR through `gh` (G-A) | `.\bucephalus.ps1 --help` |
+| CLI | 34 subcommands, each smoke-tested; `acp` serves editors (docs/IDE.md); `bucephalus pr <task>` pushes a finished git-mode task's `bucephalus/<id>` branch and opens a draft PR through `gh` (G-A); `bucephalus github` (allow, deny, list, hook, poll, run) is GitHub as a task source (G-B, G-N) | `.\bucephalus.ps1 --help` |
 | Claude subscription | `kind: claude_cli` runs the user's signed-in `claude -p` per call (S2): own process tree, private temp folder, no `ANTHROPIC_*` or keystore secrets in its env, `PlanLimit`/`Billing`/`NotLoggedIn` stop the task; `bucephalus status` shows sign-in and plan | `src/agent/models/claude_cli.py` |
 | Platforms | Windows. POSIX has run six times, in WSL2 (`docs/evidence/wsl-2026-10-12/` is the last full checklist; the suite passed again 2026-10-25). Since 2026-10-28 CI runs the suite on GitHub-hosted Ubuntu and macOS VMs: macOS (`src/agent/platform/darwin.py`) first ran there and needed four fixes (zombies, orphan adoption, commit ratio, a 35 s reverse DNS lookup; `bermuda-xrs/bucephalus#2`). Bare-metal Linux never, and the PLATFORMS checklist has never been run on a Mac | `docs/PLATFORMS.md` section 5 is the checklist |
 | Cost | every call lands in `calls` with its four token counts, dollars and `billing` (`api` or `plan`); a run (task tree) stops at `cost.run_budget_usd` ($100, or `budget_usd:` in `runs/<run_id>/spec.md`) and warns at 80%; a plan limit asks, or switches per `cost.on_plan_limit` | `python -c "from agent.cost import run_ledger"` with a task id |
@@ -112,6 +113,10 @@ arithmetic fails on mental arithmetic: 21 failed runs never call run_command; me
 
 Not working: multi_file with the kept items together; config_edit and arithmetic on the 3B; the desktop app on Linux
 without GTK or Qt; D78 and D80.
+
+Needs the user for G-B: a tunnel to the console's loopback port (Cloudflare Tunnel or Tailscale Funnel), then
+`bucephalus github hook <name>` and a repo webhook with that URL and secret; or `bucephalus github poll` with no
+tunnel. Before either: `bucephalus github allow owner/repo`, and `github.bot` set to the account to assign (D91).
 
 Needs the user: the W2 recall measurement, `python scripts/measure_recall.py --config <config> --yes` (paid cloud
 calls; D89); cloud compute for the 8B arithmetic run (plan item 1; 7.23 GB, 4.69 GB free here); D26 credentials;

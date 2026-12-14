@@ -20,6 +20,7 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D86 | open: G-A and G-H local part built; the desktop does not offer the PR, and the progress and verdict paths wait on W1 and W5 |
 | D85 | known: a plan-limit switch lasts for the process; a subscription run has no token cap yet |
 | D84 | known: the run board's limits (one session per item; statuses unpinned) |
+| D91 | open: G-B and G-N built against fakes; no live GitHub call yet, and the tunnel is the user's |
 
 ---
 
@@ -329,6 +330,25 @@ cloud backend, so it refuses to run without `--yes`. Closes when the user runs i
 real queries justifies them (the `ponytail:` note at `find`). `arsenal` and `run` are kinds with no writer until W4
 (the arsenal) and W1 (the run board) call `put()`. Closes when both write, or when a miss rate is measured.
 
+## D91 - GitHub as a task source: what is not live yet (2026-12-14)
+
+G-B and G-N are built and tested against a fake client; nothing has called GitHub. Open:
+- No live call. `Gh.api` parses `gh api --include`; its 304 and rate-limit handling has only met fakes. The first
+  `bucephalus github poll` against a real repo closes this.
+- Reaching the webhook needs a tunnel the user runs (Cloudflare Tunnel or Tailscale Funnel) to the console's
+  loopback port (D83 stands: nothing listens beyond loopback).
+- Tasks run in the console's own checkout: an event starts a task only when its repo is that checkout's `origin`.
+  Other allowlisted repos only notify.
+- `repos/{repo}/events` carries no check-suite or workflow-run events, so polling never sees a failed check. Bucephalus's
+  own pushes are covered by the watcher, which reports and starts no task; re-entering the task is G-D.
+- The watcher is a daemon thread of the process that pushed. If that process exits first, the report is lost.
+- Webhook deliveries create pending tasks; `bucephalus github run` (or `poll`, which runs them between polls) runs them.
+- In `manual` and `plan` the push is asked for after the task is done, as a `pr_push` approval on the finished task.
+- Only the stored notification carries the hourly "N more" summary; Telegram is not sent one.
+- The Telegram copy of a notification leaves out the link: `HttpTransport` is pinned until its first live call (D26),
+  so it cannot be told to turn link previews off. The link is in `bucephalus notifications` and the console.
+- G-C is not built, so API calls and pushes use the user's `gh` login.
+
 ## D86 - draft PR and attribution: what is not wired yet (2026-12-13)
 
 `bucephalus pr <task>` (G-A) and the who record (G-H, local part) are built. Still open:
@@ -338,7 +358,8 @@ real queries justifies them (the `ponytail:` note at `find`). `arsenal` and `run
   exist. W1 and W5 are written against a run id, so the two paths must be checked when those land.
 - A protected branch is found with `gh api repos/{owner}/{repo}/branches/<branch>`; a 404 (a new branch) counts as
   unprotected, and rulesets are not read. GitHub still enforces them at push time.
-- The GitHub actor (`github_actor`, always empty now) and the merge commit's names come with G-B and G-M.
+- `github_actor` is filled for GitHub-started tasks (G-B) and is the requester there; the merge commit's names come
+  with G-M.
 
 ## D87 - `claude_cli` has made no live call (2026-12-13)
 

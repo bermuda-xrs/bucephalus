@@ -293,6 +293,7 @@ TAINT_TABLE = {
     "expand": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
     "recall": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
     "git_push": (True, Taint.TRUSTED, Taint.TRUSTED),
+    "pr_push": (True, Taint.TRUSTED, Taint.TRUSTED),
     "glob": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
     "grep": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
     "list_dir": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),

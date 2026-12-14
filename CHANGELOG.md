@@ -10,6 +10,32 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## G-B and G-N: GitHub as a task source, and notifications for the rest - 2026-12-14
+
+- Three intakes, one filter (`channel/github.py`). A `github` webhook kind checks `X-Hub-Signature-256` (HMAC-SHA256
+  over the raw body, constant-time; the secret is kept in the keystore, never hashed away) and drops a repeated
+  `X-GitHub-Delivery`. `bucephalus github poll` is the fallback: conditional requests (ETag, If-Modified-Since), obeys
+  `X-Poll-Interval`, backs off on 403/429. A push starts a watcher for that branch's checks, which reports once and
+  exits.
+- The filter: an allowlisted repo, one of the listed event types (issue assigned or labelled for the bot, an
+  @mention, a review comment on a `bucephalus/` PR, a failed check suite or workflow run on a `bucephalus/` branch),
+  and an actor on the `trigger` list who has write access by an API check at event time. `[bot]` names get nothing
+  extra. Everything else starts no task; it is dropped and counted in `channel_drops`, or notified.
+- `bucephalus github allow|deny <owner/repo or login> --list repo|trigger|merge` keeps the lists in the database. The
+  `merge` list is stored only; G-M reads it.
+- `github` joins the channel origins: the same denied tools and the 20% budget clamp. The payload goes to an
+  untrusted file under `.bucephalus-inbox/` (git-excluded) and an untrusted artifact, so values from it are tainted.
+- `github.mode`: `auto` (default) pushes the task's own branch and opens or updates its draft PR through `pr_push`;
+  `manual` asks at every gated step and before the push; `plan` drafts a plan and waits for it first. `pr_push` takes
+  only `bucephalus/<task-id>`, only `origin`, never force. A Telegram approval of a GitHub task is refused.
+- G-N: events from people not on `trigger` become notifications: repo, event, login, title, the first 200 characters
+  as plain text, the link. Shown as text, never as markup, never sent to a model; Telegram gets them without the
+  link (so no preview). Strangers can be turned off (`github.notify.strangers`); 20 an hour per repo, then one "N more";
+  the user's and the bot's own events are skipped.
+- `who` fills `github_actor` and names the GitHub requester (D86).
+- The tool manual gains `pr_push`, so prompt bytes change: the Wave B digest in `tests/harness_prompts.json` needs
+  refreshing.
+
 ## W2 recall: compacted history can be searched and read back - 2026-12-14 (HARNESS_VERSION 26, the Wave A bump)
 
 - Each tombstone records the ids of the ledger entries it replaced (`LedgerEntry.replaces`); folding tombstones into

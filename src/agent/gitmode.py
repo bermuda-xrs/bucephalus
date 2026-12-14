@@ -145,7 +145,7 @@ def pr_body(ctx, task, w: dict) -> str:
             "ORDER BY seq", (task.id,)))]
     m = ctx.telemetry.metrics(task.id)
     cost = f"${m.cost_usd:.4f} over {m.n_calls} model calls" if m.n_calls else None
-    whos = [*trailers(w), f"Push-approved-by: {w['push_approved_by']}", "GitHub-actor: none"]
+    whos = [*trailers(w), f"Push-approved-by: {w['push_approved_by']}", f"GitHub-actor: {w.get('github_actor') or 'none'}"]
     body = (_section("Goal", task.contract.goal) + _section("Progress", read["progress"])
             + _section("Verdict", read["verdict"]) + _section("Checks", "\n".join(checks) or "none recorded")
             + _section("Cost", cost) + _section("Who", "\n".join(f"- {x}" for x in whos))
@@ -155,12 +155,45 @@ def pr_body(ctx, task, w: dict) -> str:
 
 def pr_open(ctx, task, remote: str = "origin", branch: str | None = None) -> dict:
     from .security.origin import is_unattended
-    from .who import local_user, who
+    from .who import local_user
+
+    if is_unattended(task.origin):
+        raise GitModeError(f"a {task.origin} task cannot open a pull request; only an attended task can")
+    top, default, branch, w = _checked_push(ctx, task, remote, branch, local_user(ctx.config))
+    return _draft(ctx, task, top, default, branch, w)
+
+
+def pr_push(ctx, task, remote: str = "origin", branch: str | None = None, force: bool = False,
+            approved_by: str | None = None) -> dict:
+    from .channel import github as gb
+    from .security.origin import GITHUB
+    from .who import local_user
+
+    if task.origin != GITHUB:
+        raise GitModeError(f"pr_push is only for a task started from github; this one is {task.origin}")
+    if force:
+        raise GitModeError("pr_push never forces a push")
+    if remote != "origin":
+        raise GitModeError(f"pr_push pushes only to origin, not {remote!r}")
+    by = approved_by or f"auto (setting github.mode, set by {local_user(ctx.config)})"
+    top, default, branch, w = _checked_push(ctx, task, remote, branch, by)
+    r = subprocess.run([*GH, "pr", "list", "--head", branch, "--state", "open", "--json", "url", "--jq", ".[0].url"],  # noqa: S603
+                       cwd=str(top), capture_output=True, text=True, timeout=120)
+    url = r.stdout.strip() if r.returncode == 0 else ""
+    if url.startswith("https://"):
+        ctx.log.append(task.id, "pr.pushed", {"url": url, "branch": branch, "who": w})
+        out = {"url": url, "branch": branch, "who": w}
+    else:
+        out = _draft(ctx, task, top, default, branch, w)
+    gb.start_watcher(ctx, task.id, branch, gb.Gh(cwd=str(top)))
+    return out
+
+
+def _checked_push(ctx, task, remote: str, branch: str | None, approved_by: str) -> tuple[Path, str, str, dict]:
+    from .who import who
 
     mine = f"bucephalus/{task.id}"
     branch = branch or mine
-    if is_unattended(task.origin):
-        raise GitModeError(f"a {task.origin} task cannot open a pull request; only an attended task can")
     if branch != mine:
         raise GitModeError(f"{branch!r} is not this task's branch ({mine}); refusing to push it")
     wt, where, scopes = task_branch_where(ctx, task)
@@ -186,8 +219,12 @@ def pr_open(ctx, task, remote: str = "origin", branch: str | None = None) -> dic
     wf = sorted({p for p in touched if p.replace(os.sep, "/").lower().startswith(".github/workflows/")})
     if wf:
         raise GitModeError(f"the diff touches {', '.join(wf)}; Bucephalus never edits .github/workflows/")
-    w = {**who(ctx, task), "push_approved_by": local_user(ctx.config)}
+    w = {**who(ctx, task), "push_approved_by": approved_by}
     _git(top, *NET, "push", remote, f"refs/heads/{branch}:refs/heads/{branch}")
+    return top, default, branch, w
+
+
+def _draft(ctx, task, top: Path, default: str, branch: str, w: dict) -> dict:
     title = f"bucephalus: {task.contract.goal[:72]}".replace("@", "\uff20")
     r = subprocess.run([*GH, "pr", "create", "--draft", "--head", branch, "--base", default or "main",  # noqa: S603
                         "--title", title, "--body-file", "-"], cwd=str(top), input=pr_body(ctx, task, w),
