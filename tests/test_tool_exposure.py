@@ -290,6 +290,8 @@ TAINT_TABLE = {
     "edit_file": (True, Taint.USER, Taint.TRUSTED),
     "apply_patch": (True, Taint.USER, Taint.TRUSTED),
     "expand_artifact": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
+    "expand": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
+    "recall": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
     "git_push": (True, Taint.TRUSTED, Taint.TRUSTED),
     "glob": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
     "grep": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),

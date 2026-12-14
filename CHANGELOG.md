@@ -10,6 +10,25 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## W2 recall: compacted history can be searched and read back - 2026-12-14 (HARNESS_VERSION 26, the Wave A bump)
+
+- Each tombstone records the ids of the ledger entries it replaced (`LedgerEntry.replaces`); folding tombstones into
+  the index keeps every id, and park and rewind seeds carry them. A dropped entry with no artifact is stored as a
+  `ledger_entry` artifact first, so every id reads back.
+- Two tools: `recall(query, k)` searches everything this task saw, compacted or not, through the FTS5 index and
+  returns short snippets with ids and each entry's own taint; `expand(id, page)` reads an entry back 4,000
+  characters a page. Both outputs are untrusted to the gate, so recalled text never gains trust.
+- Tool output and `ledger_entry` artifacts are indexed under source `ledger`. `search_history` still never returns
+  them (`search` takes `sources`, default unchanged); an existing database is backfilled once on open.
+- The session boundary keeps the stable prefix byte-identical: the memory snapshot stays the task's first, and a fact
+  flushed to memory rides the tail as a `Remembered:` note. The first call after a boundary now hits the cache even
+  when memory changed (it was a full miss, P5). Tier 1 changes reach the prefix at the next task.
+- `expand_artifact` loses its familiar-names alias `expand`: the new tool has that name.
+- HARNESS_VERSION 26 is Wave A's one bump: W2 is the only Wave A change to prompt bytes (the tool manual lists
+  `recall` and `expand`; a boundary's tail carries the `Remembered:` note). 25's numbers compare except where a
+  task crossed a session boundary.
+- `scripts/measure_recall.py`: needle recall and cache-hit rate, recall on vs off. Paid; not run (D89).
+
 ## One search layer (W3) - 2026-12-13 (HARNESS_VERSION bump pending, once for Wave A)
 
 - `kernel/search.py` is one FTS5 index for six kinds: `arsenal`, `skill`, `memory`, `doc`, `history`, `run`.

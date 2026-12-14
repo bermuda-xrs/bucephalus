@@ -96,7 +96,7 @@ class ToolRegistry:
 
 
 FAMILIAR = {"run_command": "bash", "read_file": "read", "write_file": "write", "search": "grep", "list_dir": "ls",
-            "edit_file": "edit", "apply_patch": "patch", "expand_artifact": "expand", "update_plan": "plan"}
+            "edit_file": "edit", "apply_patch": "patch", "update_plan": "plan"}
 
 
 def aliases(ctx) -> dict[str, str]:
@@ -347,6 +347,34 @@ def tool_expand_artifact(ctx, task, id: str) -> dict:  # noqa: A002
         "content": art["content"],
         "taint": art["taint"].value,
     }
+
+
+EXPAND_CHARS = 4000
+
+
+def tool_recall(ctx, task, query: str, k: int = 5) -> dict:
+    from ..kernel import search as search_mod
+    from ..kernel.scope import task_tree
+
+    try:
+        hits = search_mod.search(ctx.conn, query, limit=k, allowed_tasks=task_tree(ctx.conn, task.id),
+                                 sources=("ledger",))
+    except (search_mod.SearchUnavailable, ValueError) as e:
+        return {"ok": False, "error": str(e)}
+    out = [{"id": h.ref, "kind": h.kind, "snippet": h.snippet,
+            "taint": ctx.conn.execute("SELECT taint FROM artifacts WHERE id=?", (h.ref,)).fetchone()[0]}
+           for h in hits]
+    return {"ok": True, "query": query, "results": out, "count": len(out),
+            "note": "expand(id) returns an entry; each keeps the taint it had"}
+
+
+def tool_expand(ctx, task, id: str, page: int = 0) -> dict:  # noqa: A002
+    r = tool_expand_artifact(ctx, task, id)
+    if not r["ok"]:
+        return r
+    text, page = r["content"], max(0, int(page))
+    pages = max(1, -(-len(text) // EXPAND_CHARS))
+    return {**r, "content": text[page * EXPAND_CHARS:(page + 1) * EXPAND_CHARS], "page": page, "pages": pages}
 
 
 def tool_write_file(ctx, task, path: str, content: str) -> dict:
@@ -868,6 +896,28 @@ def default_registry() -> ToolRegistry:
             max_arg_taint=Taint.USER,
             output_taint=Taint.TRUSTED,
             description="de-duplicate memory and evict the oldest if over cap",
+        )
+    )
+    r.register(
+        ToolSpec(
+            "recall",
+            tool_recall,
+            {"type": "object", "properties": {"query": _STR, "k": {"type": "integer"}}, "required": ["query"]},
+            side_effecting=False,
+            max_arg_taint=Taint.UNTRUSTED,
+            output_taint=Taint.UNTRUSTED,
+            description="search everything this task saw, compacted or not; short snippets with ids",
+        )
+    )
+    r.register(
+        ToolSpec(
+            "expand",
+            tool_expand,
+            {"type": "object", "properties": {"id": _STR, "page": {"type": "integer"}}, "required": ["id"]},
+            side_effecting=False,
+            max_arg_taint=Taint.UNTRUSTED,
+            output_taint=Taint.UNTRUSTED,
+            description=f"read back an entry by id, {EXPAND_CHARS} characters a page",
         )
     )
     r.register(

@@ -291,6 +291,14 @@ BEGIN
             new.created_at);
 END;
 
+-- ponytail: tool output is indexed in full for recall, doubling its bytes; a contentless table if size bites
+CREATE TRIGGER IF NOT EXISTS trg_search_ledger_ai AFTER INSERT ON artifacts
+WHEN new.kind IN ('tool_output', 'ledger_entry')
+BEGIN
+    INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint)
+    VALUES (new.content, 'ledger', new.id, new.task_id, new.kind, new.created_at, new.taint);
+END;
+
 CREATE TRIGGER IF NOT EXISTS trg_search_action_ai AFTER INSERT ON events
 WHEN new.type = 'tool.intent'
 BEGIN
@@ -553,6 +561,16 @@ def _search_indexes_actions(conn: sqlite3.Connection) -> bool:
     return True
 
 
+def _search_indexes_ledger(conn: sqlite3.Connection) -> bool:
+    if (conn.execute("SELECT 1 FROM search_index WHERE source='ledger' LIMIT 1").fetchone()
+            or not conn.execute("SELECT 1 FROM artifacts WHERE kind='tool_output' LIMIT 1").fetchone()):
+        return False
+    from .search import rebuild
+
+    rebuild(conn)
+    return True
+
+
 @contextmanager
 def transaction(conn: sqlite3.Connection):
     w = connect(conn.execute("PRAGMA database_list").fetchone()[2])
@@ -577,6 +595,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _search_index_has_taint(conn)
     try:
         _search_indexes_actions(conn)
+        _search_indexes_ledger(conn)
     except sqlite3.OperationalError:
         pass
     conn.commit()

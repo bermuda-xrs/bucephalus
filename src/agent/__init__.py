@@ -1,6 +1,6 @@
 __version__ = "0.1.0"
 
-HARNESS_VERSION = 25
+HARNESS_VERSION = 26
 
 
 TOOLSET_VERSION = 8

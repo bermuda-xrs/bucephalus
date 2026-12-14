@@ -18,7 +18,7 @@ from ..kernel.receipts import execute_once, idempotency_key, rewind_epoch
 from ..models.ollama import ModelStall
 from ..kernel.tasks import load_task, set_status, spend
 from ..kernel.types import GateDecision, Taint, TaskStatus, join_taint
-from ..ledger.artifacts import project, read_artifact, write_artifact
+from ..ledger.artifacts import project, read_artifact, remember, write_artifact
 from ..ledger.compact import compact, enforce_ceiling
 from ..ledger.entries import LedgerEntry, render_tail, sum_tokens
 from ..ledger.prefix import PrefixBuilder, PrefixGuard, system_contract
@@ -324,7 +324,7 @@ def _run_task(ctx, task_id: str) -> TaskResult:
                                 "reason": "compaction ablated (G1 arm)"})
             elif action == "compact":
                 entries, memory, guard, builder, prefix = _session_boundary(
-                    ctx, task, entries, window, step, plan, skills, builder,
+                    ctx, task, entries, window, step, plan, memory, guard, builder,
                     prefix)
             elif action == "delegate":
                 entries = ctx.handle_overflow_by_delegation(task, entries)
@@ -1093,38 +1093,33 @@ def _flush_memory(ctx, task, builder, prefix: str, entries, step: int, plan):
 
     before = ctx.memory.fingerprint()
     entry, _ = _hooked_perform(ctx, task, tool, "memory_write", parsed.args, step)
-    return [entry], {"flush": "written" if ctx.memory.fingerprint() != before
-                     else "failed"}
+    if ctx.memory.fingerprint() == before:
+        return [entry], {"flush": "failed"}
+    text = str(parsed.args.get("text", ""))
+    return [entry, LedgerEntry.observation("Remembered: " + text, taint=ctx.taint_tracker(task.id).taint_of(text),
+                                           label="memory_flush")], {"flush": "written"}
 
 
-def _session_boundary(ctx, task, entries, window, step, plan, skills, builder,
+def _session_boundary(ctx, task, entries, window, step, plan, memory, guard, builder,
                       prefix):
     flushed, record = _flush_memory(ctx, task, builder, prefix, entries, step, plan)
     b = ctx.backends.get("cloud")
     entries = compact(entries, target_tokens=max(0, int(window * 0.20) - count_tokens(prefix)),
-                      objective=task.contract.goal if b is not None and b.cfg.on("evidence_pins") else None) + flushed
+                      objective=task.contract.goal if b is not None and b.cfg.on("evidence_pins") else None,
+                      remember=lambda e: remember(ctx.conn, task.id, e)) + flushed
     tombstoned = sum(1 for e in entries if e.kind == "tombstone")
     seed = write_artifact(
         ctx.conn, task.id, "session_seed", render_tail(entries),
         join_taint(*(e.taint for e in entries)), {"step": step})
-    rot = ctx.rotate_session(task.id, seed, {**record, "step": step,
-                                             "tombstoned": tombstoned})
-    guard = PrefixGuard() if ctx.config.mechanisms.prefix_stability else None
-    builder = PrefixBuilder(
-        system_contract(ctx.code_as_action, compact=_compact(ctx)),
-        skills, json.loads(task.contract.model_dump_json()),
-        tool_manual=say(ctx, ctx.tools.manual()), memory=rot["memory"],
-        project_notes=ctx.freeze_project_notes(task))
-    if guard is not None:
-        guard.check(builder, task.id)
-    return entries, rot["memory"], guard, builder, builder.build()
+    ctx.rotate_session(task.id, seed, {**record, "step": step, "tombstoned": tombstoned}, keep=memory)
+    return entries, memory, guard, builder, prefix
 
 
 def _seed_record(ctx, task, entries: list[LedgerEntry], kind: str = "park_seed") -> dict:
     payload = json.dumps(
         [{"kind": e.kind, "content": e.content, "artifact_id": e.artifact_id,
           "taint": e.taint.value, "pinned": e.pinned, "label": e.label,
-          "exact_strings": list(e.exact_strings)} for e in entries],
+          "exact_strings": list(e.exact_strings), "replaces": list(e.replaces)} for e in entries],
         sort_keys=True)
     aid = write_artifact(ctx.conn, task.id, kind, payload,
                          join_taint(*(e.taint for e in entries)),
@@ -1179,7 +1174,8 @@ def _restore_park_seed(ctx, task, fresh: list[LedgerEntry]) -> list[LedgerEntry]
             e = LedgerEntry(kind=d["kind"], content=d["content"],
                             artifact_id=d.get("artifact_id"), taint=Taint(d["taint"]),
                             pinned=bool(d.get("pinned")), label=d.get("label", ""),
-                            exact_strings=list(d.get("exact_strings") or []))
+                            exact_strings=list(d.get("exact_strings") or []),
+                            replaces=list(d.get("replaces") or []))
             tracker.observe(e.content, e.taint)
             out.append(e)
             restored += 1

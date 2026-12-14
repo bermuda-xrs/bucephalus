@@ -38,6 +38,11 @@ def write_artifact(
     return aid
 
 
+def remember(conn: sqlite3.Connection, task_id: str, entry) -> str:
+    return entry.artifact_id or write_artifact(conn, task_id, "ledger_entry", entry.content, entry.taint,
+                                               {"kind": entry.kind, "label": entry.label})
+
+
 def read_artifact(conn: sqlite3.Connection, aid: str) -> dict | None:
     row = conn.execute(
         """SELECT id, task_id, kind, content, taint, origin_json, n_tokens

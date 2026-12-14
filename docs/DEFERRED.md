@@ -16,6 +16,7 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D83 | decided: webhooks answer on loopback only; reaching them from another machine needs its own plan |
 | D87 | open: `claude_cli` has made no live call; `scripts/measure_claude_cli_cache.py --yes` (the user's Pro plan) decides the relay |
 | D82 | known: a schedule added before 2026-11-08 is sealed as it stands at its first tick |
+| D89 | open: W2 recall is built; its needle and cache-hit measurement waits for the user |
 | D86 | open: G-A and G-H local part built; the desktop does not offer the PR, and the progress and verdict paths wait on W1 and W5 |
 | D85 | known: a plan-limit switch lasts for the process; a subscription run has no token cap yet |
 | D84 | known: the run board's limits (one session per item; statuses unpinned) |
@@ -313,6 +314,14 @@ file, never put in the goal, and the task is a channel task: pending, plan unsig
 
 Not built: a tunnel, a public URL or any setting that lets another machine reach a hook. That needs its own plan: TLS,
 a signature over the body (HMAC, which needs the secret kept, not hashed), replay windows, and an abuse budget.
+
+## D89 - W2 recall is not measured (2026-12-13)
+
+`recall` and `expand` are built and tested offline. X2 W2 asks for two numbers: needle recall with recall on and off
+after several compactions, and the cache-hit rate before and after. `scripts/measure_recall.py` makes them: it plants
+an access code in the first of N padded files, shrinks the usable window so the task compacts several times, runs the
+task with and without the two tools and prints found, compactions and cache-hit share per arm. It calls the configured
+cloud backend, so it refuses to run without `--yes`. Closes when the user runs it and the numbers are recorded here.
 
 ## D90 - the search layer is BM25 only, and two of its kinds have no writer yet (2026-12-13)
 

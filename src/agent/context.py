@@ -208,7 +208,7 @@ class AgentContext:
         return tier1_snapshot(self.memory, isolated=isolated)
 
     def rotate_session(self, task_id: str, seed_artifact: str | None,
-                       detail: dict) -> dict:
+                       detail: dict, keep: dict | None = None) -> dict:
         from .kernel import sessions
 
         self.freeze_memory(task_id)
@@ -216,6 +216,7 @@ class AgentContext:
         sessions.close(self.conn, self.log, parent["id"], "boundary")
         snap = self._snapshot_memory(task_id)
         changed = snap != json.loads(parent["memory_json"])
+        snap = snap if keep is None else keep
         child = sessions.open_session(
             self.conn, self.log, task_id, snap, parent_id=parent["id"],
             reason="boundary", seed_artifact=seed_artifact,
@@ -432,7 +433,9 @@ class AgentContext:
                                  "reason": "compaction ablated (G1 arm)"})
                 return entries
             target = int(self.window_for("cloud") * 0.18)
-            out = compact(entries, target_tokens=target)
+            from .ledger.artifacts import remember
+
+            out = compact(entries, target_tokens=target, remember=lambda e: remember(self.conn, task.id, e))
             out.append(
                 LedgerEntry.note(
                     f"Context exceeded the fill ratio; delegation was refused "
