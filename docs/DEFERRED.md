@@ -319,6 +319,7 @@ Tested only against `tests/fixtures/fake_claude.py`. The stream-json shapes, the
 `CLAUDE_CODE_EXTRA_BODY` path follow Claude Code 2.1.337 and the DirectSDK plugin's description. Closing it needs the
 user: run `scripts/measure_claude_cli_cache.py --yes` (10 calls on `sonnet`, spends the Pro plan). If the cache-read
 share after call 1 is above 80% and no call shows extra turns, the admission relay stays unbuilt.
+
 ## D85 - a plan-limit switch lasts for the process; no token cap for subscription runs (2026-12-13)
 
 - A switch made after a plan limit (asked or `auto:`) is held in `AgentContext.plan_switch`: it lasts until the

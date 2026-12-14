@@ -26,6 +26,7 @@ what still stands between here and a first iteration.
 - Flags checked against the installed Claude Code 2.1.337 (`--system-prompt-file` and `--max-turns` are hidden from
   `--help`; found in the binary). No admission relay. `scripts/measure_claude_cli_cache.py` (10 calls, refuses
   without `--yes`) waits for the user: it spends their Pro plan. D87.
+
 ## I1: editors over ACP - 2026-12-13 (HARNESS_VERSION bumped at the end of Wave A)
 
 - `bucephalus acp` serves the Agent Client Protocol on stdio (`channel/acp.py`, the official
