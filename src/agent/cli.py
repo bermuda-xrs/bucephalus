@@ -86,7 +86,7 @@ def cmd_new(ctx, args, console) -> int:
 def cmd_plan(ctx, args, console) -> int:
     task = load_task(ctx.conn, args.task_id)
     theme = load_theme(ctx)
-    plan = draft_plan(ctx, task)
+    plan = draft_plan(ctx, task, board=getattr(args, "board", False))
     console.print(
         Panel(
             plan.render(),
@@ -869,6 +869,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pl = sub.add_parser("plan", help="draft a plan (read-only)")
     pl.add_argument("task_id")
+    pl.add_argument("--board", action="store_true", help="a long task: write a run board (spec, items, progress)")
     pl.set_defaults(fn=cmd_plan)
 
     ap = sub.add_parser("approve", help="approve and pin a plan")
