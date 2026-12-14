@@ -107,7 +107,10 @@ def _judged_out(ctx, child_id: str) -> str | None:
     row = ctx.conn.execute("SELECT type, payload_json FROM events WHERE task_id=? AND type IN "
                            "('verify.passed', 'verify.failed') ORDER BY seq DESC LIMIT 1", (child_id,)).fetchone()
     p = json.loads(row[1]) if row and row[0] == "verify.failed" else {}
-    return str(p.get("detail", ""))[:500] if p.get("verifier") == "judge" else None
+    if p.get("verifier") != "judge":
+        return None
+    return ("the judge failed it (reasons held out under measurement)"
+            if getattr(ctx.config, "grader_held_out", False) else str(p.get("detail", ""))[:500])
 
 
 def _work(ctx, child_id: str):

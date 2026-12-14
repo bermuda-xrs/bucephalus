@@ -26,6 +26,9 @@ what still stands between here and a first iteration.
   `board.item_returned`); a second judge fail leaves it `blocked` with the reasons.
 - `judge` is in the verifier registry (on its own it always fails) and is hidden from the planner's criterion list.
 - `loop.written_files` is the evaluator's file collection, now shared with the judge.
+- Each judge section is wrapped in tags with a random per-call suffix, so artifact text cannot close its own section;
+  the reply must be the JSON object alone. Under `grader_held_out` the judge sees only which checks passed, not
+  their output, and the board note says only that the judge failed the item.
 
 ## W2 recall: compacted history can be searched and read back - 2026-12-14 (HARNESS_VERSION 26, the Wave A bump)
 
