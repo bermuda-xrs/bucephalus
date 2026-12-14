@@ -16,6 +16,8 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D83 | decided: webhooks answer on loopback only; reaching them from another machine needs its own plan |
 | D87 | open: `claude_cli` has made no live call; `scripts/measure_claude_cli_cache.py --yes` (the user's Pro plan) decides the relay |
 | D82 | known: a schedule added before 2026-11-08 is sealed as it stands at its first tick |
+| D85 | known: a plan-limit switch lasts for the process; a subscription run has no token cap yet |
+| D84 | known: the run board's limits (one session per item; statuses unpinned) |
 
 ---
 
@@ -317,3 +319,16 @@ Tested only against `tests/fixtures/fake_claude.py`. The stream-json shapes, the
 `CLAUDE_CODE_EXTRA_BODY` path follow Claude Code 2.1.337 and the DirectSDK plugin's description. Closing it needs the
 user: run `scripts/measure_claude_cli_cache.py --yes` (10 calls on `sonnet`, spends the Pro plan). If the cache-read
 share after call 1 is above 80% and no call shows extra turns, the admission relay stays unbuilt.
+## D85 - a plan-limit switch lasts for the process; no token cap for subscription runs (2026-12-13)
+
+- A switch made after a plan limit (asked or `auto:`) is held in `AgentContext.plan_switch`: it lasts until the
+  process ends, also past the limit's reset, and a run resumed in a new process meets the limit again and asks
+  again. Close it when the subscription adapters report a reset time.
+- X2 left the optional per-run token cap for `plan` billing open; it is not built.
+
+## D84 - the run board's limits (2026-12-13, W1)
+
+- One fresh child session per item. A session that spans N items, to share the prompt cache, is not built.
+- `features.json` statuses are not pinned (only `spec.md` is): the gate keeps the builder out of `runs/`, nothing else.
+- A kill between a child's spend and its board update under-charges the parent's budget by that child's last stretch.
+- `progress.md` is not yet mirrored into a draft PR (G-A).

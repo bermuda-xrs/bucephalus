@@ -31,7 +31,9 @@ class BackendBase:
     def __init__(self, name: str, cfg: BackendConfig):
         self.name = name
         self.cfg = cfg
-        self.cost_vector = cfg.cost_vector()
+        from ..cost import price_vector
+
+        self.cost_vector = price_vector(cfg)
 
     @property
     def trust_tier(self) -> str:
