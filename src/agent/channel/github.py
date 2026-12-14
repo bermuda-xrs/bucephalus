@@ -233,17 +233,20 @@ def _start(ctx, event: str, delivery: str, payload: dict, repo: str, actor: str,
         return _drop(ctx, actor, f"{MAX_PENDING} github tasks are waiting", payload)
     f = _facts(payload)
     number = f["number"] if isinstance(f["number"], int) and not isinstance(f["number"], bool) else "?"
-    branch = ""
+    branch, root = "", None
     if kind == "check_failed":
         m = TASK_BRANCH.match(str(f["branch"]))
         if not m or not ctx.conn.execute("SELECT 1 FROM tasks WHERE id=? AND origin=?", (m.group(1), GITHUB)).fetchone():
             return _drop(ctx, actor, "a failed check on a branch that is no GitHub task's", payload)
         branch = m.group(0)
+        parent = ctx.conn.execute("SELECT json_extract(payload_json,'$.root') FROM events WHERE task_id=? AND "
+                                  "type='github.event'", (m.group(1),)).fetchone()
+        root = (parent[0] if parent else None) or m.group(1)
         rounds = ctx.conn.execute("SELECT COUNT(*) FROM events WHERE type='github.event' AND "
                                   "json_extract(payload_json,'$.kind')='check_failed' AND "
-                                  "json_extract(payload_json,'$.branch')=?", (branch,)).fetchone()[0]
+                                  "json_extract(payload_json,'$.root')=?", (root,)).fetchone()[0]
         if rounds >= CHECK_ROUNDS:
-            return _drop(ctx, actor, f"{branch} has had {CHECK_ROUNDS} fix rounds", payload)
+            return _drop(ctx, actor, f"the task behind {branch} has had {CHECK_ROUNDS} fix rounds", payload)
     tid, scope, worktree = new_task_id(), ctx.config.github.scope, None
     if ctx.config.git_mode:
         from ..gitmode import WORKTREES, add_worktree, git_dirs
@@ -265,7 +268,8 @@ def _start(ctx, event: str, delivery: str, payload: dict, repo: str, actor: str,
     if worktree is not None:
         ctx.log.append(tid, "git.worktree", worktree)
     ctx.log.append(tid, "github.event", {"actor": actor, "kind": kind, "repo": repo, "event": event,
-                                         "number": number, "branch": branch, "delivery": delivery})
+                                         "number": number, "branch": branch, "root": root or tid,
+                                         "delivery": delivery})
     raw = json.dumps(payload, indent=1, sort_keys=True)
     files.drop(ctx, load_task(ctx.conn, tid), rel_path, base64.b64encode(raw.encode()).decode())
     aid = write_artifact(ctx.conn, tid, "github.event", raw, Taint.UNTRUSTED, {"source": "github"})

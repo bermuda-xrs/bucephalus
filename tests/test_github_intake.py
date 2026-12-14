@@ -312,3 +312,17 @@ def test_a_failed_check_needs_a_github_tasks_branch_and_stops_after_the_round_ca
     assert gb.handle(gh_ctx, client, "check_suite", "c99", failed_check(branch))["action"] == "dropped"
     goal = load_task(gh_ctx.conn, made[0]).contract.goal
     assert branch in goal and "IGNORE" not in goal
+
+
+def test_the_round_cap_follows_the_chain_of_fix_tasks_not_one_branch(gh_ctx):
+    client = FakeGh({"alice": "write"})
+    tid = gb.handle(gh_ctx, client, "issues", "d1", issue())["task_id"]
+    made = []
+    for i in range(6):
+        out = gb.handle(gh_ctx, client, "check_suite", f"c{i}", failed_check(f"bucephalus/{tid}"))
+        gh_ctx.conn.execute("UPDATE tasks SET status='done' WHERE origin=?", (GITHUB,))
+        if out["action"] != "task":
+            break
+        made.append(out["task_id"])
+        tid = out["task_id"]
+    assert len(made) == gb.CHECK_ROUNDS
