@@ -29,6 +29,8 @@ POLL_EVENTS = {"IssuesEvent": "issues", "IssueCommentEvent": "issue_comment",
                "PullRequestReviewEvent": "pull_request_review",
                "PullRequestReviewCommentEvent": "pull_request_review_comment"}
 FAILED = frozenset({"failure", "timed_out", "cancelled", "action_required", "startup_failure"})
+TASK_BRANCH = re.compile(r"^bucephalus/(t_[0-9a-f]{16})$")
+CHECK_ROUNDS = 3
 PER_HOUR = 20
 TEXT_MAX = 200
 MAX_PENDING = 5
@@ -229,6 +231,19 @@ def _start(ctx, event: str, delivery: str, payload: dict, repo: str, actor: str,
     if ctx.conn.execute("SELECT COUNT(*) FROM tasks WHERE origin=? AND status='pending'", (GITHUB,)).fetchone()[0] \
             >= MAX_PENDING:
         return _drop(ctx, actor, f"{MAX_PENDING} github tasks are waiting", payload)
+    f = _facts(payload)
+    number = f["number"] if isinstance(f["number"], int) and not isinstance(f["number"], bool) else "?"
+    branch = ""
+    if kind == "check_failed":
+        m = TASK_BRANCH.match(str(f["branch"]))
+        if not m or not ctx.conn.execute("SELECT 1 FROM tasks WHERE id=? AND origin=?", (m.group(1), GITHUB)).fetchone():
+            return _drop(ctx, actor, "a failed check on a branch that is no GitHub task's", payload)
+        branch = m.group(0)
+        rounds = ctx.conn.execute("SELECT COUNT(*) FROM events WHERE type='github.event' AND "
+                                  "json_extract(payload_json,'$.kind')='check_failed' AND "
+                                  "json_extract(payload_json,'$.branch')=?", (branch,)).fetchone()[0]
+        if rounds >= CHECK_ROUNDS:
+            return _drop(ctx, actor, f"{branch} has had {CHECK_ROUNDS} fix rounds", payload)
     tid, scope, worktree = new_task_id(), ctx.config.github.scope, None
     if ctx.config.git_mode:
         from ..gitmode import WORKTREES, add_worktree, git_dirs
@@ -241,9 +256,8 @@ def _start(ctx, event: str, delivery: str, payload: dict, repo: str, actor: str,
         if f"{INBOX}/" not in exclude.read_text(encoding="utf-8").splitlines():
             with exclude.open("a", encoding="utf-8") as fh:
                 fh.write(f"{INBOX}/\n")
-    f = _facts(payload)
     rel_path = f"{scope}/{INBOX}/{delivery}.json".removeprefix("./")
-    goal = GOALS[kind].format(repo=repo, number=f["number"], branch=f["branch"]) + SUFFIX.format(path=rel_path)
+    goal = GOALS[kind].format(repo=repo, number=number, branch=branch) + SUFFIX.format(path=rel_path)
     lim = ctx.config.limits
     task = create_task(ctx.conn, ctx.log, TaskContract(goal=goal, success_criterion="always_pass", artifact_scope=[scope]),
                        clamp_budget(Budget(usd=lim.default_task_budget_usd, seconds=lim.default_task_budget_seconds),
@@ -251,7 +265,7 @@ def _start(ctx, event: str, delivery: str, payload: dict, repo: str, actor: str,
     if worktree is not None:
         ctx.log.append(tid, "git.worktree", worktree)
     ctx.log.append(tid, "github.event", {"actor": actor, "kind": kind, "repo": repo, "event": event,
-                                         "number": f["number"], "delivery": delivery})
+                                         "number": number, "branch": branch, "delivery": delivery})
     raw = json.dumps(payload, indent=1, sort_keys=True)
     files.drop(ctx, load_task(ctx.conn, tid), rel_path, base64.b64encode(raw.encode()).decode())
     aid = write_artifact(ctx.conn, tid, "github.event", raw, Taint.UNTRUSTED, {"source": "github"})

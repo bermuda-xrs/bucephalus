@@ -343,6 +343,8 @@ G-B and G-N are built and tested against a fake client; nothing has called GitHu
   own pushes are covered by the watcher, which reports and starts no task; re-entering the task is G-D.
 - The watcher is a daemon thread of the process that pushed. If that process exits first, the report is lost.
 - Webhook deliveries create pending tasks; `bucephalus github run` (or `poll`, which runs them between polls) runs them.
+- A failed check starts a task only on `bucephalus/<an existing GitHub task id>`, at most 3 per branch (the G-D cap,
+  fixed here); re-entering the same task and worktree is G-D.
 - In `manual` and `plan` the push is asked for after the task is done, as a `pr_push` approval on the finished task.
 - Only the stored notification carries the hourly "N more" summary; Telegram is not sent one.
 - The Telegram copy of a notification leaves out the link: `HttpTransport` is pinned until its first live call (D26),
