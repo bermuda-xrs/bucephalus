@@ -78,7 +78,7 @@ Workstyle: code carries no docstrings and almost no comments; the why is in comm
 and failing tests. Frozen docs (never edited): FINDINGS, SPEC-DELTA, INVARIANTS, RELEASE,
 PLATFORMS, AUDIT files. Live: this file, `docs/DEFERRED.md`, `CHANGELOG.md`.
 Before any commit: tests red first, never weaken a check. Changes reach `main` through a pull request
-whose `ci` run is green on all three OSes, never by a direct push; a results branch carries only `runs/`
+whose `ci` run is green on all three OSes, never by a direct push; a results branch carries only the run folders
 (gitignored, so added with `git add -f`; such a push skips CI) and is not merged. Delete a branch once
 it is merged.
 
