@@ -30,6 +30,8 @@ KNOWN_INERT = {
     "BucephalusTUI.action_allow": "Textual action, bound to `a` in BINDINGS.",
     "BucephalusTUI.action_deny": "Textual action, bound to `d` in BINDINGS.",
     "BucephalusTUI.action_new": "Textual action, bound to `n` in BINDINGS.",
+    "BucephalusAgent.new_session": "ACP session/new handler; the SDK router calls it by name.",
+    "BucephalusAgent.on_connect": "ACP SDK hook, called when the connection starts.",
     "_Text.handle_data": "HTMLParser callback, invoked by the stdlib.",
     "_Text.handle_starttag": "HTMLParser callback, invoked by the stdlib.",
     "_Text.handle_endtag": "HTMLParser callback, invoked by the stdlib.",

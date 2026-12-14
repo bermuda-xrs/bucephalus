@@ -1901,8 +1901,8 @@ const PANES = {
       Benchmark and skill-gate runs are left out. Days are UTC.</p>
       <div class="page-tools" role="group" aria-label="Period">${[7, 30, 90].map(pick).join("")}</div>
       <dl class="stats"><div><dt>Tokens</dt><dd>${ktok(t.input_tokens + t.output_tokens)}</dd>
-        <dd class="sub">${ktok(Math.round((t.input_tokens + t.output_tokens) / days))} a day, ${ktok(t.cache_read_tokens)} from cache</dd></div>
-      <div><dt>Spent</dt><dd>${usd(t.cost_usd)}</dd><dd class="sub">${t.cost_usd ? "" : "local models cost nothing"}</dd></div>
+        <dd class="sub">${ktok(Math.round((t.input_tokens + t.output_tokens) / days))} a day, ${ktok(t.cache_read_tokens)} from cache${t.cache_hit_rate == null ? "" : ` (${Math.round(t.cache_hit_rate * 100)}% cache hit)`}</dd></div>
+      <div><dt>Spent</dt><dd>${usd(t.cost_usd)}</dd><dd class="sub">${t.plan_usd ? `plus ${usd(t.plan_usd)} list price on subscriptions, not billed` : t.cost_usd ? "" : "local models cost nothing"}</dd></div>
       <div><dt>Tasks</dt><dd>${t.tasks}</dd><dd class="sub">${Object.entries(d.statuses).map(([k, v]) => `${v} ${esc(statusWord(k).toLowerCase())}`).join(", ") || "none"}</dd></div>
       <div><dt>Model calls</dt><dd>${t.calls}</dd><dd class="sub">${t.failed_calls ? `${t.failed_calls} stalled or failed` : "none failed"}</dd></div></dl>
       <h4>Tokens a day</h4>

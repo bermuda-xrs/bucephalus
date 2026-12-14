@@ -7,7 +7,7 @@ from ..security.origin import BENCH
 # bench rows from before tasks carried origin='bench' are marked only by the [arm:X] goal suffix
 _MINE = "t.origin != ? AND t.contract_json NOT LIKE '%[arm:%'"
 _SUMS = ("COALESCE(SUM(c.input_tokens),0), COALESCE(SUM(c.output_tokens),0), COALESCE(SUM(c.cache_read_tokens),0), "
-         "COALESCE(SUM(c.cost_usd),0), COUNT(*)")
+         "COALESCE(SUM(CASE WHEN c.billing='plan' THEN 0 ELSE c.cost_usd END),0), COUNT(*)")
 
 
 def usage(conn, days: int, now: float | None = None) -> dict:
@@ -20,11 +20,13 @@ def usage(conn, days: int, now: float | None = None) -> dict:
     i, o, cr, usd, n = conn.execute(f"SELECT {_SUMS} {rows}", args).fetchone()
     by_day = {int(d): r for d, *r in conn.execute(
         f"SELECT CAST(c.created_at / 86400 AS INTEGER), {_SUMS} {rows} GROUP BY 1", args)}
+    plan_usd = conn.execute(f"SELECT COALESCE(SUM(c.cost_usd),0) {rows} AND c.billing='plan'", args).fetchone()[0]
     tasks = dict(conn.execute(
         f"SELECT t.status, COUNT(*) FROM tasks t WHERE {_MINE} AND t.created_at >= ? GROUP BY 1", args).fetchall())
     return {
         "days": days,
         "totals": {"input_tokens": i, "output_tokens": o, "cache_read_tokens": cr, "cost_usd": usd, "calls": n,
+                   "plan_usd": plan_usd, "cache_hit_rate": cr / (i + cr) if i + cr else None,
                    "tasks": sum(tasks.values()),
                    "failed_calls": conn.execute(f"SELECT COUNT(*) {rows} AND c.outcome != 'returned'",
                                                 args).fetchone()[0]},

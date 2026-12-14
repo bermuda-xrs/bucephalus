@@ -7,6 +7,7 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
+from .keystore import scrubbed
 
 WORKTREES = ".bucephalus-worktrees"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -46,7 +47,7 @@ def _git(where, *args, env: dict | None = None, check: bool = True) -> subproces
         raise GitModeError("this git does not honour an empty attribute source (GIT_ATTR_SOURCE), so a filter in the "
                            "repository's config could run; git mode refuses")
     r = subprocess.run(["git", "-C", str(where), *HARDEN, *args], capture_output=True, text=True,  # noqa: S603, S607
-                       encoding="utf-8", errors="replace", timeout=120, env={**os.environ, **IDENTITY, **(env or {})})
+                       encoding="utf-8", errors="replace", timeout=120, env={**scrubbed(dict(os.environ)), **IDENTITY, **(env or {})})
     if check and r.returncode != 0:
         raise GitModeError(f"git {next(a for a in args[::2] if a != '-c')} failed: {(r.stderr or r.stdout).strip()[:300]}")
     return r

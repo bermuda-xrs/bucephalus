@@ -145,7 +145,7 @@ def cli(tmp_path_factory):
             return subprocess.Popen(  # noqa: S603
                 [sys.executable, "-m", "agent.cli", "--config",
                  str(config_path), *argv],
-                cwd=str(ROOT), env=env, stdout=subprocess.PIPE,
+                cwd=str(ROOT), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True, encoding="utf-8",
                 errors="replace")
 
@@ -569,6 +569,17 @@ def test_snapshot_is_wal_safe(cli):
     n = c.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
     c.close()
     assert n > 0, "the snapshot has no tasks: the WAL did not travel"
+
+
+def test_acp_answers_initialize_on_stdio_and_exits_at_eof(cli):
+    pytest.importorskip("acp")
+    p = cli.spawn("acp")
+    p.stdin.write('{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}' + chr(10))
+    p.stdin.flush()
+    line = p.stdout.readline()
+    p.stdin.close()
+    assert p.wait(60) == 0, p.stderr.read()[-1500:]
+    assert json.loads(line)["result"]["agentInfo"]["name"] == "bucephalus"
 
 
 def test_channel_refuses_while_disabled(cli):

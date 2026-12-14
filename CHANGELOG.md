@@ -22,6 +22,65 @@ what still stands between here and a first iteration.
   approver. Git-mode commits carry `Requested-by:`, `Approved-by:` and `Agent:` trailers. `bucephalus status`, the
   task API and the console card show it. No `@` is written. `github_actor` is left empty for G-B (D86).
 
+## `claude_cli` backend (S2) - 2026-12-13 (no HARNESS_VERSION change: no prompt bytes)
+
+- New `kind: claude_cli` (`models/claude_cli.py`, `models/inert_mcp.py`): one fresh, unmodified `claude -p` per call in
+  a private temp folder; the prefix goes to `--system-prompt-file`, the tail to one stream-json user frame. Claude
+  Code's tools, skills and setting sources are off; our tools are listed by an MCP server that refuses every call, and
+  `mcp__bucephalus__*` tool_use maps back to the Anthropic-shaped action. Usage with cache fields; `total_cost_usd`
+  kept as `list_price_usd`. Fields: `command`, `config_dir`, `claude_telemetry` (off), `read_idle_s`.
+- Child env drops every `ANTHROPIC_*` variable and keystore secrets, sets `DISABLE_AUTOUPDATER`,
+  `DISABLE_FEEDBACK_COMMAND`, and with telemetry off the non-essential-traffic variables. Nothing under `~/.claude` or
+  `CLAUDE_CONFIG_DIR` is opened (spy test). The process tree dies on cancel, timeout or stall (job object; process
+  group on POSIX). `rate_limit` -> `PlanLimit`, `billing_error` -> `Billing`, not signed in -> `NotLoggedIn` (no
+  retry); `overloaded`/`server_error` retried once. Pinned routes: opus/sonnet/fable `[1m]` (1M), haiku 200K.
+- `bucephalus status` shows each `claude_cli` backend's sign-in state and plan (`claude auth status`).
+- Flags checked against the installed Claude Code 2.1.337 (`--system-prompt-file` and `--max-turns` are hidden from
+  `--help`; found in the binary). No admission relay. `scripts/measure_claude_cli_cache.py` (10 calls, refuses
+  without `--yes`) waits for the user: it spends their Pro plan. D87.
+
+## I1: editors over ACP - 2026-12-13 (HARNESS_VERSION bumped at the end of Wave A)
+
+- `bucephalus acp` serves the Agent Client Protocol on stdio (`channel/acp.py`, the official
+  `agent-client-protocol` SDK in a new `[ide]` extra; `setup.ps1` and CI install it). Zed and JetBrains add it as a
+  custom agent: `docs/IDE.md`. Without the extra it exits 2 and names the install.
+- An editor thread is a conversation; each prompt is a task with the new origin `ide`: attended, `LOCAL`'s policy,
+  not a channel. The editor's folder must sit inside `root` and becomes the task's scope.
+- Plan (when `plan_required`), tool calls and their results stream as ACP updates; model tokens stream as thoughts and
+  the answer as the message. A parked approval asks the editor: allow once or reject, never "always". Cancel pauses
+  the task after its current step. The manual check in Zed and JetBrains is the user's.
+
+## Cost ledger, run budget and plan-limit plumbing (X2 W6 + S5) - 2026-12-13 (no HARNESS_VERSION change: no prompt bytes)
+
+- A price table per model (`cost.PRICES`, Anthropic list prices of 2026-11-03; a 5-minute cache write is 1.25x
+  input). A backend's own `*_cost_per_mtok` still wins; an unknown model costs 0 rather than a guess.
+- `calls` gets a `billing` column: `api` (real dollars) or `plan` (a subscription: list-price equivalent, recorded
+  but never counted against a budget, nor as "Spent" in analytics). `claude_cli` is the first `plan` kind.
+- A run is a task and its descendants. `cost.run_ledger` totals input, output, cache-read and cache-write tokens and
+  dollars per run and per item (task). The run budget is `cost.run_budget_usd` (default $100), overridden by a
+  `budget_usd: N` line in `runs/<run_id>/spec.md`. At 80% it warns once (`budget.warning`); at 100% the next model
+  call is refused and the task ends `budget_exhausted` (`budget.stopped`).
+- Analytics shows the cache-hit rate and the plan list-price total.
+- `PlanLimit`, `Billing` and `NotLoggedIn` are `BackendError` subclasses in `models/base.py`. `Billing` and
+  `NotLoggedIn` stop the task; nothing retries them.
+- `cost.on_plan_limit`: `ask` (default) pauses the task with one approval per API-key or local backend to switch to
+  (leaving them pending is "wait"); an unattended task stays paused and notifies once. `auto:api:<backend>` or
+  `auto:local:<backend>` switch without asking. Every switch is a `backend.switched` event. An unknown backend, a
+  tier mismatch or another subscription is a config error.
+- The Config page's backend list carries `billing` and, for a subscription backend that offers `login_status()`, its
+  login state and plan name only.
+- `keystore.scrubbed(env, cfg)` drops stored and declared secrets; the git, shadow and `ollama serve` children use it.
+
+## W1: durable run board - 2026-12-13 (no HARNESS_VERSION change: bumped once at the end of Wave A)
+
+- `bucephalus plan <task> --board` makes a long task: the planner writes `runs/<task_id>/` in the data folder
+  (`spec.md` with each item's done check, `features.json`, `progress.md`). `approve` pins the spec's SHA-256 in the
+  ledger; an edited or missing `spec.md` stops the run (`verify_plan_pin` checks it on every step).
+- `run` on a board task works one item at a time, each in a fresh child task that verifies and commits as any task
+  does, then updates the board. Writes are atomic, so a kill resumes from the last committed board: no item lost or
+  done twice. `supervise` resumes a board run left `running` by a crash.
+- A malformed `features.json`, or an item not in the approved spec, is refused and fails the run.
+
 ## Router tidied, Anthropic stall watch - 2026-12-11 (no HARNESS_VERSION change: no prompt bytes)
 
 - `router/cascade.py` is `router/router.py`: the cascade it was named for was deleted on 2026-10-05. The
@@ -273,6 +332,7 @@ what still stands between here and a first iteration.
   transaction now.
 - The earlier failed-removal test passed only because a cached tool result still held the text; the new tests count
   rows in every table.
+
 ## Ready for the many-machine run - 2026-11-15 (no HARNESS_VERSION change: bench and model loading only)
 
 - `families_run.py` writes `plan.json` (shard, settings, each arm's instance keys) before it loads a model;
@@ -294,6 +354,7 @@ what still stands between here and a first iteration.
 - The trace's Graph view starts fresh when the task changes (it reused the last task's dot positions and skipped the
   fit), and deleting the conversation on screen clears the trace instead of polling a task that is gone.
 - `tests/test_recent_bug_fixes.py` holds one check for each.
+
 ## Presets - 2026-11-15 (no HARNESS_VERSION change: the agent's prompts, tools and gate are unchanged)
 
 - Settings has Presets: a named set of the executor's model, the reviewer's model, the workspace and the budget. Save

@@ -202,6 +202,16 @@ def spawn_limited(argv: list[str], *, timeout_s: int, memory_bytes: int,
     return proc, _JobRef(job).close
 
 
+def spawn_tree(argv: list[str], **popen):
+    import subprocess
+
+    from ..execute.winjob import JobLimits, close_job, spawn_in_job
+
+    proc, job = spawn_in_job(argv, JobLimits(memory_bytes=16 * 2**30, cpu_seconds=10**6, max_processes=256),
+                             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP, **popen)
+    return proc, lambda: close_job(job)
+
+
 def exit_note(proc, timeout_s: int) -> str:
     from ..execute.winjob import CPU_LIMIT_EXIT
 

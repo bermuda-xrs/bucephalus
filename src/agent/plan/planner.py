@@ -55,7 +55,7 @@ Rules:
     open_questions, not something to plan."""
 
 
-def draft_plan(ctx, task, backend_name: str = "cloud") -> Plan:
+def draft_plan(ctx, task, backend_name: str = "cloud", board: bool = False) -> Plan:
     from ..execute.mcp import attach
 
     attach(ctx, task)
@@ -79,7 +79,12 @@ def draft_plan(ctx, task, backend_name: str = "cloud") -> Plan:
         plan = parse_plan(resp.text, fallback_objective=task.contract.goal)
     finally:
         ctx.phase = "execute"
-    return store_plan(ctx, task, plan)
+    plan = store_plan(ctx, task, plan)
+    if board:
+        from .board import write_board
+
+        write_board(ctx, task, plan)
+    return plan
 
 
 def record_survey(ctx, task, survey: str) -> None:
@@ -252,6 +257,9 @@ def approve_plan(ctx, task, plan: Plan, edits: list[dict] | None = None) -> Plan
         {"plan_id": plan.id, "hash": plan.id, "edits": edits or [], "by": local_user(ctx.config)},
     )
     ctx.anchor.record(f"plan:{task.id}", plan.id)
+    from .board import pin_spec
+
+    pin_spec(ctx, task)
     return plan
 
 
@@ -290,4 +298,7 @@ def verify_plan_pin(ctx, task) -> Plan:
     ctx.log.append(task.id, "plan.pin_verified",
                    {"plan": recomputed[:16],
                     "anchor": "matched" if anchored else "absent"})
+    from .board import verify_spec_pin
+
+    verify_spec_pin(ctx, task)
     return plan

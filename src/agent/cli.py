@@ -87,7 +87,7 @@ def cmd_new(ctx, args, console) -> int:
 def cmd_plan(ctx, args, console) -> int:
     task = load_task(ctx.conn, args.task_id)
     theme = load_theme(ctx)
-    plan = draft_plan(ctx, task)
+    plan = draft_plan(ctx, task, board=getattr(args, "board", False))
     console.print(
         Panel(
             plan.render(),
@@ -218,6 +218,11 @@ def cmd_status(ctx, args, console) -> int:
         t.add_row(tid[:14], status, task.contract.goal[:48], f"${m.cost_usd:.4f}", str(m.n_calls),
                   who(ctx, task)["requested_by"])
     console.print(t)
+    for name, b in ctx.backends.items():
+        if hasattr(b, "login_status"):
+            st = b.login_status()
+            console.print(f"{name}: signed in to Claude ({st['plan'] or 'plan unknown'})" if st["logged_in"]
+                          else f"[{theme['warning']}]{name}: not signed in to Claude - run `claude auth login`[/]")
     pend = ctx.pending_approvals()
     if pend:
         console.print(f"[{theme['warning']}]{len(pend)} approval(s) waiting — bucephalus approvals[/]")
@@ -646,6 +651,16 @@ def cmd_channel(ctx, args, console) -> int:
     return 0
 
 
+def cmd_acp(ctx, args, console) -> int:
+    try:
+        from .channel.acp import serve
+    except ImportError:
+        print("bucephalus acp needs the editor extra: pip install 'bucephalus[ide]'", file=sys.stderr)
+        return 2
+    serve(ctx)
+    return 0
+
+
 def cmd_snapshot(ctx, args, console) -> int:
     from .kernel.db import snapshot
 
@@ -890,6 +905,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pl = sub.add_parser("plan", help="draft a plan (read-only)")
     pl.add_argument("task_id")
+    pl.add_argument("--board", action="store_true", help="a long task: write a run board (spec, items, progress)")
     pl.set_defaults(fn=cmd_plan)
 
     ap = sub.add_parser("approve", help="approve and pin a plan")
@@ -1039,6 +1055,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     ch = sub.add_parser("channel", help="run the Telegram bot (long poll)")
     ch.set_defaults(fn=cmd_channel)
+
+    sub.add_parser("acp", help="serve the Agent Client Protocol on stdio, for Zed, JetBrains and other editors").set_defaults(
+        fn=cmd_acp)
 
     tn = sub.add_parser("tune", help="search profile flags on the dev families, confirm the winner on held-out")
     tn.add_argument("model")
