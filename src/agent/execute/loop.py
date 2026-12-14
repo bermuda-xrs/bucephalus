@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from ..config import fill_ratio
+from ..cost import BudgetStop, ask_plan_limit, chose
+from ..models.base import PlanLimit
 from ..kernel.events import canonical, sha256_hex
 from ..kernel.integrity import IntegrityError, checkpoint, resume
 from ..kernel.receipts import execute_once, idempotency_key, rewind_epoch
@@ -199,10 +201,11 @@ def _verified_state(ctx, task_id: str) -> dict:
 
 
 def run_task(ctx, task_id: str) -> TaskResult:
+    from ..plan.board import is_board, run_board
     from ..runlock import task_lock
 
     with task_lock(ctx, task_id):
-        return _run_task(ctx, task_id)
+        return run_board(ctx, task_id) if is_board(ctx, task_id) else _run_task(ctx, task_id)
 
 
 def _run_task(ctx, task_id: str) -> TaskResult:
@@ -513,14 +516,20 @@ def _run_task(ctx, task_id: str) -> TaskResult:
         set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "integrity_halt")
         raise
 
-    except TaskPaused as p:
+    except BudgetStop as e:
+        ctx.log.append(task.id, "budget.stopped", {"error": str(e)})
         spend(ctx.conn, ctx.log, task, seconds=time.time() - started)
-        _write_park_seed(ctx, task, entries)
-        set_status(ctx.conn, ctx.log, task, TaskStatus.PAUSED, p.reason)
-        checkpoint(ctx.log, ctx.anchor, task.id)
-        return TaskResult(
-            task.id, "paused", reason=p.reason, approval_id=p.approval_id
-        )
+        try:
+            return _final_sweep(ctx, task, "budget_exhausted", best_answer, 0)
+        except BudgetStop:
+            return finish(ctx, task, "budget_exhausted", answer=best_answer)
+
+    except TaskPaused as p:
+        return _park(ctx, task, entries, started, p)
+
+    except PlanLimit as e:
+        return _park(ctx, task, entries, started,
+                     TaskPaused(ask_plan_limit(ctx, task, e.backend, str(e)), f"plan limit on {e.backend}"))
 
     except ModelStall as e:
         ctx.log.append(task.id, "task.model_stalled",
@@ -543,6 +552,14 @@ def _run_task(ctx, task_id: str) -> TaskResult:
 
     finally:
         ctx.executing_backend = None
+
+
+def _park(ctx, task, entries, started: float, p: TaskPaused) -> TaskResult:
+    spend(ctx.conn, ctx.log, task, seconds=time.time() - started)
+    _write_park_seed(ctx, task, entries)
+    set_status(ctx.conn, ctx.log, task, TaskStatus.PAUSED, p.reason)
+    checkpoint(ctx.log, ctx.anchor, task.id)
+    return TaskResult(task.id, "paused", reason=p.reason, approval_id=p.approval_id)
 
 
 MAX_VERIFY_CONTINUATIONS = 3
@@ -1198,7 +1215,12 @@ def _release_decided(ctx, task) -> list[LedgerEntry]:
     for approval_id, step_id, tool_name, args_json, status in rows:
         args = json.loads(args_json)
         tool = ctx.tools.get(tool_name)
-        if status == "denied":
+        entry = None
+        if tool_name == "plan_limit":
+            outcome = status
+            if status == "approved":
+                chose(ctx, task, args)
+        elif status == "denied":
             preview = render_preview(tool, args) if tool else tool_name
             entry = LedgerEntry.observation(
                 f"A human DENIED {preview}. Do not attempt the same outcome "
@@ -1232,7 +1254,8 @@ def _release_decided(ctx, task) -> list[LedgerEntry]:
         ctx.log.append(task.id, "approval.consumed",
                        {"approval_id": approval_id, "tool": tool_name,
                         "decision": status, "outcome": outcome})
-        out.append(entry)
+        if entry is not None:
+            out.append(entry)
     return out
 
 

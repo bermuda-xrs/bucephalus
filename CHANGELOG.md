@@ -20,6 +20,36 @@ what still stands between here and a first iteration.
 - Plan (when `plan_required`), tool calls and their results stream as ACP updates; model tokens stream as thoughts and
   the answer as the message. A parked approval asks the editor: allow once or reject, never "always". Cancel pauses
   the task after its current step. The manual check in Zed and JetBrains is the user's.
+## Cost ledger, run budget and plan-limit plumbing (X2 W6 + S5) - 2026-12-13 (no HARNESS_VERSION change: no prompt bytes)
+
+- A price table per model (`cost.PRICES`, Anthropic list prices of 2026-11-03; a 5-minute cache write is 1.25x
+  input). A backend's own `*_cost_per_mtok` still wins; an unknown model costs 0 rather than a guess.
+- `calls` gets a `billing` column: `api` (real dollars) or `plan` (a subscription: list-price equivalent, recorded
+  but never counted against a budget, nor as "Spent" in analytics). `claude_cli` is the first `plan` kind.
+- A run is a task and its descendants. `cost.run_ledger` totals input, output, cache-read and cache-write tokens and
+  dollars per run and per item (task). The run budget is `cost.run_budget_usd` (default $100), overridden by a
+  `budget_usd: N` line in `runs/<run_id>/spec.md`. At 80% it warns once (`budget.warning`); at 100% the next model
+  call is refused and the task ends `budget_exhausted` (`budget.stopped`).
+- Analytics shows the cache-hit rate and the plan list-price total.
+- `PlanLimit`, `Billing` and `NotLoggedIn` are `BackendError` subclasses in `models/base.py`. `Billing` and
+  `NotLoggedIn` stop the task; nothing retries them.
+- `cost.on_plan_limit`: `ask` (default) pauses the task with one approval per API-key or local backend to switch to
+  (leaving them pending is "wait"); an unattended task stays paused and notifies once. `auto:api:<backend>` or
+  `auto:local:<backend>` switch without asking. Every switch is a `backend.switched` event. An unknown backend, a
+  tier mismatch or another subscription is a config error.
+- The Config page's backend list carries `billing` and, for a subscription backend that offers `login_status()`, its
+  login state and plan name only.
+- `keystore.scrubbed(env, cfg)` drops stored and declared secrets; the git, shadow and `ollama serve` children use it.
+
+## W1: durable run board - 2026-12-13 (no HARNESS_VERSION change: bumped once at the end of Wave A)
+
+- `bucephalus plan <task> --board` makes a long task: the planner writes `runs/<task_id>/` in the data folder
+  (`spec.md` with each item's done check, `features.json`, `progress.md`). `approve` pins the spec's SHA-256 in the
+  ledger; an edited or missing `spec.md` stops the run (`verify_plan_pin` checks it on every step).
+- `run` on a board task works one item at a time, each in a fresh child task that verifies and commits as any task
+  does, then updates the board. Writes are atomic, so a kill resumes from the last committed board: no item lost or
+  done twice. `supervise` resumes a board run left `running` by a crash.
+- A malformed `features.json`, or an item not in the approved spec, is refused and fails the run.
 
 ## Router tidied, Anthropic stall watch - 2026-12-11 (no HARNESS_VERSION change: no prompt bytes)
 
@@ -272,6 +302,7 @@ what still stands between here and a first iteration.
   transaction now.
 - The earlier failed-removal test passed only because a cached tool result still held the text; the new tests count
   rows in every table.
+
 ## Ready for the many-machine run - 2026-11-15 (no HARNESS_VERSION change: bench and model loading only)
 
 - `families_run.py` writes `plan.json` (shard, settings, each arm's instance keys) before it loads a model;
@@ -293,6 +324,7 @@ what still stands between here and a first iteration.
 - The trace's Graph view starts fresh when the task changes (it reused the last task's dot positions and skipped the
   fit), and deleting the conversation on screen clears the trace instead of polling a task that is gone.
 - `tests/test_recent_bug_fixes.py` holds one check for each.
+
 ## Presets - 2026-11-15 (no HARNESS_VERSION change: the agent's prompts, tools and gate are unchanged)
 
 - Settings has Presets: a named set of the executor's model, the reviewer's model, the workspace and the budget. Save

@@ -78,6 +78,11 @@ EVENT_TYPES = frozenset(
         "task.seed_restored",
         "integrity.verified",
         "plan.pin_verified",
+        "board.written",
+        "board.spec_pinned",
+        "board.item_taken",
+        "board.item_done",
+        "board.item_blocked",
         "tokens.calibration",
         "conversation.history",
         "verify.continued",
@@ -112,6 +117,10 @@ EVENT_TYPES = frozenset(
         "git.skipped",
         "git.worktree",
         "task.preset",
+        "budget.warning",
+        "budget.stopped",
+        "plan_limit.asked",
+        "backend.switched",
     }
 )
 

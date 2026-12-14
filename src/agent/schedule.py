@@ -344,13 +344,17 @@ def runnable(conn: sqlite3.Connection) -> list[str]:
 
 def run_due(ctx) -> list[dict]:
     from .execute.loop import run_task
+    from .plan.board import unfinished
+    from .runlock import RunLockBusy
 
     if _measuring(ctx):
         return []
     out = []
-    for tid in runnable(ctx.conn):
+    for tid in runnable(ctx.conn) + unfinished(ctx.conn):
         try:
             r = run_task(ctx, tid)
+        except RunLockBusy:
+            continue
         except Exception as e:  # noqa: BLE001
             out.append({"task_id": tid, "status": "error",
                         "error": f"{type(e).__name__}: {e}"})

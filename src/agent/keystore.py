@@ -40,6 +40,11 @@ def declared(cfg) -> dict[str, str]:
     return out
 
 
+def scrubbed(env: dict[str, str], cfg=None) -> dict[str, str]:
+    drop = {k.upper() for k in (*_read(), *(declared(cfg) if cfg is not None else ()))}
+    return {k: v for k, v in env.items() if k.upper() not in drop}
+
+
 def _write(d: dict[str, str]) -> None:
     p = path()
     if sync_root(p.parent):

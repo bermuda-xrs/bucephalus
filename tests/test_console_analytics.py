@@ -66,7 +66,8 @@ def test_analytics_counts_console_work_and_leaves_bench_runs_out(ctx, api):
     d = api.get("/analytics?days=30").json()
     assert d["days"] == 30
     assert d["totals"] == {"input_tokens": 400, "output_tokens": 60, "cache_read_tokens": 6, "cost_usd": 0.0,
-                           "calls": 3, "tasks": 1, "failed_calls": 1}
+                           "calls": 3, "tasks": 1, "failed_calls": 1,
+                           "plan_usd": 0.0, "cache_hit_rate": 6 / 406}
     assert sum(x["input_tokens"] for x in d["daily"]) == 400 and len(d["daily"]) == 30
     assert d["models"] == [{"model": "qwen2.5:3b", "input_tokens": 400, "output_tokens": 60, "cost_usd": 0.0,
                             "calls": 3, "last_used": d["models"][0]["last_used"]}]
