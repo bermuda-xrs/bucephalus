@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from ..keystore import scrubbed
 
 BIG_FILE_BYTES = 10 * 1024 * 1024
 GIT_TIMEOUT_S = 120
@@ -55,7 +56,7 @@ class ShadowRepo:
              index: str | None = None) -> subprocess.CompletedProcess:
         if not git_available():
             raise ShadowUnavailable("git is not installed")
-        env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+        env = {**scrubbed(dict(os.environ)), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
                "GIT_TERMINAL_PROMPT": "0", **({"GIT_INDEX_FILE": index} if index else {})}
         cmd = ["git", "--git-dir", str(self.git_dir), "--work-tree", str(self.work_tree),
                "-c", f"core.hooksPath={os.devnull}", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false",
