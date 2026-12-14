@@ -105,7 +105,7 @@ def _defined(code: str) -> set[str]:
             out.add(node.name)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            out |= {t.id for x in targets for t in ast.walk(x) if isinstance(t, ast.Name)}
+            out |= {t.id for x in targets for t in ast.walk(x) if isinstance(t, ast.Name) and isinstance(t.ctx, ast.Store)}
     return out - set(dir(builtins))
 
 

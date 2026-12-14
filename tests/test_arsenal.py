@@ -88,6 +88,10 @@ def test_a_test_that_never_touches_the_code_clears_nothing(ctx, task):
                    source_url="https://example.com/y")
     again = _save(ctx, task, code="print = print\ndef triple_it(x):\n    return 3 * x\n", test="print(1)\n")
     assert again["id"] == shadow["id"] and not again["importable"], "a shadowed builtin is not the code"
+    attr = "import math\nmath.tau2 = 1\ndef triple_it(x):\n    return 3 * x\n"
+    _save(ctx, task, code=attr, source_url="https://example.com/z")
+    again = _save(ctx, task, code=attr, test="assert math.pi > 3\n")
+    assert not again["importable"], "setting an attribute does not define the name it hangs on"
 
 
 def test_a_source_url_marks_the_item_untrusted(ctx, task):
