@@ -318,6 +318,7 @@ a signature over the body (HMAC, which needs the secret kept, not hashed), repla
   process ends, also past the limit's reset, and a run resumed in a new process meets the limit again and asks
   again. Close it when the subscription adapters report a reset time.
 - X2 left the optional per-run token cap for `plan` billing open; it is not built.
+
 ## D84 - the run board's limits (2026-12-13, W1)
 
 - One fresh child session per item. A session that spans N items, to share the prompt cache, is not built.

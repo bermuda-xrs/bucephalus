@@ -30,6 +30,7 @@ what still stands between here and a first iteration.
 - The Config page's backend list carries `billing` and, for a subscription backend that offers `login_status()`, its
   login state and plan name only.
 - `keystore.scrubbed(env, cfg)` drops stored and declared secrets; the git, shadow and `ollama serve` children use it.
+
 ## W1: durable run board - 2026-12-13 (no HARNESS_VERSION change: bumped once at the end of Wave A)
 
 - `bucephalus plan <task> --board` makes a long task: the planner writes `runs/<task_id>/` in the data folder
@@ -291,6 +292,7 @@ what still stands between here and a first iteration.
   transaction now.
 - The earlier failed-removal test passed only because a cached tool result still held the text; the new tests count
   rows in every table.
+
 ## Ready for the many-machine run - 2026-11-15 (no HARNESS_VERSION change: bench and model loading only)
 
 - `families_run.py` writes `plan.json` (shard, settings, each arm's instance keys) before it loads a model;
@@ -312,6 +314,7 @@ what still stands between here and a first iteration.
 - The trace's Graph view starts fresh when the task changes (it reused the last task's dot positions and skipped the
   fit), and deleting the conversation on screen clears the trace instead of polling a task that is gone.
 - `tests/test_recent_bug_fixes.py` holds one check for each.
+
 ## Presets - 2026-11-15 (no HARNESS_VERSION change: the agent's prompts, tools and gate are unchanged)
 
 - Settings has Presets: a named set of the executor's model, the reviewer's model, the workspace and the budget. Save
