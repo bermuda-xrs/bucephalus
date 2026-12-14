@@ -201,10 +201,11 @@ def _verified_state(ctx, task_id: str) -> dict:
 
 
 def run_task(ctx, task_id: str) -> TaskResult:
+    from ..plan.board import is_board, run_board
     from ..runlock import task_lock
 
     with task_lock(ctx, task_id):
-        return _run_task(ctx, task_id)
+        return run_board(ctx, task_id) if is_board(ctx, task_id) else _run_task(ctx, task_id)
 
 
 def _run_task(ctx, task_id: str) -> TaskResult:
