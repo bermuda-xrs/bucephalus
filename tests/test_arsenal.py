@@ -65,6 +65,20 @@ def test_a_tainted_item_is_refused_by_the_import_until_a_trusted_test_passes(ctx
     assert trusted["id"] == r["id"] and trusted["importable"]
     assert trusted["taint"] == "untrusted", "the flag records where the code came from; it is never cleared"
     assert _use(ctx, task, r["id"])["ok"]
+    from agent.skills.arsenal import import_preamble
+
+    from types import SimpleNamespace
+
+    fresh = SimpleNamespace(id="t_fresh")
+    import_preamble(ctx, fresh, f"from arsenal import {r['id']}\n")
+    assert ctx.taint_tracker("t_fresh").taint_of(CODE) is Taint.UNTRUSTED, (
+        "an imported untrusted item's text stays untrusted to the gate in the task that imports it")
+
+
+def test_a_test_that_never_touches_the_code_clears_nothing(ctx, task):
+    r = _save(ctx, task, source_url="https://example.com/x")
+    again = _save(ctx, task, test="assert True\n")
+    assert again["id"] == r["id"] and again["status"] == "verified" and not again["importable"]
 
 
 def test_a_source_url_marks_the_item_untrusted(ctx, task):

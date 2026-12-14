@@ -116,7 +116,7 @@ def run_code_action(
     from ..skills.arsenal import ImportRefused, import_preamble, record_use
 
     try:
-        arsenal, used = import_preamble(ctx, code)
+        arsenal, used = import_preamble(ctx, task, code)
     except ImportRefused as e:
         return {"ok": False, "returncode": None, "stdout": "", "stderr": "",
                 "error": f"{e}. Nothing was executed."}

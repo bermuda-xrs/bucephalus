@@ -335,9 +335,12 @@ real queries justifies them (the `ponytail:` note at `find`). `run` is a kind wi
 - The three `arsenal_*` tools change the tool manual, so `tests/test_run_records_the_code_it_loaded.py` fails until
   the Wave B HARNESS_VERSION bump records the new digest. That bump is done once for the wave, not here.
 - An item cannot import another item: only the code action's own imports are resolved.
-- "A test written in a trusted context" means the taint tracker finds no untrusted text in the test and the save
-  named no `source_url`. A web test retyped rather than pasted passes as trusted: the tracker's limit, as for
-  `memory_write`.
+- "A test written in a trusted context" means the taint tracker finds no untrusted text in the test, the test uses a
+  name the code defines, and the save named no `source_url`. A web test retyped rather than pasted passes as trusted:
+  the tracker's limit, as for `memory_write`. Clearing needs no human when the tracker does not see the code as
+  untrusted (a later task that retypes it); when it does, the save parks for a human like any untrusted write.
+- An imported untrusted-but-cleared item's code is marked untrusted in the importing task's tracker, so its literals
+  cannot reach a tool call unflagged. The test run gets the same sandbox fences as a code action.
 - `arsenal_get` output is always untrusted to the gate, even for the agent's own code; reuse goes through the import.
 - Decay demotes a verified item unused for `days` (30), or used 5+ times with under half its code actions succeeding.
   The floor is fixed (the `ponytail:` note); tune it when real use counts exist.

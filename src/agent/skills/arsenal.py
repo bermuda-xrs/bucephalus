@@ -46,6 +46,7 @@ def load(ctx, id: str) -> dict | None:  # noqa: A002
 
 def save(ctx, task, code: str, test: str, signature: str, description: str, source_url: str = "") -> dict:
     from ..execute.sandbox import run_sandboxed
+    from ..security.capabilities import task_state_paths
 
     for name, text in (("code", code), ("test", test)):
         try:
@@ -54,8 +55,10 @@ def save(ctx, task, code: str, test: str, signature: str, description: str, sour
             return {"ok": False, "error": f"{name} is not valid Python: {e.msg} at line {e.lineno}"}
     tracker = ctx.taint_tracker(task.id)
     taint = Taint.UNTRUSTED if source_url else tracker.taint_of(code)
-    test_trusted = not source_url and tracker.taint_of(test) != Taint.UNTRUSTED
-    run = run_sandboxed(code + "\n\n" + test, timeout_s=TEST_TIMEOUT_S)
+    test_trusted = (not source_url and tracker.taint_of(test) != Taint.UNTRUSTED
+                    and bool(_defined(code) & _used(test)))
+    run = run_sandboxed(code + "\n\n" + test, timeout_s=TEST_TIMEOUT_S,
+                        protected_paths=[str(p) for p in task_state_paths(ctx, task)])
     passed = run["returncode"] == 0
 
     iid = item_id(code)
@@ -90,6 +93,20 @@ def save(ctx, task, code: str, test: str, signature: str, description: str, sour
     return out
 
 
+def _defined(code: str) -> set[str]:
+    out = set()
+    for node in ast.parse(code).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out.add(node.name)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            out |= {t.id for t in ast.walk(node) if isinstance(t, ast.Name) and isinstance(t.ctx, ast.Store)}
+    return out
+
+
+def _used(test: str) -> set[str]:
+    return {n.id for n in ast.walk(ast.parse(test)) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)}
+
+
 def imported_ids(code: str) -> list[str] | None:
     ids, touched = [], False
     for node in ast.walk(ast.parse(code)):
@@ -108,7 +125,7 @@ def imported_ids(code: str) -> list[str] | None:
     return list(dict.fromkeys(ids)) if touched else None
 
 
-def import_preamble(ctx, code: str) -> tuple[str, list[str]]:
+def import_preamble(ctx, task, code: str) -> tuple[str, list[str]]:
     ids = imported_ids(code)
     if ids is None:
         return "", []
@@ -124,6 +141,8 @@ def import_preamble(ctx, code: str) -> tuple[str, list[str]]:
         if not item["importable"]:
             raise ImportRefused(f"arsenal item {i} is untrusted code; a test written here must pass first")
         items[i] = item["code"]
+        if item["taint"] == Taint.UNTRUSTED.value:
+            ctx.taint_tracker(task.id).observe(item["code"], Taint.UNTRUSTED)
     return (
         "import sys as _ars_sys, types as _ars_types\n"
         "_ars = _ars_types.ModuleType('arsenal'); _ars.__path__ = []; _ars_sys.modules['arsenal'] = _ars\n"
