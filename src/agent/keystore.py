@@ -30,6 +30,10 @@ def get(name: str) -> str | None:
     return os.environ.get(name) or _read().get(name) or None
 
 
+def names() -> list[str]:
+    return list(_read())
+
+
 def source(name: str) -> str | None:
     return "environment" if os.environ.get(name) else "console" if _read().get(name) else None
 
