@@ -287,6 +287,9 @@ def test_every_measurement_entry_point_declares_one():
 
 TAINT_TABLE = {
     "append_to_outbox": (True, Taint.USER, Taint.TRUSTED),
+    "arsenal_get": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
+    "arsenal_save": (True, Taint.UNTRUSTED, Taint.UNTRUSTED),
+    "arsenal_search": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
     "edit_file": (True, Taint.USER, Taint.TRUSTED),
     "apply_patch": (True, Taint.USER, Taint.TRUSTED),
     "expand_artifact": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),

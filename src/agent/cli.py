@@ -435,6 +435,18 @@ def cmd_skills(ctx, args, console) -> int:
                           "trials were recorded; that count is written beside it[/]")
         return 0
 
+    if args.from_arsenal:
+        from .skills.arsenal import to_skill
+
+        try:
+            sid = to_skill(ctx, args.from_arsenal)
+        except ValueError as e:
+            console.print(f"[red]{e}[/red]")
+            return 1
+        console.print(f"stored [bold]{sid[:12]}[/bold] as a candidate. Its drafting set is undeclared: "
+                      f"bucephalus skills --declare-drafted-from {sid} KEYS|none, then paired trials")
+        return 0
+
     if args.add:
         path = Path(args.add)
         if not path.exists():
@@ -978,6 +990,8 @@ def build_parser() -> argparse.ArgumentParser:
     sk.add_argument("--declare-drafted-from", nargs=2, metavar=("SKILL_ID", "KEYS"),
                     help="declare an existing skill's drafting set - once; a "
                          "declaration is never overwritten")
+    sk.add_argument("--from-arsenal", metavar="ITEM_ID",
+                    help="store a verified, trusted arsenal item as a candidate skill")
     sk.add_argument("--gate", help="skill id to evaluate")
     sk.add_argument("--decay", action="store_true")
     sk.add_argument("--yes", action="store_true", help="human approval for promotion")

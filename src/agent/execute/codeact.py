@@ -113,6 +113,14 @@ def run_code_action(
             ),
         }
 
+    from ..skills.arsenal import ImportRefused, import_preamble, record_use
+
+    try:
+        arsenal, used = import_preamble(ctx, code)
+    except ImportRefused as e:
+        return {"ok": False, "returncode": None, "stdout": "", "stderr": "",
+                "error": f"{e}. Nothing was executed."}
+
     handler = make_tool_handler(ctx, task, step) if live_tools else None
     from ..security.capabilities import task_state_paths
 
@@ -120,12 +128,14 @@ def run_code_action(
         code,
         allowed_paths=scope,
         timeout_s=timeout_s,
-        preamble=CALL_TOOL_PREAMBLE,
+        preamble=CALL_TOOL_PREAMBLE + arsenal,
         tool_handler=handler,
         protected_paths=[str(p) for p in task_state_paths(ctx, task)],
         on_output=on_output,
     )
     result["ok"] = result["returncode"] == 0
+    if used:
+        record_use(ctx, used, result["ok"])
     touched = result.get("touched")
     if touched:
         root = os.path.realpath(str(ctx.config.root))
