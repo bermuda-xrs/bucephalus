@@ -10,6 +10,11 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Round glass - 2026-12-14 (no HARNESS_VERSION change: console only)
+
+- Panes, cards, fields and buttons have rounded corners (20, 12 and 8 px). The lit rim is now drawn with inset
+  shadows, which follow the curve.
+
 ## W2 recall: compacted history can be searched and read back - 2026-12-14 (HARNESS_VERSION 26, the Wave A bump)
 
 - Each tombstone records the ids of the ledger entries it replaced (`LedgerEntry.replaces`); folding tombstones into
