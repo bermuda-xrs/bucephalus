@@ -10,6 +10,21 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## One search layer (W3) - 2026-12-13 (HARNESS_VERSION bump pending, once for Wave A)
+
+- `kernel/search.py` is one FTS5 index for six kinds: `arsenal`, `skill`, `memory`, `doc`, `history`, `run`.
+  `find(conn, query, kinds, k)` ranks by BM25 and returns, per hit, an id, its kind, a source, a one-line summary
+  (the body's first line) and a taint flag; `get(conn, id)` returns the full body. A free-text query matches any of
+  its words, so it is never a malformed query. A build without FTS5 still raises `SearchUnavailable`.
+- Kinds come from: history, the existing contract, artifact and action rows (a `doc` artifact is kind `doc`);
+  skill, promoted skills by trigger, following status changes, untrusted when their provenance says so; memory,
+  `USER.md` and `MEMORY.md` entries with their taint, re-synced at start and after `memory_write` and
+  `memory_consolidate`; arsenal, run and other docs through `put()`, which cannot write history or skills.
+- `skills/retrieve.py` picks skills through `find` instead of word overlap, so the skills a task freezes can differ:
+  prompt bytes change. The `threshold` argument is gone; any shared word ranks.
+- `search_history` is unchanged: `search()` and `verify()` see history rows only, and `rebuild()` keeps `put()` rows.
+  A database from before gains the index's `taint` column when opened, rebuilt from its tables.
+
 ## Draft PR after a task, human attribution - 2026-12-13 (no HARNESS_VERSION change: no prompt bytes)
 
 - `bucephalus pr <task>` (G-A, `gitmode.pr_open`): pushes the task's `bucephalus/<id>` branch through hardened git
