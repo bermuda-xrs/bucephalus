@@ -554,6 +554,11 @@ def test_lineage_of_a_task_with_no_sessions_is_exit_1(cli):
     assert "no sessions" in r.stdout
 
 
+def test_pr_refuses_a_task_with_no_branch(cli):
+    r = cli("pr", cli.new_task("no git here"), expect=1)
+    assert "refused:" in r.stdout
+
+
 def test_snapshot_is_wal_safe(cli):
     import sqlite3
 

@@ -305,7 +305,7 @@ class TelegramBot:
                 return {"action": "refused", "why": "approval not routed to this chat"}
 
         try:
-            out = self.ctx.resolve_approval(approval_id, decision == "approve")
+            out = self.ctx.resolve_approval(approval_id, decision == "approve", by=f"telegram {sender}")
         except KeyError:
             self.tx.answer_callback(cb_id, "no such approval")
             return {"action": "ignored", "why": "no such approval"}

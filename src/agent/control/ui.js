@@ -431,6 +431,7 @@ function runCard(it) {
       <span id="steps-${esc(it.task_id)}">${trail(it.task_id).step ? `step ${trail(it.task_id).step}` : ""}</span>
       <button class="link trace-link" data-action="traceTask" ${args(it.task_id)}>Trace</button></div>
     <div class="budget" aria-hidden="true"><i data-pct="${pct}"></i></div>
+    ${it.who ? `<p class="note">Requested by ${esc(it.who.requested_by)}${it.who.approved_by.length ? ", approved by " + esc(it.who.approved_by.join(", ")) : ""}; ${esc(it.who.agent)}${it.who.model ? " on " + esc(it.who.model) : ""}${it.pr_url ? ` · <a href="${esc(it.pr_url)}" target="_blank" rel="noopener">draft PR</a>` : ""}</p>` : ""}
     <p class="prefill" id="pre-${esc(it.task_id)}" ${trail(it.task_id).waiting ? "" : "hidden"}><span class="spin"></span> Reading its prompt before the first word. On a CPU this is most of a turn.</p>
     <div class="live" id="live-${esc(it.task_id)}" aria-live="off">${esc(trail(it.task_id).live)}</div>
     <div class="tools" id="tools-${esc(it.task_id)}">${trail(it.task_id).tools.map(x => toolCard(x, it.task_id)).join("")}</div>
@@ -672,7 +673,7 @@ async function looseItem(taskId) {
   try { const p = await api(`/tasks/${taskId}/plan`); plan = {plan_id: p.plan_id, status: p.status, body: p.plan}; }
   catch (e) { if (e.status !== 404) toast(e.message, true); }
   return {task_id: taskId, goal: t.goal, scope: [], status: t.status, created_at: Date.now() / 1000,
-          budget: t.budget, plan, approvals: gates.pending, answer: t.answer_shown};
+          budget: t.budget, plan, approvals: gates.pending, answer: t.answer_shown, who: t.who, pr_url: t.pr_url};
 }
 async function openTaskAlone(taskId) {
   showPage(false); closeStreams(); S.conv = null; S.thread = null; S.loose = taskId;

@@ -275,6 +275,7 @@ class Config(_Section):
     source_path: str = ""
     long_files: Literal["pages", "elide", "whole"] = "pages"
     git_mode: bool = False
+    display_name: str = ""
     profile_provenance: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("root")

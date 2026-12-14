@@ -22,6 +22,7 @@ from .router.router import Router
 from .security.taint import TaintTracker
 from .skills.store import SkillStore
 from .userdata.store import UserStore
+from .who import local_user, plain
 
 
 MAX_PROJECT_NOTES = 8000
@@ -495,7 +496,7 @@ class AgentContext:
             for r in self.conn.execute(q + " ORDER BY created_at, rowid", args).fetchall()
         ]
 
-    def resolve_approval(self, approval_id: str, approve: bool) -> dict:
+    def resolve_approval(self, approval_id: str, approve: bool, by: str | None = None) -> dict:
         row = self.conn.execute(
             "SELECT task_id, tool, status FROM approvals WHERE id=?", (approval_id,)
         ).fetchone()
@@ -514,7 +515,7 @@ class AgentContext:
         self.log.append(
             task_id,
             "human.approved" if approve else "human.denied",
-            {"approval_id": approval_id, "tool": tool},
+            {"approval_id": approval_id, "tool": tool, "by": plain(by) if by else local_user(self.config)},
         )
         from .kernel.integrity import checkpoint
 
