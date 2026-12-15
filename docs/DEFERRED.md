@@ -20,8 +20,17 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D86 | open: G-A and G-H local part built; the desktop does not offer the PR, and the progress and verdict paths wait on W1 and W5 |
 | D85 | known: a plan-limit switch lasts for the process; a subscription run has no token cap yet |
 | D84 | known: the run board's limits (one session per item; statuses unpinned) |
+| D94 | known: editors get no diffs over ACP; review in the editor's source control |
 
 ---
+
+## D94 - editors get no diffs over ACP (2026-12-15, I2)
+
+`bucephalus acp` reports tool calls by name and preview, with no diff content, and edits files through its own tools
+and gate, not the editor's file system. So no editor (Zed, JetBrains, VS Code) shows a diff in its agent panel; the
+change is reviewed in source control. X2 asked for diffs in VS Code's diff view. Closing it: put a `diff` content
+block on the `tool_call_update` of a file-writing tool (old and new text, from the receipt). A protocol-only change,
+no prompt bytes; the ACP Client extension would have to render it.
 
 ## D2 — The cause of the pathological model call is unknown
 

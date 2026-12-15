@@ -10,6 +10,15 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## I2: VS Code over ACP - 2026-12-15 (no HARNESS_VERSION change: docs and a test)
+
+- VS Code still hosts no ACP agent itself (microsoft/vscode#265496 open). The community ACP Client extension
+  (`formulahendry.acp-client`, MIT, on the ACP clients list) does: chat panel, plan, tool calls, and a picker for the
+  agent's own Allow once / Reject options. So I2 is configuration, not an extension: `docs/IDE.md` "VS Code".
+- `tests/test_acp.py` starts the documented command line and answers `initialize`, and holds
+  `acp.autoApprovePermissions` at `ask` (`allowAll` would answer approvals without the human).
+- Diffs are reviewed in Source Control; the agent sends none over ACP (D94). The manual check in VS Code is the user's.
+
 ## Round glass - 2026-12-14 (no HARNESS_VERSION change: console only)
 
 - Panes, cards, fields and buttons have rounded corners (20, 12 and 8 px). The lit rim is now drawn with inset
