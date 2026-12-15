@@ -231,7 +231,9 @@ def promote(ctx, skill_id: str, decision: GateDecision, human_approved: bool) ->
 
 
 def decay_pass(ctx, days: int = 30, drop: float = 0.10) -> list[dict]:
-    actions = []
+    from .arsenal import decay
+
+    actions = decay(ctx, days)
     cutoff = time.time() - days * 86400
     for s in ctx.skills.promoted():
         rows = ctx.conn.execute(

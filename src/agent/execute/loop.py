@@ -762,7 +762,7 @@ def _evaluated(ctx, task) -> bool:
                             "'evaluator.accepted') LIMIT 1", (task.id,)).fetchone() is not None
 
 
-def _evaluate(ctx, task, backend, parsed, step: int) -> str | None:
+def written_files(ctx, task) -> tuple[list[str], str]:
     from ..security.capabilities import is_protected, task_state_paths, within_scope
 
     files, diag = [], ""
@@ -790,6 +790,11 @@ def _evaluate(ctx, task, backend, parsed, step: int) -> str | None:
             shown.append(f"--- {path}" + chr(10) + Path(whole).read_text(encoding="utf-8")[:1500])
         except OSError:
             shown.append(f"--- {path} (could not be read)")
+    return shown, diag
+
+
+def _evaluate(ctx, task, backend, parsed, step: int) -> str | None:
+    shown, diag = written_files(ctx, task)
     answer = parsed.payload if isinstance(parsed.payload, str) else json.dumps(parsed.payload)
     tail = (f"<objective>{chr(10)}{task.contract.goal}{chr(10)}</objective>{chr(10)}<answer>{chr(10)}{answer[:2000]}"
             f"{chr(10)}</answer>{chr(10)}<artifacts>{chr(10)}{(chr(10).join(shown) or 'none')}{chr(10)}</artifacts>"

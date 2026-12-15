@@ -14,6 +14,7 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D80 | known: what a hook collects from the workspace (a `conftest.py`) runs outside the sandbox |
 | D81 | decided: dashboard features not built, each needs its own plan and the user's go |
 | D83 | decided: webhooks answer on loopback only; reaching them from another machine needs its own plan |
+| D93 | open: Sign in with ChatGPT and `api_mode: responses` have made no live call; no `codex exec` fallback |
 | D87 | open: `claude_cli` has made no live call; `scripts/measure_claude_cli_cache.py --yes` (the user's Pro plan) decides the relay |
 | D82 | known: a schedule added before 2026-11-08 is sealed as it stands at its first tick |
 | D89 | open: W2 recall is built; its needle and cache-hit measurement waits for the user |
@@ -21,8 +22,18 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D85 | known: a plan-limit switch lasts for the process; a subscription run has no token cap yet |
 | D84 | known: the run board's limits (one session per item; statuses unpinned) |
 | D91 | open: G-B and G-N built against fakes; no live GitHub call yet, and the tunnel is the user's |
+| D92 | known: the arsenal's limits (items cannot import items; fixed decay floor) |
+| D94 | known: editors get no diffs over ACP; review in the editor's source control |
 
 ---
+
+## D94 - editors get no diffs over ACP (2026-12-15, I2)
+
+`bucephalus acp` reports tool calls by name and preview, with no diff content, and edits files through its own tools
+and gate, not the editor's file system. So no editor (Zed, JetBrains, VS Code) shows a diff in its agent panel; the
+change is reviewed in source control. X2 asked for diffs in VS Code's diff view. Closing it: put a `diff` content
+block on the `tool_call_update` of a file-writing tool (old and new text, from the receipt). A protocol-only change,
+no prompt bytes; the ACP Client extension would have to render it.
 
 ## D2 — The cause of the pathological model call is unknown
 
@@ -327,8 +338,25 @@ cloud backend, so it refuses to run without `--yes`. Closes when the user runs i
 ## D90 - the search layer is BM25 only, and two of its kinds have no writer yet (2026-12-13)
 
 `kernel/search.find` ranks with FTS5's BM25 and nothing else. Embeddings come in only if a measured miss rate on
-real queries justifies them (the `ponytail:` note at `find`). `arsenal` and `run` are kinds with no writer until W4
-(the arsenal) and W1 (the run board) call `put()`. Closes when both write, or when a miss rate is measured.
+real queries justifies them (the `ponytail:` note at `find`). `run` is a kind with no writer until the run board
+(W1) calls `put()`; the arsenal (W4) writes `arsenal`. Closes when `run` is written, or when a miss rate is measured.
+
+## D92 - the arsenal's limits (2026-12-14, W4)
+
+- An item cannot import another item: only the code action's own imports are resolved.
+- "A test written in a trusted context" means the taint tracker finds no untrusted text in the test, the test uses a
+  name the code defines, and the save named no `source_url`. A web test retyped rather than pasted passes as trusted:
+  the tracker's limit, as for `memory_write`. Clearing needs no human when the tracker does not see the code as
+  untrusted (a later task that retypes it); when it does, the save parks for a human like any untrusted write.
+- An imported untrusted-but-cleared item's code is marked untrusted in the importing task's tracker, so its literals
+  cannot reach a tool call unflagged. The test run gets the same sandbox fences as a code action.
+- `arsenal_get` output is always untrusted to the gate, even for the agent's own code; reuse goes through the import.
+- Decay demotes a verified item unused for `days` (30), or used 5+ times with under half its code actions succeeding.
+  The floor is fixed (the `ponytail:` note); tune it when real use counts exist.
+- Skill generation is reopened as `skills --from-arsenal`: a verified, trusted item becomes a candidate skill with no
+  drafting set, so the paired-trial gate (unchanged) refuses it until a human declares one. FINDINGS 1.27's three
+  conditions for the old generator still stand; nothing drafts skills on its own.
+- Deleting a task deletes the items it first saved, merged provenance from other tasks included.
 
 ## D91 - GitHub as a task source: what is not live yet (2026-12-14)
 
@@ -354,14 +382,33 @@ G-B and G-N are built and tested against a fake client; nothing has called GitHu
 ## D86 - draft PR and attribution: what is not wired yet (2026-12-13)
 
 `bucephalus pr <task>` (G-A) and the who record (G-H, local part) are built. Still open:
-- The end-of-task offer is a line after `bucephalus run`. The console and the desktop show the who line and the PR
-  link but have no button to open one. The IDE offer comes with I1.
+- The offer is a line after `bucephalus run`, a button in the console, and a line after the editor's answer
+  (closed 2026-12-14).
 - The PR body reads `runs/<task-id>/progress.md` and `runs/<task-id>/verdict.md` under the state folder when they
   exist. W1 and W5 are written against a run id, so the two paths must be checked when those land.
 - A protected branch is found with `gh api repos/{owner}/{repo}/branches/<branch>`; a 404 (a new branch) counts as
   unprotected, and rulesets are not read. GitHub still enforces them at push time.
 - `github_actor` is filled for GitHub-started tasks (G-B) and is the requester there; the merge commit's names come
   with G-M.
+
+## D93 - ChatGPT (S3) has made no live call (2026-12-15)
+
+`bucephalus login chatgpt` and `api_mode: responses` are tested only against fixtures. Endpoints, parameters, the
+refresh and revoke bodies and the error codes follow OpenAI's Sign in with ChatGPT docs as read 2026-12-15
+(developers.openai.com/siwc, token-sharing-open-source pages, and auth.openai.com's openid-configuration). What the
+docs leave open, and the code guesses:
+- the HTTP status and body shape of a failed refresh: any 4xx is taken as "sign in again" (tokens cleared,
+  `NotLoggedIn`); a 5xx or network error keeps the tokens;
+- whether an OS-chosen loopback port is accepted on the first registration (the docs say only the port may vary);
+- `earliest_refresh_at` is ignored; the token is refreshed 5 minutes before `expires_in` runs out;
+- the ID token is not verified (no JWKS check, no nonce check): Bucephalus reads no identity from it, so
+  `login_status` reports no plan name;
+- a refresh is serialized per process only; two processes refreshing at once can race the rotating refresh token;
+- no separate weekly-cap code exists in the docs: `subscription_sharing_usage_limit_exceeded` (the 5-hour limit on
+  Plus, or an app limit) is the `PlanLimit`.
+Not built: the `codex exec --json` fallback (X2 S3 step 5). Build it, like `claude_cli`, only if SIWC fails in
+practice; `~/.codex/auth.json` is never read. Closing D93 needs someone with a ChatGPT plan to run
+`bucephalus login chatgpt` and one task on an `auth: siwc` backend.
 
 ## D87 - `claude_cli` has made no live call (2026-12-13)
 
@@ -383,3 +430,15 @@ share after call 1 is above 80% and no call shows extra turns, the admission rel
 - `features.json` statuses are not pinned (only `spec.md` is): the gate keeps the builder out of `runs/`, nothing else.
 - A kill between a child's spend and its board update under-charges the parent's budget by that child's last stretch.
 - `progress.md` is not yet mirrored into a draft PR (G-A).
+
+## D92 - the judge's limits (2026-12-14, W5)
+
+- Same model as the builder, by decision; a judge from another family is not built.
+- `autonomy.judge` defaults off in code (tests and configs without it run unjudged); `config.yaml` turns it on.
+- `always_pass` tasks are not judged: there is no mechanical check to sit beside.
+- The diff is `git diff` of tracked files in the artifact scope; new files reach the judge only through the
+  task's write receipts (the last three, 1,500 characters each). Not measured on a real model (no live calls).
+- The judge's reasons go back to the builder as trusted verifier feedback, like a pytest log; they are model text
+  that read untrusted artifacts.
+- A board item is returned once (`MAX_RETURNS = 1`); the returned item's next child does not see the reasons in its
+  goal, only through its own judge's feedback.

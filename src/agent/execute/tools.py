@@ -368,6 +368,49 @@ def tool_recall(ctx, task, query: str, k: int = 5) -> dict:
             "note": "expand(id) returns an entry; each keeps the taint it had"}
 
 
+ARSENAL_OFF = {"ok": False, "error": "the arsenal is disabled for measurement runs"}
+
+
+def tool_arsenal_search(ctx, task, query: str, k: int = 5) -> dict:
+    from ..kernel import search as search_mod
+    from ..skills.arsenal import isolated, load
+
+    if isolated(ctx):
+        return ARSENAL_OFF
+    try:
+        hits = search_mod.find(ctx.conn, query, kinds=("arsenal",), k=k)
+    except search_mod.SearchUnavailable as e:
+        return {"ok": False, "error": str(e)}
+    out = []
+    for h in hits:
+        item = load(ctx, h.id)
+        if item:
+            out.append({"id": h.id, "signature": item["signature"], "status": item["status"],
+                        "importable": item["importable"], "taint": item["taint"]})
+    return {"ok": True, "query": query, "results": out, "count": len(out),
+            "note": "arsenal_get(id) returns the code; in run_code, `from arsenal import <id>` imports an importable one"}
+
+
+def tool_arsenal_get(ctx, task, id: str) -> dict:  # noqa: A002
+    from ..skills.arsenal import isolated, load
+
+    if isolated(ctx):
+        return ARSENAL_OFF
+    item = load(ctx, id)
+    if item is None:
+        return {"ok": False, "error": f"no arsenal item {id!r}"}
+    return {"ok": True, **item}
+
+
+def tool_arsenal_save(ctx, task, code: str, test: str, signature: str, description: str,
+                      source_url: str = "") -> dict:
+    from ..skills.arsenal import isolated, save
+
+    if isolated(ctx):
+        return ARSENAL_OFF
+    return save(ctx, task, code, test, signature, description, source_url)
+
+
 def tool_expand(ctx, task, id: str, page: int = 0) -> dict:  # noqa: A002
     r = tool_expand_artifact(ctx, task, id)
     if not r["ok"]:
@@ -928,6 +971,44 @@ def default_registry() -> ToolRegistry:
             max_arg_taint=Taint.UNTRUSTED,
             output_taint=Taint.UNTRUSTED,
             description=f"read back an entry by id, {EXPAND_CHARS} characters a page",
+        )
+    )
+    r.register(
+        ToolSpec(
+            "arsenal_search",
+            tool_arsenal_search,
+            {"type": "object", "properties": {"query": _STR, "k": {"type": "integer"}}, "required": ["query"]},
+            side_effecting=False,
+            max_arg_taint=Taint.UNTRUSTED,
+            output_taint=Taint.UNTRUSTED,
+            description="find saved code by what it does; returns ids and one-line signatures",
+        )
+    )
+    r.register(
+        ToolSpec(
+            "arsenal_get",
+            tool_arsenal_get,
+            _s(id=_STR),
+            side_effecting=False,
+            max_arg_taint=Taint.UNTRUSTED,
+            output_taint=Taint.UNTRUSTED,
+            description="read a saved arsenal item: its code, test, provenance and status",
+        )
+    )
+    r.register(
+        ToolSpec(
+            "arsenal_save",
+            tool_arsenal_save,
+            {"type": "object",
+             "properties": {"code": _STR, "test": _STR, "signature": _STR, "description": _STR,
+                            "source_url": _STR},
+             "required": ["code", "test", "signature", "description"]},
+            side_effecting=True,
+            max_arg_taint=Taint.UNTRUSTED,
+            output_taint=Taint.UNTRUSTED,
+            description=("save reusable code with an assert-based test that exercises it; the test runs in the "
+                         "sandbox and only a passing one makes the code importable. Give source_url for code "
+                         "from the web"),
         )
     )
     r.register(

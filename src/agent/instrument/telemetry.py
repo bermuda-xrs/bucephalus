@@ -8,12 +8,16 @@ from ..kernel.types import TokenUsage
 
 
 def compute_cost(usage: TokenUsage, backend_cfg: dict) -> float:
-    return (
+    cost = (
         usage.input_tokens * backend_cfg["input_cost_per_mtok"] / 1e6
         + usage.output_tokens * backend_cfg["output_cost_per_mtok"] / 1e6
         + usage.cache_read_tokens * backend_cfg["cache_read_per_mtok"] / 1e6
         + usage.cache_write_tokens * backend_cfg["cache_write_per_mtok"] / 1e6
     )
+    prompt = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens
+    if "long_over" in backend_cfg and prompt > backend_cfg["long_over"]:
+        cost *= backend_cfg["long_x"]
+    return cost
 
 
 def begin_call(conn: sqlite3.Connection, task_id: str, backend: str, purpose: str,

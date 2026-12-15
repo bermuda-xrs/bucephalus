@@ -337,3 +337,10 @@ def test_status_says_whether_claude_is_signed_in(fake, monkeypatch):
     (fake.dir / "auth.json").write_text(json.dumps({"loggedIn": True, "subscriptionType": "pro"}), encoding="utf-8")
     cli.cmd_status(ctx, None, con)
     assert "plan: signed in to Claude (pro)" in con.export_text()
+
+
+def test_haiku_gets_its_full_window_without_a_suffix():
+    cfg = config_from_raw({"autonomy": {"auto_review": False}, "backends": {
+        "h": {"kind": "claude_cli", "model": "haiku"}}})
+    out = build_backends(cfg)
+    assert out["h"].route == "haiku" and out["h"].context_window == 1_000_000

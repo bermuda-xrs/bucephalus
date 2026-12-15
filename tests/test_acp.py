@@ -209,3 +209,43 @@ def test_without_the_extra_it_fails_clearly(tmp_path):
     p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
                        env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "PYTHONUTF8": "1"})
     assert p.returncode == 2 and "pip install" in p.stderr and "[ide]" in p.stderr
+
+
+def test_a_done_task_with_a_commit_offers_the_draft_pr(ctx, workspace, monkeypatch):
+    from agent import gitmode
+
+    monkeypatch.setattr(gitmode, "pr_offer", lambda conn, tid: f"open a draft PR: bucephalus pr {tid}")
+    ctx.backends["cloud"].queue(FINAL)
+    ed = Editor()
+    drive(ctx, ed, lambda c: _prompt(c, workspace))
+    text = ed.updates[-1].content.text
+    assert text.startswith("all done") and "open a draft PR: bucephalus pr " in text
+
+
+def _vscode_settings():
+    doc = (ROOT / "docs" / "IDE.md").read_text(encoding="utf-8").split("## VS Code", 1)[1]
+    return json.loads(doc.split("```json", 1)[1].split("```", 1)[0])
+
+
+def test_the_documented_vscode_settings_keep_approvals_with_the_human():
+    cfg = _vscode_settings()
+    assert cfg["acp.autoApprovePermissions"] == "ask"
+    args = cfg["acp.agents"]["Bucephalus"]["args"]
+    assert args[0] == "--config" and args[2:] == ["acp"]
+
+
+def test_the_documented_vscode_command_line_starts_bucephalus_acp(tmp_path):
+    args = _vscode_settings()["acp.agents"]["Bucephalus"]["args"]
+    args = [_cfg(tmp_path) if a == args[1] else a for a in args]
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "PYTHONUTF8": "1"}
+
+    class Quiet:
+        async def session_update(self, *a, **k):
+            pass
+
+    async def go():
+        async with acp.spawn_agent_process(Quiet(), sys.executable, "-m", "agent", *args,
+                                           env=env, cwd=str(tmp_path)) as (conn, _):
+            return await asyncio.wait_for(conn.initialize(protocol_version=acp.PROTOCOL_VERSION), 60)
+
+    assert asyncio.run(go()).agent_info.name == "bucephalus"

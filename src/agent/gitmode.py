@@ -153,6 +153,12 @@ def pr_body(ctx, task, w: dict) -> str:
     return body.replace("@", "\uff20")
 
 
+def pr_offer(conn, task_id: str) -> str | None:
+    if conn.execute("SELECT 1 FROM events WHERE task_id=? AND type='git.committed' LIMIT 1", (task_id,)).fetchone():
+        return f"open a draft PR: bucephalus pr {task_id}"
+    return None
+
+
 def pr_open(ctx, task, remote: str = "origin", branch: str | None = None) -> dict:
     from .security.origin import is_unattended
     from .who import local_user

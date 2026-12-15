@@ -213,3 +213,40 @@ def test_the_cli_has_a_pr_subcommand():
 
     args = build_parser().parse_args(["pr", "t_abc"])
     assert args.cmd == "pr" and args.task_id == "t_abc"
+
+
+def _api(ctx):
+    from fastapi.testclient import TestClient
+
+    from agent.control.server import create_app
+
+    app = create_app(ctx)
+    c = TestClient(app, base_url="http://127.0.0.1")
+    c.headers["Authorization"] = "Bearer " + app.state.token
+    return c
+
+
+def test_the_console_offers_and_opens_the_draft_pr(ctx, task, repo, gh):
+    api = _api(ctx)
+    assert api.get(f"/tasks/{task.id}").json()["committed"] is False
+    assert api.post(f"/tasks/{task.id}/pr").status_code == 409
+    _committed(ctx, task, repo[0])
+    assert api.get(f"/tasks/{task.id}").json()["committed"] is True
+    r = api.post(f"/tasks/{task.id}/pr")
+    assert r.status_code == 200 and r.json()["url"] == "https://github.example/o/r/pull/7"
+    assert api.get(f"/tasks/{task.id}").json()["pr_url"] == r.json()["url"]
+
+
+def test_the_page_has_the_open_pr_button():
+    from test_console_reskin_guards import UI, _calls
+
+    assert ("POST", "/tasks/{}/pr") in _calls(UI)
+    assert "Open draft PR" in UI
+
+
+def test_the_offer_appears_only_after_a_commit(ctx, task, repo):
+    from agent.gitmode import pr_offer
+
+    assert pr_offer(ctx.conn, task.id) is None
+    _committed(ctx, task, repo[0])
+    assert pr_offer(ctx.conn, task.id) == f"open a draft PR: bucephalus pr {task.id}"
