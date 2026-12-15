@@ -210,7 +210,7 @@ def bearer(http=None) -> str:
 
 def logout(http=None) -> bool:
     refresh, client = keystore.get(REFRESH_KEY), keystore.get(CLIENT_KEY)
-    ok = False
+    ok = not refresh
     if refresh and client:
         try:
             ok = _http(http).post(REVOKE_URL, data={"token": refresh, "token_type_hint": "refresh_token",
