@@ -25,7 +25,7 @@ class BudgetStop(RuntimeError):
 
 
 def billing(cfg) -> str:
-    return "plan" if cfg.kind in PLAN_KINDS else "api"
+    return "plan" if cfg.kind in PLAN_KINDS or getattr(cfg, "auth", None) == "siwc" else "api"
 
 
 def price_vector(cfg) -> dict[str, float]:

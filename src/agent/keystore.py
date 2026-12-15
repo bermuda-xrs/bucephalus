@@ -66,9 +66,9 @@ def _write(d: dict[str, str]) -> None:
         raise
 
 
-def put(name: str, value: str) -> None:
-    if not value.strip() or len(value) > MAX_LEN or "\n" in value or "\r" in value:
-        raise ValueError(f"a key is one line of 1 to {MAX_LEN} characters")
+def put(name: str, value: str, limit: int = MAX_LEN) -> None:
+    if not value.strip() or len(value) > limit or "\n" in value or "\r" in value:
+        raise ValueError(f"a key is one line of 1 to {limit} characters")
     _write({**_read(), name: value.strip()})
 
 

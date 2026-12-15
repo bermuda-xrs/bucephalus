@@ -14,6 +14,7 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D80 | known: what a hook collects from the workspace (a `conftest.py`) runs outside the sandbox |
 | D81 | decided: dashboard features not built, each needs its own plan and the user's go |
 | D83 | decided: webhooks answer on loopback only; reaching them from another machine needs its own plan |
+| D93 | open: Sign in with ChatGPT and `api_mode: responses` have made no live call; no `codex exec` fallback |
 | D87 | open: `claude_cli` has made no live call; `scripts/measure_claude_cli_cache.py --yes` (the user's Pro plan) decides the relay |
 | D82 | known: a schedule added before 2026-11-08 is sealed as it stands at its first tick |
 | D89 | open: W2 recall is built; its needle and cache-hit measurement waits for the user |
@@ -339,6 +340,25 @@ real queries justifies them (the `ponytail:` note at `find`). `arsenal` and `run
 - A protected branch is found with `gh api repos/{owner}/{repo}/branches/<branch>`; a 404 (a new branch) counts as
   unprotected, and rulesets are not read. GitHub still enforces them at push time.
 - The GitHub actor (`github_actor`, always empty now) and the merge commit's names come with G-B and G-M.
+
+## D93 - ChatGPT (S3) has made no live call (2026-12-15)
+
+`bucephalus login chatgpt` and `api_mode: responses` are tested only against fixtures. Endpoints, parameters, the
+refresh and revoke bodies and the error codes follow OpenAI's Sign in with ChatGPT docs as read 2026-12-15
+(developers.openai.com/siwc, token-sharing-open-source pages, and auth.openai.com's openid-configuration). What the
+docs leave open, and the code guesses:
+- the HTTP status and body shape of a failed refresh: any 4xx is taken as "sign in again" (tokens cleared,
+  `NotLoggedIn`); a 5xx or network error keeps the tokens;
+- whether an OS-chosen loopback port is accepted on the first registration (the docs say only the port may vary);
+- `earliest_refresh_at` is ignored; the token is refreshed 5 minutes before `expires_in` runs out;
+- the ID token is not verified (no JWKS check, no nonce check): Bucephalus reads no identity from it, so
+  `login_status` reports no plan name;
+- a refresh is serialized per process only; two processes refreshing at once can race the rotating refresh token;
+- no separate weekly-cap code exists in the docs: `subscription_sharing_usage_limit_exceeded` (the 5-hour limit on
+  Plus, or an app limit) is the `PlanLimit`.
+Not built: the `codex exec --json` fallback (X2 S3 step 5). Build it, like `claude_cli`, only if SIWC fails in
+practice; `~/.codex/auth.json` is never read. Closing D93 needs someone with a ChatGPT plan to run
+`bucephalus login chatgpt` and one task on an `auth: siwc` backend.
 
 ## D87 - `claude_cli` has made no live call (2026-12-13)
 

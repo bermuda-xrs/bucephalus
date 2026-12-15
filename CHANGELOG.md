@@ -10,6 +10,22 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## S3 ChatGPT: Sign in with ChatGPT and a Responses mode - 2026-12-15
+
+- `bucephalus login chatgpt` / `bucephalus logout chatgpt`: Sign in with ChatGPT with PKCE (S256), a random `state`
+  and `nonce`, a callback on `127.0.0.1` at a port the OS picks, `client_id=dynamic_agent_client` on first sign-in
+  and the issued client after it (saved before the code exchange), scope
+  `openid profile email offline_access resource.invoke chatgpt.tokens.use.direct`, `resource=https://api.openai.com/v1`.
+  A grant without `chatgpt.tokens.use.direct` stores nothing. Tokens go only to the keystore, are refreshed 5 minutes
+  before expiry, and logout revokes the refresh token and keeps the registration.
+- `api_mode: responses` on an OpenAI-compatible backend: `POST /v1/responses` with `store: false` and streaming;
+  tools as function tools; a function call comes back as an Anthropic-shaped `tool_use` block in `raw`; text deltas
+  go to `on_chunk` and the stall watch; usage carries cached input tokens. Works with an API key too.
+- A backend with `auth: siwc` (instead of `api_key_env`) reads its bearer from the keystore at call time and bills as
+  `plan`. `subscription_sharing_usage_limit_exceeded` is `PlanLimit`; a refused refresh or a 401 is `NotLoggedIn`;
+  `insufficient_quota` is `Billing` on any OpenAI-compatible backend. `bucephalus status` shows the ChatGPT sign-in.
+- `keystore.put` takes a `limit`; console keys keep the 512-character limit. No prompt bytes change.
+
 ## Wave A follow-ups - 2026-12-14
 
 - The console offers "Open draft PR" on a finished task with a commit (`POST /tasks/<id>/pr`), and an editor (ACP)
