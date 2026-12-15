@@ -20,6 +20,7 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D86 | open: G-A and G-H local part built; the desktop does not offer the PR, and the progress and verdict paths wait on W1 and W5 |
 | D85 | known: a plan-limit switch lasts for the process; a subscription run has no token cap yet |
 | D84 | known: the run board's limits (one session per item; statuses unpinned) |
+| D92 | known: the arsenal's limits (items cannot import items; fixed decay floor) |
 
 ---
 
@@ -326,8 +327,25 @@ cloud backend, so it refuses to run without `--yes`. Closes when the user runs i
 ## D90 - the search layer is BM25 only, and two of its kinds have no writer yet (2026-12-13)
 
 `kernel/search.find` ranks with FTS5's BM25 and nothing else. Embeddings come in only if a measured miss rate on
-real queries justifies them (the `ponytail:` note at `find`). `arsenal` and `run` are kinds with no writer until W4
-(the arsenal) and W1 (the run board) call `put()`. Closes when both write, or when a miss rate is measured.
+real queries justifies them (the `ponytail:` note at `find`). `run` is a kind with no writer until the run board
+(W1) calls `put()`; the arsenal (W4) writes `arsenal`. Closes when `run` is written, or when a miss rate is measured.
+
+## D92 - the arsenal's limits (2026-12-14, W4)
+
+- An item cannot import another item: only the code action's own imports are resolved.
+- "A test written in a trusted context" means the taint tracker finds no untrusted text in the test, the test uses a
+  name the code defines, and the save named no `source_url`. A web test retyped rather than pasted passes as trusted:
+  the tracker's limit, as for `memory_write`. Clearing needs no human when the tracker does not see the code as
+  untrusted (a later task that retypes it); when it does, the save parks for a human like any untrusted write.
+- An imported untrusted-but-cleared item's code is marked untrusted in the importing task's tracker, so its literals
+  cannot reach a tool call unflagged. The test run gets the same sandbox fences as a code action.
+- `arsenal_get` output is always untrusted to the gate, even for the agent's own code; reuse goes through the import.
+- Decay demotes a verified item unused for `days` (30), or used 5+ times with under half its code actions succeeding.
+  The floor is fixed (the `ponytail:` note); tune it when real use counts exist.
+- Skill generation is reopened as `skills --from-arsenal`: a verified, trusted item becomes a candidate skill with no
+  drafting set, so the paired-trial gate (unchanged) refuses it until a human declares one. FINDINGS 1.27's three
+  conditions for the old generator still stand; nothing drafts skills on its own.
+- Deleting a task deletes the items it first saved, merged provenance from other tasks included.
 
 ## D86 - draft PR and attribution: what is not wired yet (2026-12-13)
 

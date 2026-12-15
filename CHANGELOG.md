@@ -10,6 +10,26 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## W4 arsenal: code the agent keeps, tests and reuses - 2026-12-14 (HARNESS_VERSION 27, the Wave B bump)
+
+- HARNESS_VERSION 27 is Wave B's one bump: the three `arsenal_*` tools change the tool manual, so prompt bytes
+  change. A later Wave B PR that changes prompt bytes refreshes the 27 digest in `tests/harness_prompts.json` before
+  it merges.
+- New table `arsenal`: code, its test, a one-line signature, a description, provenance (task and run, or source URL),
+  a taint flag, use and success counts, created and last-used dates. Items are keyed by a hash of the code's AST, so a
+  copy differing only in comments or spacing merges into the same item and adds its provenance.
+- Lifecycle: `arsenal_save(code, test, signature, description[, source_url])` stores a draft and runs code plus test
+  in the sandbox; a pass makes it `verified`. `promoted` follows a skill made from it (`skills --from-arsenal ID`)
+  through the existing paired trials; the gate is unchanged.
+- `arsenal_search` returns ids and signatures through the W3 search layer; `arsenal_get(id)` returns the code. In a
+  code action `from arsenal import <id>` loads a verified item into the sandbox; a draft, an unknown id or untrusted
+  code refuses the whole action before anything runs. Each import counts a use and, if the action succeeded, a success.
+- Code from the web (a `source_url`, or text the taint tracker saw untrusted) is flagged untrusted and stays
+  unimportable until a later test written here passes. The flag itself is never cleared.
+- `decay_pass` also demotes verified items to draft: unused for 30 days, or failing in most of 5+ uses.
+- All three tools go through the capability gate; `arsenal_save` takes untrusted arguments, so saving web code parks
+  for a human. Measurement runs (`isolate_retrieval`) have no arsenal. Deleting a task deletes the items it saved.
+
 ## Round glass - 2026-12-14 (no HARNESS_VERSION change: console only)
 
 - Panes, cards, fields and buttons have rounded corners (20, 12 and 8 px). The lit rim is now drawn with inset

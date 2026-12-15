@@ -105,6 +105,24 @@ CREATE TABLE IF NOT EXISTS skill_invocations (
 );
 CREATE INDEX IF NOT EXISTS idx_invocations_skill ON skill_invocations(skill_id);
 
+CREATE TABLE IF NOT EXISTS arsenal (
+    id              TEXT PRIMARY KEY,
+    task_id         TEXT NOT NULL,
+    code            TEXT NOT NULL,
+    test            TEXT NOT NULL,
+    signature       TEXT NOT NULL,
+    description     TEXT NOT NULL,
+    provenance_json TEXT NOT NULL,
+    taint           TEXT NOT NULL,
+    cleared         INTEGER NOT NULL DEFAULT 0,
+    status          TEXT NOT NULL,
+    skill_id        TEXT,
+    uses            INTEGER NOT NULL DEFAULT 0,
+    successes       INTEGER NOT NULL DEFAULT 0,
+    created_at      REAL NOT NULL,
+    last_used_at    REAL
+);
+
 CREATE TABLE IF NOT EXISTS calls (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     task_id         TEXT NOT NULL,
