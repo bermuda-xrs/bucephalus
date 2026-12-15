@@ -10,7 +10,7 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
-## S3 ChatGPT: Sign in with ChatGPT and a Responses mode - 2026-12-15
+## S3 ChatGPT: Sign in with ChatGPT and a Responses mode - 2026-12-15 (no HARNESS_VERSION change: no prompt bytes)
 
 - `bucephalus login chatgpt` / `bucephalus logout chatgpt`: Sign in with ChatGPT with PKCE (S256), a random `state`
   and `nonce`, a callback on `127.0.0.1` at a port the OS picks, `client_id=dynamic_agent_client` on first sign-in
@@ -25,6 +25,11 @@ what still stands between here and a first iteration.
   `plan`. `subscription_sharing_usage_limit_exceeded` is `PlanLimit`; a refused refresh or a 401 is `NotLoggedIn`;
   `insufficient_quota` is `Billing` on any OpenAI-compatible backend. `bucephalus status` shows the ChatGPT sign-in.
 - `keystore.put` takes a `limit`; console keys keep the 512-character limit. No prompt bytes change.
+
+## Round glass - 2026-12-14 (no HARNESS_VERSION change: console only)
+
+- Panes, cards, fields and buttons have rounded corners (20, 12 and 8 px). The lit rim is now drawn with inset
+  shadows, which follow the curve.
 
 ## Wave A follow-ups - 2026-12-14
 
