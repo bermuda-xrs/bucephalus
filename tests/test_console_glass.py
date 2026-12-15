@@ -67,7 +67,7 @@ def test_without_backdrop_filter_the_surfaces_are_solid():
     assert re.search(r"--glass:\s*100%;", first)
 
 
-def test_every_surface_is_glass_and_square():
+def test_every_surface_is_glass():
     assert re.search(r'<canvas id="bg" aria-hidden="true"></canvas>\s*<div class="app', HTML)
     bg = re.search(r"#bg\s*\{([^}]*)\}", BARE).group(1)
     assert "pointer-events: none" in bg and "position: fixed" in bg and re.search(r"z-index:\s*-1", bg)
@@ -89,12 +89,14 @@ def test_every_surface_is_glass_and_square():
     assert not solid, f"opaque surfaces: {solid}"
 
 
-def test_no_corner_is_rounded():
+def test_glass_corners_are_rounded_from_three_radii():
     root = _root("dark")
-    assert root["r"] == "0" and root["r-sm"] == "0"
+    assert [root[n] for n in ("r-pane", "r", "r-sm")] == ["20px", "12px", "8px"]
+    assert re.search(r"\.side, \.thread, [^{]*\{[^}]*border-radius: var\(--r-pane\)", BARE)
+    assert "border-image: var(" not in BARE, "border-image draws square corners"
     bad = [(s.strip(), v) for s, body in re.findall(r"([^{}]+)\{([^{}]*)\}", BARE)
            for v in re.findall(r"border-radius:\s*([^;]+)", body)
-           if not re.fullmatch(r"(0|var\(--r(-sm)?\)|0 var\(--r-sm\) var\(--r-sm\) 0)", v.strip())
+           if not re.fullmatch(r"(0|var\(--r(-sm|-pane)?\)|0 var\(--r-sm\) var\(--r-sm\) 0)", v.strip())
            and not (v.strip() == "50%" and s.strip().startswith(".lg"))]
     assert not bad, bad
 
@@ -372,11 +374,10 @@ def test_liquid_glass_is_clear_and_overlays_keep_their_frost():
 
 @pytest.mark.parametrize("sel", [":root.lg-on", ':root[data-theme="light"].lg-on'])
 def test_liquid_glass_has_a_lit_rim_brightest_at_the_top_left(sel):
-    m = re.search(re.escape(sel) + r" \{[^}]*--edge: linear-gradient\(135deg, rgba\(255, 255, 255, ([.\d]+)\)([^;]*);", BARE)
-    assert m, f"{sel}: no diagonal rim"
-    assert float(m.group(1)) >= .7
-    alphas = [float(a) for a in re.findall(r"rgba\(\d+, \d+, \d+, ([.\d]+)\)", m.group(2))]
-    assert alphas and max(alphas) < float(m.group(1))
+    m = re.search(re.escape(sel) + r" \{[^}]*--rim: inset 1px 1px 0 rgba\(255, 255, 255, ([.\d]+)\),"
+                  r" inset -1px -1px 0 rgba\(\d+, \d+, \d+, ([.\d]+)\)", BARE)
+    assert m, f"{sel}: no two-sided rim"
+    assert float(m.group(1)) >= .5 and float(m.group(2)) < float(m.group(1))
 
 
 def test_the_lens_reaches_well_in_and_bends_hard():

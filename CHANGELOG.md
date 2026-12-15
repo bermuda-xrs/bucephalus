@@ -10,6 +10,11 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Round glass - 2026-12-14 (no HARNESS_VERSION change: console only)
+
+- Panes, cards, fields and buttons have rounded corners (20, 12 and 8 px). The lit rim is now drawn with inset
+  shadows, which follow the curve.
+
 ## Wave A follow-ups - 2026-12-14
 
 - The console offers "Open draft PR" on a finished task with a commit (`POST /tasks/<id>/pr`), and an editor (ACP)
