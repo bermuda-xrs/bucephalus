@@ -31,8 +31,7 @@
   --needs-wash: rgba(255, 255, 255, .05);
   --done: #D4D4D4;
   --focus: #FFFFFF;
-  --edge: linear-gradient(180deg, rgba(255, 255, 255, .34), rgba(255, 255, 255, .10) 18%,
-                          rgba(255, 255, 255, .06) 82%, rgba(255, 255, 255, .16));
+  --rim: inset 1px 1px 0 rgba(255, 255, 255, .28), inset -1px -1px 0 rgba(255, 255, 255, .10);
   --shade: rgba(0, 0, 0, .5);
   --glass: 100%;
   --blur: 6px;
@@ -44,8 +43,9 @@
              "Times New Roman", serif;
   --body: "Sitka Text", "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
-  --r-sm: 0;
-  --r: 0;
+  --r-sm: 8px;
+  --r: 12px;
+  --r-pane: 20px;
   --row: 56px;
   --gap: 12px;
   color-scheme: dark;
@@ -66,8 +66,7 @@
   --needs-wash: rgba(0, 0, 0, .05);
   --done: #2A2A2A;
   --focus: #000000;
-  --edge: linear-gradient(180deg, rgba(0, 0, 0, .30), rgba(0, 0, 0, .10) 18%, rgba(0, 0, 0, .07) 82%,
-                          rgba(0, 0, 0, .16));
+  --rim: inset 1px 1px 0 rgba(255, 255, 255, .8), inset -1px -1px 0 rgba(0, 0, 0, .14);
   --shade: rgba(0, 0, 0, .10);
   --back-contrast: .4;
   --back-bright: 1.45;
@@ -201,7 +200,7 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 0;
 .items { font-size: 14px; line-height: 1.5; }
 .exchange { display: flex; flex-direction: column; gap: 10px; }
 .ask-bubble { position: sticky; top: -22px; z-index: 3; background: var(--panel); border: 1px solid var(--line);
-              border-radius: 0; padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+              border-radius: var(--r); padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere;
               max-height: 9em; overflow: auto; }
 .ask-meta { color: var(--dim); font: 11px/1.5 var(--mono); margin-top: -6px; padding-left: 13px; }
 
@@ -284,14 +283,14 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 0;
 /* ------------------------------------------------------------ composer */
 /* one floating surface, text over a row of pills, after the desktop app's composer */
 .composer { width: calc(100% - 36px); max-width: 920px; margin: 6px auto 14px; background: var(--g-panel);
-            border: 1px solid var(--line); border-radius: 0; }
+            border: 1px solid var(--line); border-radius: var(--r); }
 .composer:focus-within { border-color: var(--dim); }
 .composer textarea { display: block; width: 100%; resize: vertical; min-height: 64px; background: none; border: 0;
                      padding: 10px 12px 4px; }
 .composer textarea:focus-visible { outline: none; }
 .controls { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; padding: 4px 6px 6px 8px; }
-.controls .send { margin-left: auto; border-radius: 0; }
-.chip { background: var(--g-raised); border: 1px solid transparent; border-radius: 0; padding: 1px 9px;
+.controls .send { margin-left: auto; border-radius: var(--r-sm); }
+.chip { background: var(--g-raised); border: 1px solid transparent; border-radius: var(--r-sm); padding: 1px 9px;
         font: 11.5px/1.6 var(--mono); color: var(--dim); cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
 .chip:hover { color: var(--text); }
 .field-chip { cursor: default; }
@@ -405,7 +404,7 @@ td.acts .quiet { font-size: 12px; }
          padding: 8px 14px; opacity: 0; pointer-events: none;
          transition: opacity .2s; z-index: 40; max-width: 90vw; }
 #toast.show { opacity: 1; }
-#toast.bad { border-image: none; border-color: var(--needs); }
+#toast.bad { border-color: var(--needs); }
 
 /* ------------------------------------------------------------ integrity: the reserved colour */
 .integrity { border: 1px solid var(--danger); border-left-width: 4px; background: var(--panel);
@@ -474,7 +473,7 @@ td.acts .quiet { font-size: 12px; }
 .tool-detail pre.code { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; }
 .changes pre.code { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 28rem; overflow: auto; }
 /* changes and rewind: the desktop app's changed-files card */
-.changes, .rewind { border: 1px solid var(--line); border-radius: 0; background: var(--g-panel); margin-top: 8px;
+.changes, .rewind { border: 1px solid var(--line); border-radius: var(--r); background: var(--g-panel); margin-top: 8px;
                     overflow: hidden; }
 .changes > details + details { border-top: 1px solid var(--line-soft); }
 .changes summary { padding: 6px 12px; font: 12px/1.5 var(--mono); color: var(--dim); cursor: pointer; }
@@ -574,7 +573,7 @@ button.tr-row:hover, .tr-row.sel { background: var(--g-raised); }
   backdrop-filter: blur(var(--blur)) contrast(var(--back-contrast)) brightness(var(--back-bright));
 }
 .side, .thread, .trace, .page, .files, .pal, #toast, .more-menu, .page-menu, .fg-legend {
-  border: 1px solid; border-image: var(--edge) 1; box-shadow: 0 16px 48px var(--shade); }
+  border: 1px solid var(--line); border-radius: var(--r-pane); box-shadow: var(--rim), 0 16px 48px var(--shade); }
 .pal, #toast, .more-menu, .page-menu, .fg-legend, .code .gut, .doc-list .search { --blur: 22px; }
 .side, .thread, .trace, .page, .files { margin-left: var(--gap); }
 /* Liquid glass, after liquid-glass-react (MIT, THIRD_PARTY_NOTICES.md): ui.js (LG) gives each surface an SVG
@@ -583,21 +582,22 @@ button.tr-row:hover, .tr-row.sel { background: var(--g-raised); }
 @property --lg { syntax: "*"; inherits: false; }
 :root.lg-on { --blur: 2px; }
 :root.lg-on {
-  --edge: linear-gradient(135deg, rgba(255, 255, 255, .8), rgba(255, 255, 255, .14) 28%, rgba(255, 255, 255, .05) 62%,
-                          rgba(255, 255, 255, .42)); }
+  --rim: inset 1px 1px 0 rgba(255, 255, 255, .55), inset -1px -1px 0 rgba(255, 255, 255, .24); }
 :root[data-theme="light"].lg-on {
-  --edge: linear-gradient(135deg, rgba(255, 255, 255, 1), rgba(0, 0, 0, .12) 30%, rgba(0, 0, 0, .08) 62%,
-                          rgba(0, 0, 0, .3)); }
+  --rim: inset 1px 1px 0 rgba(255, 255, 255, 1), inset -1px -1px 0 rgba(0, 0, 0, .22); }
 .lg-defs { position: absolute; width: 0; height: 0; overflow: hidden; pointer-events: none; }
 .lg-on :is(.side, .thread, .trace, .page, .files, .pal, #toast, .more-menu, .page-menu, .fg-legend) {
   backdrop-filter: blur(var(--blur)) contrast(var(--back-contrast)) brightness(var(--back-bright)) var(--lg, );
-  box-shadow: inset 1px 1px 0 rgba(255, 255, 255, .22), 0 16px 48px var(--shade); }
+  box-shadow: var(--rim), 0 16px 48px var(--shade); }
 .lg-on :is(.card:not(.run, .answer, .drafting), .composer, .changes, .rewind, .split, .chart, .stats, .search,
            .field input, .field textarea, .field select, .sendback input, .btn, .tab) {
   backdrop-filter: var(--lg, ); }
 .card, .composer, .ask-bubble, .cc-body table, .cc-body .kv, .split, .chart, .stats, .changes, .rewind {
-  border-image: var(--edge) 1; }
-.composer, .plan, .approval { box-shadow: 0 10px 32px var(--shade); }
+  border-radius: var(--r); box-shadow: var(--rim); }
+.composer, .plan { box-shadow: var(--rim), 0 10px 32px var(--shade); }
+.card.run, .card.answer, .card.drafting { border-radius: 0; box-shadow: none; }
+.side-item[aria-current="true"], .side-item.needs-item, .pal li[aria-selected="true"] {
+  border-radius: 0 var(--r-sm) var(--r-sm) 0; }
 
 .brand { justify-content: center; }
 .cc-body > h3:first-child::before { content: none; }
@@ -620,7 +620,7 @@ button.tr-row:hover, .tr-row.sel { background: var(--g-raised); }
 .cc-body > h3:first-child { font: 400 16px var(--display); letter-spacing: .28em; text-transform: uppercase; }
 .cc-body h3 { font-family: var(--display); font-weight: 400; letter-spacing: .12em; }
 .plan .objective { font: 400 21px/1.3 var(--body); letter-spacing: .005em; }
-.approval { border: 1px solid var(--needs); box-shadow: inset 4px 0 0 var(--needs); border-image: none; }
+.approval { border: 1px solid var(--needs); box-shadow: inset 4px 0 0 var(--needs); }
 .approval h3 { color: var(--needs); }
 .settle { border-left-width: 1px; }
 .caveat { border-left-width: 1px; }

@@ -30,6 +30,11 @@ what still stands between here and a first iteration.
 - All three tools go through the capability gate; `arsenal_save` takes untrusted arguments, so saving web code parks
   for a human. Measurement runs (`isolate_retrieval`) have no arsenal. Deleting a task deletes the items it saved.
 
+## Round glass - 2026-12-14 (no HARNESS_VERSION change: console only)
+
+- Panes, cards, fields and buttons have rounded corners (20, 12 and 8 px). The lit rim is now drawn with inset
+  shadows, which follow the curve.
+
 ## Wave A follow-ups - 2026-12-14
 
 - The console offers "Open draft PR" on a finished task with a commit (`POST /tasks/<id>/pr`), and an editor (ACP)
