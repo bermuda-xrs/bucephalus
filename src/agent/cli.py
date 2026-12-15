@@ -200,8 +200,10 @@ def cmd_pr(ctx, args, console) -> int:
 
 
 def _offer_pr(ctx, console, task_id: str) -> None:
-    if ctx.conn.execute("SELECT 1 FROM events WHERE task_id=? AND type='git.committed'", (task_id,)).fetchone():
-        console.print(f"open a draft PR: bucephalus pr {task_id}")
+    from . import gitmode
+
+    if offer := gitmode.pr_offer(ctx.conn, task_id):
+        console.print(offer)
 
 
 def cmd_status(ctx, args, console) -> int:

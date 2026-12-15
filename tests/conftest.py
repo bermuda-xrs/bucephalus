@@ -28,6 +28,7 @@ def _user_dirs_are_scratch(tmp_path_factory, monkeypatch):
     data = str(tmp_path_factory.mktemp("user_data"))
     monkeypatch.setenv("BUCEPHALUS_DATA_DIR", data)
     monkeypatch.setattr("platformdirs.user_data_dir", lambda *a, **k: data)
+    monkeypatch.delenv("BUCEPHALUS_SCRATCH_ONLY", raising=False)
 
 
 def free_port() -> int:
