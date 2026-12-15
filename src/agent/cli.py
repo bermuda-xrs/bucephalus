@@ -12,7 +12,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from . import keystore
+from . import cost, keystore
 from .assure.monitor import flags as monitor_flags
 from .context import AgentContext
 from .execute.loop import run_task
@@ -186,6 +186,19 @@ def _print_budget(ctx, console, task_id, theme) -> None:
         console.print(f"[{theme['warning']}]cache alarm: {alarm}[/]")
 
 
+def cmd_login(ctx, args, console) -> int:
+    from . import siwc
+
+    if args.logout:
+        ok = siwc.logout()
+        console.print("signed out of ChatGPT" + ("" if ok else "; remote revocation was not confirmed"))
+        return 0
+    console.print("Sign in with ChatGPT: opening your browser; waiting for the answer on 127.0.0.1")
+    siwc.login(show=lambda url: console.print(f"if no browser opened, visit:\n{url}", soft_wrap=True))
+    console.print("signed in to ChatGPT")
+    return 0
+
+
 def cmd_pr(ctx, args, console) -> int:
     from .gitmode import GitModeError, pr_open
 
@@ -200,8 +213,10 @@ def cmd_pr(ctx, args, console) -> int:
 
 
 def _offer_pr(ctx, console, task_id: str) -> None:
-    if ctx.conn.execute("SELECT 1 FROM events WHERE task_id=? AND type='git.committed'", (task_id,)).fetchone():
-        console.print(f"open a draft PR: bucephalus pr {task_id}")
+    from . import gitmode
+
+    if offer := gitmode.pr_offer(ctx.conn, task_id):
+        console.print(offer)
 
 
 def cmd_status(ctx, args, console) -> int:
@@ -219,10 +234,10 @@ def cmd_status(ctx, args, console) -> int:
                   who(ctx, task)["requested_by"])
     console.print(t)
     for name, b in ctx.backends.items():
-        if hasattr(b, "login_status"):
-            st = b.login_status()
-            console.print(f"{name}: signed in to Claude ({st['plan'] or 'plan unknown'})" if st["logged_in"]
-                          else f"[{theme['warning']}]{name}: not signed in to Claude - run `claude auth login`[/]")
+        if st := cost.login(b):
+            who_, how = ("ChatGPT", "bucephalus login chatgpt") if b.cfg.auth == "siwc" else ("Claude", "claude auth login")
+            console.print(f"{name}: signed in to {who_} ({st['plan'] or 'plan unknown'})" if st["logged_in"]
+                          else f"[{theme['warning']}]{name}: not signed in to {who_} - run `{how}`[/]")
     pend = ctx.pending_approvals()
     if pend:
         console.print(f"[{theme['warning']}]{len(pend)} approval(s) waiting — bucephalus approvals[/]")
@@ -433,6 +448,18 @@ def cmd_skills(ctx, args, console) -> int:
         if prov["trials_before_declaration"]:
             console.print(f"[yellow]declared after {prov['trials_before_declaration']} "
                           "trials were recorded; that count is written beside it[/]")
+        return 0
+
+    if args.from_arsenal:
+        from .skills.arsenal import to_skill
+
+        try:
+            sid = to_skill(ctx, args.from_arsenal)
+        except ValueError as e:
+            console.print(f"[red]{e}[/red]")
+            return 1
+        console.print(f"stored [bold]{sid[:12]}[/bold] as a candidate. Its drafting set is undeclared: "
+                      f"bucephalus skills --declare-drafted-from {sid} KEYS|none, then paired trials")
         return 0
 
     if args.add:
@@ -978,6 +1005,8 @@ def build_parser() -> argparse.ArgumentParser:
     sk.add_argument("--declare-drafted-from", nargs=2, metavar=("SKILL_ID", "KEYS"),
                     help="declare an existing skill's drafting set - once; a "
                          "declaration is never overwritten")
+    sk.add_argument("--from-arsenal", metavar="ITEM_ID",
+                    help="store a verified, trusted arsenal item as a candidate skill")
     sk.add_argument("--gate", help="skill id to evaluate")
     sk.add_argument("--decay", action="store_true")
     sk.add_argument("--yes", action="store_true", help="human approval for promotion")
@@ -1068,6 +1097,12 @@ def build_parser() -> argparse.ArgumentParser:
     tn.add_argument("--max-configs", type=int, default=16)
     tn.add_argument("--out", default="")
     tn.set_defaults(fn=cmd_tune)
+
+    for verb in ("login", "logout"):
+        lg = sub.add_parser(verb, help=f"{'sign in to' if verb == 'login' else 'sign out of'} a subscription "
+                                       "(Sign in with ChatGPT)")
+        lg.add_argument("provider", choices=["chatgpt"])
+        lg.set_defaults(fn=cmd_login, logout=verb == "logout")
 
     pr = sub.add_parser("pr", help="push a finished task's bucephalus/ branch and open a draft PR (needs gh)")
     pr.add_argument("task_id")

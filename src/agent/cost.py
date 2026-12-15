@@ -13,6 +13,8 @@ PRICES = {
     "claude-haiku-5-5": (0.10, 0.50, 0.01), "claude-haiku-4": (1.0, 5.0, 0.10),
     "fable": (8.0, 40.0, 0.20), "opus": (4.0, 20.0, 0.20), "sonnet": (2.0, 10.0, 0.10), "haiku": (0.10, 0.50, 0.01),
 }
+# prompt tokens over which every rate is multiplied
+LONG = {"claude-haiku-5-5": (100_000, 5.0), "haiku": (100_000, 5.0)}
 PLAN_KINDS = frozenset({"claude_cli"})
 WARN_AT = 0.8
 _KEYS = ("input_cost_per_mtok", "output_cost_per_mtok", "cache_read_per_mtok", "cache_write_per_mtok")
@@ -23,7 +25,7 @@ class BudgetStop(RuntimeError):
 
 
 def billing(cfg) -> str:
-    return "plan" if cfg.kind in PLAN_KINDS else "api"
+    return "plan" if cfg.kind in PLAN_KINDS or getattr(cfg, "auth", None) == "siwc" else "api"
 
 
 def price_vector(cfg) -> dict[str, float]:
@@ -35,7 +37,10 @@ def price_vector(cfg) -> dict[str, float]:
     if key is None:
         return own
     i, o, r = PRICES[key]
-    return dict(zip(_KEYS, (i, o, r, i * 1.25)))
+    v = dict(zip(_KEYS, (i, o, r, i * 1.25)))
+    if key in LONG:
+        v["long_over"], v["long_x"] = LONG[key]
+    return v
 
 
 def run_root(conn, task_id: str) -> str:
