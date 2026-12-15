@@ -45,7 +45,8 @@ class BackendConfig(_Section):
     base_url: str | None = None
     model_server: Literal["ollama"] | None = None
     api_key_env: str | None = None
-    api_mode: Literal["chat_completions"] = "chat_completions"
+    auth: Literal["siwc"] | None = None
+    api_mode: Literal["chat_completions", "responses"] = "chat_completions"
     max_tokens_field: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
     reports_prompt_cache: bool = False
     input_cost_per_mtok: float = 0.0
@@ -91,13 +92,19 @@ class BackendConfig(_Section):
     claude_telemetry: bool = False
     read_idle_s: float = 180.0
 
+    @model_validator(mode="after")
+    def _siwc(self):
+        if self.auth == "siwc" and (self.api_mode != "responses" or self.api_key_env):
+            raise ValueError("auth: siwc needs api_mode: responses and no api_key_env")
+        return self
+
     @property
     def budgeted_window(self) -> int:
         return self.usable_context_window or self.context_window
 
     @property
     def resolved_base_url(self) -> str:
-        url = self.base_url or self.endpoint
+        url = self.base_url or self.endpoint or ("https://api.openai.com/v1" if self.auth == "siwc" else None)
         if not url:
             raise ValueError(
                 f"backend kind={self.kind!r} model={self.model!r} needs a "
@@ -222,6 +229,7 @@ class AutonomyConfig(_Section):
     deviation_tolerance: float = 0.25
     human_only_tiers: list[str] = Field(default_factory=lambda: ["trusted"])
     approve_scoped_writes: bool = False
+    judge: bool = False
 
 
 class TelegramConfig(_Section):

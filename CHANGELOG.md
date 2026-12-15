@@ -19,6 +19,62 @@ what still stands between here and a first iteration.
   `acp.autoApprovePermissions` at `ask` (`allowAll` would answer approvals without the human).
 - Diffs are reviewed in Source Control; the agent sends none over ACP (D94). The manual check in VS Code is the user's.
 
+## W5 judge: done needs the mechanical check and a skeptical judge - 2026-12-14 (no HARNESS_VERSION bump here; the wave bumps once)
+
+- `JudgeVerifier` (`assure/verifiers.py`): one model call with a fresh context and a skeptical rubric, on the same
+  backend the builder's steps use. Its input is the goal, the done check, the artifact (with `<think>` blocks
+  stripped), the `git diff` of the artifact scope, the files the task wrote and the mechanical verifiers' outputs.
+  It never sees the builder's ledger, thoughts or tool calls.
+- The verdict is JSON `pass`/`fail` with reasons per check. An exception, a timeout, an unparsable reply, a verdict
+  other than exactly `pass`/`fail`, or a `fail` with no reasons all count as fail, never pass. A failing mechanical
+  check is rejected without asking the judge.
+- `autonomy.judge` (code default off, `config.yaml` on): the mesh runs the judge after the task's own verifier passes,
+  so a task, and so a board item, is done only when both pass. The judge's reasons reach the builder as verifier
+  feedback. Criteria that inspect nothing (`always_pass`) are not judged.
+- Run board: a child the judge failed returns its item to `todo` with the reasons in `note` (event
+  `board.item_returned`); a second judge fail leaves it `blocked` with the reasons.
+- `judge` is in the verifier registry (on its own it always fails) and is hidden from the planner's criterion list.
+- `loop.written_files` is the evaluator's file collection, now shared with the judge.
+- Each judge section is wrapped in tags with a random per-call suffix, so artifact text cannot close its own section;
+  the reply must be the JSON object alone. Under `grader_held_out` the judge sees only which checks passed, not
+  their output, and the board note says only that the judge failed the item.
+
+## S3 ChatGPT: Sign in with ChatGPT and a Responses mode - 2026-12-15 (no HARNESS_VERSION change: no prompt bytes)
+
+- `bucephalus login chatgpt` / `bucephalus logout chatgpt`: Sign in with ChatGPT with PKCE (S256), a random `state`
+  and `nonce`, a callback on `127.0.0.1` at a port the OS picks, `client_id=dynamic_agent_client` on first sign-in
+  and the issued client after it (saved before the code exchange), scope
+  `openid profile email offline_access resource.invoke chatgpt.tokens.use.direct`, `resource=https://api.openai.com/v1`.
+  A grant without `chatgpt.tokens.use.direct` stores nothing. Tokens go only to the keystore, are refreshed 5 minutes
+  before expiry, and logout revokes the refresh token and keeps the registration.
+- `api_mode: responses` on an OpenAI-compatible backend: `POST /v1/responses` with `store: false` and streaming;
+  tools as function tools; a function call comes back as an Anthropic-shaped `tool_use` block in `raw`; text deltas
+  go to `on_chunk` and the stall watch; usage carries cached input tokens. Works with an API key too.
+- A backend with `auth: siwc` (instead of `api_key_env`) reads its bearer from the keystore at call time and bills as
+  `plan`. `subscription_sharing_usage_limit_exceeded` is `PlanLimit`; a refused refresh or a 401 is `NotLoggedIn`;
+  `insufficient_quota` is `Billing` on any OpenAI-compatible backend. `bucephalus status` shows the ChatGPT sign-in.
+- `keystore.put` takes a `limit`; console keys keep the 512-character limit. No prompt bytes change.
+
+## W4 arsenal: code the agent keeps, tests and reuses - 2026-12-14 (HARNESS_VERSION 27, the Wave B bump)
+
+- HARNESS_VERSION 27 is Wave B's one bump: the three `arsenal_*` tools change the tool manual, so prompt bytes
+  change. A later Wave B PR that changes prompt bytes refreshes the 27 digest in `tests/harness_prompts.json` before
+  it merges.
+- New table `arsenal`: code, its test, a one-line signature, a description, provenance (task and run, or source URL),
+  a taint flag, use and success counts, created and last-used dates. Items are keyed by a hash of the code's AST, so a
+  copy differing only in comments or spacing merges into the same item and adds its provenance.
+- Lifecycle: `arsenal_save(code, test, signature, description[, source_url])` stores a draft and runs code plus test
+  in the sandbox; a pass makes it `verified`. `promoted` follows a skill made from it (`skills --from-arsenal ID`)
+  through the existing paired trials; the gate is unchanged.
+- `arsenal_search` returns ids and signatures through the W3 search layer; `arsenal_get(id)` returns the code. In a
+  code action `from arsenal import <id>` loads a verified item into the sandbox; a draft, an unknown id or untrusted
+  code refuses the whole action before anything runs. Each import counts a use and, if the action succeeded, a success.
+- Code from the web (a `source_url`, or text the taint tracker saw untrusted) is flagged untrusted and stays
+  unimportable until a later test written here passes. The flag itself is never cleared.
+- `decay_pass` also demotes verified items to draft: unused for 30 days, or failing in most of 5+ uses.
+- All three tools go through the capability gate; `arsenal_save` takes untrusted arguments, so saving web code parks
+  for a human. Measurement runs (`isolate_retrieval`) have no arsenal. Deleting a task deletes the items it saved.
+
 ## Round glass - 2026-12-14 (no HARNESS_VERSION change: console only)
 
 - Panes, cards, fields and buttons have rounded corners (20, 12 and 8 px). The lit rim is now drawn with inset

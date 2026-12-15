@@ -187,7 +187,8 @@ def test_a_request_with_no_host_header_is_refused():
 
 
 NOT_PATHS = {
-    "append_to_outbox": {"to", "body"}, "edit_file": {"old", "new", "count"},
+    "append_to_outbox": {"to", "body"}, "arsenal_search": {"query", "k"}, "arsenal_get": {"id"},
+    "arsenal_save": {"code", "test", "signature", "description", "source_url"}, "edit_file": {"old", "new", "count"},
     "expand_artifact": {"id"}, "expand": {"id", "page"}, "recall": {"query", "k"}, "git_push": {"remote", "branch"},
     "memory_consolidate": {"tier"}, "memory_read": {"tier"},
     "memory_write": {"text", "tier"}, "parallel": {"calls", "step"},

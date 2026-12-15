@@ -3,13 +3,14 @@ from __future__ import annotations
 import inspect
 
 from ..kernel.types import VerifyResult
-from .verifiers import Verifier, default_verifiers, inspects
+from .verifiers import JudgeVerifier, Verifier, default_verifiers, inspects
 
 
 class VerificationMesh:
     def __init__(self, ctx, registry: dict[str, Verifier] | None = None):
         self.ctx = ctx
         self.registry: dict[str, Verifier] = registry or default_verifiers(ctx)
+        self.judge = JudgeVerifier(ctx)
 
     def add(self, name: str, verifier: Verifier) -> None:
         self.registry[name] = verifier
@@ -44,13 +45,19 @@ class VerificationMesh:
                     observation=f"verifier {name} raised: {type(e).__name__}: {e}",
                     verifier_id=name,
                 )
+        self._log(task, r)
+        if r.passed and inspects(verifier) != "nothing" and getattr(self.ctx.config.autonomy, "judge", False):
+            r = self.judge.check(artifact, task.contract, root=self.ctx.config.root, task=task, mechanical=[r])
+            self._log(task, r)
+        return r
+
+    def _log(self, task, r: VerifyResult) -> None:
         self.ctx.log.append(
             task.id,
             "verify.passed" if r.passed else "verify.failed",
             {"verifier": r.verifier_id, "score": round(r.score, 4),
              "detail": r.observation},
         )
-        return r
 
     def feedback_for_model(self, r: VerifyResult) -> str:
         if getattr(self.ctx.config, "grader_held_out", False):
