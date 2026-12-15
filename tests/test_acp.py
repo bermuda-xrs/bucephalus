@@ -209,3 +209,14 @@ def test_without_the_extra_it_fails_clearly(tmp_path):
     p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
                        env={**os.environ, "PYTHONPATH": str(ROOT / "src"), "PYTHONUTF8": "1"})
     assert p.returncode == 2 and "pip install" in p.stderr and "[ide]" in p.stderr
+
+
+def test_a_done_task_with_a_commit_offers_the_draft_pr(ctx, workspace, monkeypatch):
+    from agent import gitmode
+
+    monkeypatch.setattr(gitmode, "pr_offer", lambda conn, tid: f"open a draft PR: bucephalus pr {tid}")
+    ctx.backends["cloud"].queue(FINAL)
+    ed = Editor()
+    drive(ctx, ed, lambda c: _prompt(c, workspace))
+    text = ed.updates[-1].content.text
+    assert text.startswith("all done") and "open a draft PR: bucephalus pr " in text

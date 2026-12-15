@@ -30,6 +30,14 @@ what still stands between here and a first iteration.
 - All three tools go through the capability gate; `arsenal_save` takes untrusted arguments, so saving web code parks
   for a human. Measurement runs (`isolate_retrieval`) have no arsenal. Deleting a task deletes the items it saved.
 
+## Wave A follow-ups - 2026-12-14
+
+- The console offers "Open draft PR" on a finished task with a commit (`POST /tasks/<id>/pr`), and an editor (ACP)
+  gets the same offer after the answer. Both use `gitmode.pr_offer`, as `bucephalus run` does.
+- Haiku 5.5 bills every rate five times over once a call's prompt passes 100K tokens (`cost.LONG`).
+- `claude_cli` with `model: haiku` gets the 1M window; Claude Code needs no suffix for it.
+- Tests: `BUCEPHALUS_SCRATCH_ONLY` set inside one test no longer leaks into the next one in the same worker.
+
 ## W2 recall: compacted history can be searched and read back - 2026-12-14 (HARNESS_VERSION 26, the Wave A bump)
 
 - Each tombstone records the ids of the ledger entries it replaced (`LedgerEntry.replaces`); folding tombstones into

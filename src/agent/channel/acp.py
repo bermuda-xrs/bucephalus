@@ -157,8 +157,12 @@ class BucephalusAgent:
             ctx.resolve_approval(ask["id"], ok)
         if result.status == "paused":
             return await end("end_turn", f"paused: {result.reason}")
-        return await end("end_turn", _answer(result.answer) if result.status.startswith("done")
-                         else f"{result.status}: {result.reason or _answer(result.answer)}")
+        if result.status.startswith("done"):
+            from .. import gitmode
+
+            offer = gitmode.pr_offer(ctx.conn, tid)
+            return await end("end_turn", _answer(result.answer) + (f"\n\n{offer}" if offer else ""))
+        return await end("end_turn", f"{result.status}: {result.reason or _answer(result.answer)}")
 
 
 def serve(ctx) -> None:
