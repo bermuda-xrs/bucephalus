@@ -129,3 +129,16 @@ def test_analytics_and_metrics_show_cache_hit_and_keep_plan_out_of_spend(ctx, wo
     assert tot["cost_usd"] == pytest.approx(before)
     assert tot["plan_usd"] > 0
     assert ctx.telemetry.metrics(t.id).cost_usd == pytest.approx(before)
+
+
+@pytest.mark.parametrize("model", ["claude-haiku-5-5", "haiku"])
+def test_haiku_5_5_prompts_over_100k_cost_five_times_more(model):
+    v = price_vector(BackendConfig(kind="anthropic", model=model))
+    assert compute_cost(TokenUsage(input_tokens=100_000, output_tokens=1_000_000), v) == pytest.approx(0.01 + 0.5)
+    long = TokenUsage(input_tokens=50_000, cache_read_tokens=60_000, output_tokens=1_000_000)
+    assert compute_cost(long, v) == pytest.approx(5 * (0.005 + 0.0006 + 0.5))
+
+
+def test_other_models_have_no_long_prompt_rate():
+    v = price_vector(BackendConfig(kind="anthropic", model="claude-opus-5-5"))
+    assert compute_cost(TokenUsage(input_tokens=500_000), v) == pytest.approx(2.0)

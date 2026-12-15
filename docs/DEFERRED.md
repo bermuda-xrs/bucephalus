@@ -332,8 +332,8 @@ real queries justifies them (the `ponytail:` note at `find`). `arsenal` and `run
 ## D86 - draft PR and attribution: what is not wired yet (2026-12-13)
 
 `bucephalus pr <task>` (G-A) and the who record (G-H, local part) are built. Still open:
-- The end-of-task offer is a line after `bucephalus run`. The console and the desktop show the who line and the PR
-  link but have no button to open one. The IDE offer comes with I1.
+- The offer is a line after `bucephalus run`, a button in the console, and a line after the editor's answer
+  (closed 2026-12-14).
 - The PR body reads `runs/<task-id>/progress.md` and `runs/<task-id>/verdict.md` under the state folder when they
   exist. W1 and W5 are written against a run id, so the two paths must be checked when those land.
 - A protected branch is found with `gh api repos/{owner}/{repo}/branches/<branch>`; a 404 (a new branch) counts as
