@@ -137,6 +137,7 @@ autonomy:                           # M13
   auto_review_policy: "./policy.md"
   deviation_tolerance: 0.25         # replan if >25% of the plan is off-script
   human_only_tiers: ["trusted"]     # never auto-reviewed; always parks for you
+  judge: true                       # W5: done needs the mechanical check AND a fresh-context judge
 
 ui:
   theme: "./themes/default.toml"

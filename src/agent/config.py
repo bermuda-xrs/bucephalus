@@ -229,6 +229,7 @@ class AutonomyConfig(_Section):
     deviation_tolerance: float = 0.25
     human_only_tiers: list[str] = Field(default_factory=lambda: ["trusted"])
     approve_scoped_writes: bool = False
+    judge: bool = False
 
 
 class TelegramConfig(_Section):

@@ -83,6 +83,7 @@ EVENT_TYPES = frozenset(
         "board.item_taken",
         "board.item_done",
         "board.item_blocked",
+        "board.item_returned",
         "tokens.calibration",
         "conversation.history",
         "verify.continued",
