@@ -53,5 +53,30 @@ In `~/.jetbrains/acp.json` (AI Assistant: *Add custom agent* opens it):
 }
 ```
 
+## VS Code
+
+VS Code does not host ACP agents itself. The community **ACP Client** extension does (Marketplace id
+`formulahendry.acp-client`, MIT, [source](https://github.com/formulahendry/vscode-acp)); Bucephalus ships no
+extension of its own. Install it, then in your user `settings.json` (*Preferences: Open User Settings (JSON)*):
+
+```json
+{
+  "acp.agents": {
+    "Bucephalus": {
+      "command": "C:\\Users\\you\\.bucephalus-venv\\Scripts\\bucephalus.exe",
+      "args": ["--config", "C:\\path\\to\\config.yaml", "acp"],
+      "env": {}
+    }
+  },
+  "acp.autoApprovePermissions": "ask"
+}
+```
+
+Open the ACP view in the activity bar, connect to Bucephalus and chat. The plan, tool calls and the answer show
+in its chat panel; approvals come up as a picker with **Allow once** and **Reject**. Keep
+`acp.autoApprovePermissions` on `ask`: `allowAll` makes the extension answer every approval for you, so the gate's
+human check is gone. Setting `acp.agents` replaces the extension's built-in agent list; add those back if you want
+them. Review Bucephalus's changes in Source Control (its diff view); the agent does not send diffs over ACP.
+
 On macOS and Linux the command is `~/.bucephalus-venv/bin/bucephalus`. Always pass `--config`: the editor starts
 the process in the project folder, not in Bucephalus's.
