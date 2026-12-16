@@ -559,6 +559,13 @@ def test_pr_refuses_a_task_with_no_branch(cli):
     assert "refused:" in r.stdout
 
 
+def test_login_takes_only_known_providers_and_logout_without_tokens_calls_nobody(cli):
+    r = cli("login", "nobody", expect=2)
+    assert "invalid choice" in r.stderr
+    r = cli("logout", "chatgpt")
+    assert "signed out of ChatGPT" in r.stdout
+
+
 def test_snapshot_is_wal_safe(cli):
     import sqlite3
 
