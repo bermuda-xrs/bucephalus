@@ -352,7 +352,8 @@ CREATE TABLE IF NOT EXISTS webhooks (
     secret_hash TEXT NOT NULL,
     enabled     INTEGER NOT NULL DEFAULT 1,
     created_at  REAL NOT NULL,
-    last_fired  REAL
+    last_fired  REAL,
+    kind        TEXT NOT NULL DEFAULT 'plain'
 );
 
 CREATE TABLE IF NOT EXISTS webhook_deliveries (
@@ -481,6 +482,7 @@ _ADDED_COLUMNS = (
     ("conversations", "pinned", "INTEGER NOT NULL DEFAULT 0"),
     ("conversations", "branch_after", "TEXT"),
     ("schedules", "paused_at", "REAL"),
+    ("webhooks", "kind", "TEXT NOT NULL DEFAULT 'plain'"),
 )
 
 

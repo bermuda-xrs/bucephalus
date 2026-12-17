@@ -554,6 +554,13 @@ def test_lineage_of_a_task_with_no_sessions_is_exit_1(cli):
     assert "no sessions" in r.stdout
 
 
+def test_github_manages_allowlists_and_polls_nothing_without_a_repo(cli):
+    assert "nobody" in cli("github", "list").stdout
+    assert "no repo is allowlisted" in cli("github", "poll", expect=2).stdout
+    assert "added to trigger" in cli("github", "allow", "alice", "--list", "trigger").stdout
+    assert "refused" in cli("github", "allow", "x y", "--list", "merge", expect=1).stdout
+
+
 def test_pr_refuses_a_task_with_no_branch(cli):
     r = cli("pr", cli.new_task("no git here"), expect=1)
     assert "refused:" in r.stdout

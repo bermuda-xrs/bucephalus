@@ -212,6 +212,54 @@ def cmd_pr(ctx, args, console) -> int:
     return 0
 
 
+def cmd_github(ctx, args, console) -> int:
+    from .channel import github as gb
+
+    if args.action in ("allow", "deny"):
+        lst = args.list or ("repo" if "/" in args.name else "trigger")
+        try:
+            if args.action == "deny":
+                console.print(Text(f"{args.name} removed from {lst}" if gb.deny(ctx.conn, args.name, lst)
+                                   else f"{args.name} was not on {lst}"))
+                return 0
+            name = gb.allow(ctx.conn, args.name, lst)
+        except ValueError as e:
+            console.print(Text(f"refused: {e}"))
+            return 1
+        if lst == "repo" and not gb.listed(ctx.conn, "trigger") and not gb.listed(ctx.conn, "merge"):
+            owner = ctx.config.github.me or name.split("/")[0]
+            for seeded in ("trigger", "merge"):
+                gb.allow(ctx.conn, owner, seeded)
+            console.print(Text(f"{owner} is now on the trigger and merge lists"))
+        console.print(Text(f"{name} added to {lst}"))
+        return 0
+    if args.action == "list":
+        for lst in gb.LISTS:
+            console.print(Text(f"{lst}: {', '.join(gb.listed(ctx.conn, lst)) or 'nobody'}"))
+        console.print(Text(f"mode: {ctx.config.github.mode}; strangers notified: {ctx.config.github.notify.strangers}"))
+        return 0
+    if args.action == "hook":
+        from .control import webhooks
+
+        try:
+            out = webhooks.create(ctx, args.name, "GitHub events", "work", kind="github")
+        except webhooks.Refused as e:
+            console.print(Text(f"refused: {e}"))
+            return 1
+        console.print(Text(f"payload URL: https://<your tunnel>/hooks/{out['name']}  (content type application/json)\n"
+                           f"secret: {out['secret']}\nThe secret is shown once and kept in the keystore."))
+        return 0
+    if args.action == "run":
+        for r in gb.run_pending(ctx):
+            console.print(Text(json.dumps(r, default=str)))
+        return 0
+    if not gb.listed(ctx.conn, "repo"):
+        console.print("no repo is allowlisted: bucephalus github allow owner/repo")
+        return 2
+    gb.Poller(ctx, gb.Gh(cwd=ctx.config.root)).run()
+    return 0
+
+
 def _offer_pr(ctx, console, task_id: str) -> None:
     from . import gitmode
 
@@ -779,6 +827,11 @@ def cmd_notifications(ctx, args, console) -> int:
         console.print("nothing new")
     for n in rows:
         d = n["detail"]
+        if n["kind"].startswith("github"):
+            console.print(Text(f"{n['id']}  {n['kind']}  " + "  ".join(
+                str(d.get(k, "")) for k in ("repo", "event", "login", "title", "text", "more", "branch", "result", "url")
+                if d.get(k) not in (None, ""))))
+            continue
         console.print(f"{n['id']}  {n['kind']:<7} {n['task_id'][:12]}  "
                       f"{d.get('tool', '')}  {d.get('preview', '')[:60]}  "
                       f"-> bucephalus approvals --decide {d.get('approval_id', '')}")
@@ -1108,6 +1161,12 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("task_id")
     pr.add_argument("--remote", default="origin")
     pr.set_defaults(fn=cmd_pr)
+
+    gh = sub.add_parser("github", help="GitHub as a task source: allowlists, a signed webhook, polling, running tasks")
+    gh.add_argument("action", choices=["allow", "deny", "list", "hook", "poll", "run"])
+    gh.add_argument("name", nargs="?", default="", help="owner/repo, a login, or a hook name")
+    gh.add_argument("--list", choices=["repo", "trigger", "merge"], default=None)
+    gh.set_defaults(fn=cmd_github)
 
     sv = sub.add_parser("serve", help="run the control plane")
     sv.add_argument("--host", default="127.0.0.1")

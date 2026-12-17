@@ -14,7 +14,7 @@ from ..execute.loop import run_task
 from ..kernel.events import sha256_hex
 from ..kernel.tasks import create_task
 from ..kernel.types import Budget, TaskContract
-from ..security.origin import TELEGRAM, clamp_budget
+from ..security.origin import GITHUB, TELEGRAM, clamp_budget
 
 API = "https://api.telegram.org"
 
@@ -294,6 +294,12 @@ class TelegramBot:
 
         row = self.ctx.conn.execute(
             "SELECT task_id FROM approvals WHERE id=?", (approval_id,)).fetchone()
+        if row is not None and self.ctx.task_origin(row[0]) == GITHUB:
+            self.ctx.log.append(row[0], "channel.refused",
+                                {"approval_id": approval_id, "sender": str(sender),
+                                 "why": "a GitHub task is approved only in the console, desktop or IDE"})
+            self.tx.answer_callback(cb_id, "approve this one in the console")
+            return {"action": "refused", "why": "a GitHub task is approved only in the console, desktop or IDE"}
         if row is not None:
             routed = self._chat(row[0])
             pressed_in = ((cb.get("message") or {}).get("chat") or {}).get("id")

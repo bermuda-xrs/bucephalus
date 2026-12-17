@@ -758,6 +758,16 @@ def tool_git_push(ctx, task, remote: str = "origin", branch: str | None = None) 
     }
 
 
+def tool_pr_push(ctx, task, branch: str | None = None, remote: str = "origin", force: bool = False) -> dict:
+    from ..gitmode import GitModeError, pr_push
+
+    try:
+        out = pr_push(ctx, task, remote=remote, branch=branch, force=force)
+    except (GitModeError, OSError, subprocess.SubprocessError) as e:
+        return {"ok": False, "error": str(e)[:400]}
+    return {"ok": True, "url": out["url"], "branch": out["branch"]}
+
+
 SMALL_TOOLS = ("read_file", "write_file", "search", "run_command", "update_plan", "expand_artifact")
 SMALL_ONLY = ("search", "run_command", "update_plan")
 PATCH_ONLY = ("apply_patch",)
@@ -1194,6 +1204,19 @@ def default_registry() -> ToolRegistry:
             output_taint=Taint.TRUSTED,
             required_capability="trusted",
             description="push commits to a remote (always parks for a human)",
+        )
+    )
+    r.register(
+        ToolSpec(
+            "pr_push",
+            tool_pr_push,
+            {"type": "object", "properties": {"branch": _STR, "remote": _STR, "force": {"type": "boolean"}},
+             "required": []},
+            side_effecting=True,
+            max_arg_taint=Taint.TRUSTED,
+            output_taint=Taint.TRUSTED,
+            description="push this GitHub task's own bucephalus/<task-id> branch to origin and open or update "
+                        "its draft PR; never forces, never any other ref",
         )
     )
     return r

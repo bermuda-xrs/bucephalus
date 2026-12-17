@@ -7,8 +7,9 @@ BENCH = "bench"
 TELEGRAM = "telegram"
 WEBHOOK = "webhook"
 IDE = "ide"
+GITHUB = "github"
 
-CHANNEL_ORIGINS = frozenset({TELEGRAM, WEBHOOK})
+CHANNEL_ORIGINS = frozenset({TELEGRAM, WEBHOOK, GITHUB})
 
 SCHEDULE = "schedule"
 
@@ -16,6 +17,7 @@ UNATTENDED_ORIGINS = CHANNEL_ORIGINS | {SCHEDULE}
 
 SCHEDULE_DENIED = frozenset({
     "git_push",
+    "pr_push",
     "append_to_outbox",
     "memory_write",
     "memory_consolidate",
@@ -45,7 +47,8 @@ def policy_for(origin: str | None) -> ToolPolicy:
         return ToolPolicy(denied=SCHEDULE_DENIED, reason="scheduled task, unattended", denied_prefixes=("mcp__",))
     if not is_channel(origin):
         return UNRESTRICTED
-    return ToolPolicy(denied=CHANNEL_DENIED, reason=f"{origin} channel task", denied_prefixes=("mcp__",))
+    denied = CHANNEL_DENIED if origin == GITHUB else CHANNEL_DENIED | {"pr_push"}
+    return ToolPolicy(denied=denied, reason=f"{origin} channel task", denied_prefixes=("mcp__",))
 
 
 def clamp_budget(budget, limits, origin: str | None):

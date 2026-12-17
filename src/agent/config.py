@@ -245,6 +245,22 @@ class ChannelConfig(_Section):
     telegram: TelegramConfig = Field(default_factory=TelegramConfig)
 
 
+class GithubNotifyConfig(_Section):
+    strangers: bool = True
+
+
+class GithubConfig(_Section):
+    mode: Literal["auto", "manual", "plan"] = "auto"
+    bot: str = ""
+    me: str = ""
+    label: str = "bucephalus"
+    scope: str = "."
+    poll_interval_s: int = 60
+    check_interval_s: int = 30
+    check_timeout_s: int = 7200
+    notify: GithubNotifyConfig = Field(default_factory=GithubNotifyConfig)
+
+
 class UIConfig(_Section):
     theme: str = "./themes/default.toml"
     banner_art: str = "./assets/banner.ans"
@@ -274,6 +290,7 @@ class Config(_Section):
     autonomy: AutonomyConfig = Field(default_factory=AutonomyConfig)
     ui: UIConfig = Field(default_factory=UIConfig)
     channels: ChannelConfig = Field(default_factory=ChannelConfig)
+    github: GithubConfig = Field(default_factory=GithubConfig)
     cost: CostConfig = Field(default_factory=CostConfig)
     isolate_retrieval: bool | None = None
     compaction_probe_step: int | None = None

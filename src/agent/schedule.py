@@ -389,12 +389,12 @@ def notify_parked(ctx, task_id: str, approval_id: str) -> str:
 
 
 def notifications(conn: sqlite3.Connection, unseen_only: bool = True) -> list[dict]:
-    q = "SELECT id, task_id, kind, detail_json, created_at FROM notifications"
+    q = "SELECT id, task_id, kind, detail_json, created_at FROM notifications WHERE created_at <= ?"
     if unseen_only:
-        q += " WHERE seen_at IS NULL"
+        q += " AND seen_at IS NULL"
     return [{"id": r[0], "task_id": r[1], "kind": r[2],
              "detail": json.loads(r[3]), "created_at": r[4]}
-            for r in conn.execute(q + " ORDER BY created_at, rowid").fetchall()]
+            for r in conn.execute(q + " ORDER BY created_at, rowid", (time.time(),)).fetchall()]
 
 
 def mark_seen(conn: sqlite3.Connection, ids: list[str]) -> None:
