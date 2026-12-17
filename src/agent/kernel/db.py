@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS tasks (
     budget_json     TEXT NOT NULL,
     origin          TEXT NOT NULL DEFAULT 'local',
     created_at      REAL NOT NULL,
-    updated_at      REAL NOT NULL
+    updated_at      REAL NOT NULL,
+    followup_root   TEXT
 );
 
 CREATE TABLE IF NOT EXISTS events (
@@ -475,6 +476,7 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
 
 _ADDED_COLUMNS = (
     ("tasks", "origin", "TEXT NOT NULL DEFAULT 'local'"),
+    ("tasks", "followup_root", "TEXT"),
     ("approvals", "consumed_at", "REAL"),
     ("calls", "model", "TEXT"),
     ("calls", "est_input_tokens", "INTEGER"),
