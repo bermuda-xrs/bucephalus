@@ -308,10 +308,12 @@ class Config(_Section):
     def _absolute_root(cls, v: str) -> str:
         return os.path.abspath(v)  # a relative root doubles itself in the scope check: glob finds nothing
 
-    def model_post_init(self, _ctx: Any) -> None:
+    @model_validator(mode="after")
+    def _watched(self) -> "Config":
         from . import keystore
 
         keystore.watch(self)
+        return self
 
     def resolve(self, relative: str) -> Path:
         p = Path(relative)
