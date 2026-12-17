@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from .. import keystore
 from ..config import BackendConfig, Config
 from .anthropic import AnthropicBackend
 from .base import Backend
@@ -25,12 +24,7 @@ def build_backend(name: str, cfg: BackendConfig) -> Backend:
 
 
 def build_backends(config: Config) -> dict[str, Backend]:
-    out = {name: build_backend(name, cfg) for name, cfg in config.backends.items()}
-    secrets = set(keystore.declared(config))
-    for b in out.values():
-        if isinstance(b, ClaudeCliBackend):
-            b.secret_names = secrets
-    return out
+    return {name: build_backend(name, cfg) for name, cfg in config.backends.items()}
 
 
 def cloud_backend_names(config: Config) -> set[str]:

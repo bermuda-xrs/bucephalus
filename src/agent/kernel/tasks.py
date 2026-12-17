@@ -36,6 +36,7 @@ def create_task(
     parent_id: str | None = None,
     task_id: str | None = None,
     origin: str = "local",
+    followup_root: str | None = None,
 ) -> Task:
     task_id = task_id or new_task_id()
     now = time.time()
@@ -47,8 +48,8 @@ def create_task(
             origin = row[0]
     conn.execute(
         """INSERT INTO tasks(id, parent_id, contract_json, status, budget_json,
-                             origin, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?)""",
+                             origin, created_at, updated_at, followup_root)
+           VALUES (?,?,?,?,?,?,?,?,?)""",
         (
             task_id,
             parent_id,
@@ -58,6 +59,7 @@ def create_task(
             origin,
             now,
             now,
+            followup_root,
         ),
     )
     conn.commit()

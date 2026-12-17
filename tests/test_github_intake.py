@@ -326,3 +326,25 @@ def test_the_round_cap_follows_the_chain_of_fix_tasks_not_one_branch(gh_ctx):
         made.append(out["task_id"])
         tid = out["task_id"]
     assert len(made) == gb.CHECK_ROUNDS
+
+
+def test_a_fix_round_starts_from_the_failing_branch_tip(gh_ctx):
+    root = gh_ctx.config.root
+
+    def git(*a, where=root):
+        return subprocess.run(["git", "-C", str(where), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    git("commit", "-q", "--allow-empty", "-m", "base")
+    gh_ctx.config.git_mode = True
+    client = FakeGh({"alice": "write"})
+    first = gb.handle(gh_ctx, client, "issues", "d1", issue())["task_id"]
+    where = json.loads(gh_ctx.conn.execute("SELECT payload_json FROM events WHERE task_id=? AND type='git.worktree'",
+                                           (first,)).fetchone()[0])["path"]
+    git("commit", "-q", "--allow-empty", "-m", "the change whose check failed", where=where)
+    tip = git("rev-parse", f"refs/heads/bucephalus/{first}")
+    assert tip != git("rev-parse", "HEAD")
+    fix = gb.handle(gh_ctx, client, "check_suite", "c1", failed_check(f"bucephalus/{first}"))["task_id"]
+    fixed = json.loads(gh_ctx.conn.execute("SELECT payload_json FROM events WHERE task_id=? AND type='git.worktree'",
+                                           (fix,)).fetchone()[0])["path"]
+    assert git("rev-parse", "HEAD", where=fixed) == tip

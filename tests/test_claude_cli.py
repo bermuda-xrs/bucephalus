@@ -101,9 +101,9 @@ def test_credentials_never_reach_the_child(fake, monkeypatch):
               "ANTHROPIC_MODEL", "STORED_SECRET", "TELEGRAM_TOKEN"):
         monkeypatch.setenv(k, "s3cret")
     keystore.put("STORED_SECRET", "s3cret")
-    b = fake(OK)
-    b.secret_names = {"TELEGRAM_TOKEN"}
-    b.complete("P", "t")
+    config_from_raw({"autonomy": {"auto_review": False}, "channels": {"telegram": {"token_env": "TELEGRAM_TOKEN"}},
+                     "backends": {"plan": {"kind": "claude_cli", "model": "opus"}}})
+    fake(OK).complete("P", "t")
     env = fake.call()["env"]
     assert not [k for k in env if k.upper().startswith("ANTHROPIC_")]
     assert "STORED_SECRET" not in env and "TELEGRAM_TOKEN" not in env
@@ -313,7 +313,6 @@ def test_the_registry_builds_it_with_the_pinned_window():
     out = build_backends(cfg)
     assert out["plan"].route == "opus[1m]" and out["plan"].context_window == 1_000_000
     assert out["odd"].route == "claude-something-new" and out["odd"].context_window == 200_000
-    assert set(keystore.declared(cfg)) <= out["plan"].secret_names
 
 
 def test_auth_status_shows_login_and_plan_only(fake):

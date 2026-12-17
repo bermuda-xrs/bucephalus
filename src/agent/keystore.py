@@ -44,9 +44,20 @@ def declared(cfg) -> dict[str, str]:
     return out
 
 
-def scrubbed(env: dict[str, str], cfg=None) -> dict[str, str]:
-    drop = {k.upper() for k in (*_read(), *(declared(cfg) if cfg is not None else ()))}
-    return {k: v for k, v in env.items() if k.upper() not in drop}
+_retired: set[str] = set()
+_live = None
+
+
+def watch(cfg) -> None:
+    global _live
+    if _live is not None:
+        _retired.update(declared(_live))
+    _live = cfg
+
+
+def scrubbed(env: dict[str, str]) -> dict[str, str]:
+    drop = {k.upper() for k in (*_read(), *_retired, *(declared(_live) if _live is not None else ()))}
+    return {k: v for k, v in env.items() if k.upper() not in drop and not k.upper().startswith("ANTHROPIC_")}
 
 
 def _write(d: dict[str, str]) -> None:
