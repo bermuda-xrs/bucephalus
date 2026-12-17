@@ -208,18 +208,20 @@ def run_task(ctx, task_id: str) -> TaskResult:
         return run_board(ctx, task_id) if is_board(ctx, task_id) else _run_task(ctx, task_id)
 
 
-def _run_task(ctx, task_id: str) -> TaskResult:
-    task = load_task(ctx.conn, task_id)
-
+def open_run(ctx, task) -> None:
     try:
         resume(ctx.conn, task.id, ctx.log, ctx.anchor)
     except IntegrityError:
         set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "integrity_halt")
         raise
     ctx.log.append(task.id, "integrity.verified", _verified_state(ctx, task.id))
-
     set_status(ctx.conn, ctx.log, task, TaskStatus.RUNNING)
     checkpoint(ctx.log, ctx.anchor, task.id)
+
+
+def _run_task(ctx, task_id: str) -> TaskResult:
+    task = load_task(ctx.conn, task_id)
+    open_run(ctx, task)
     _check_window(ctx, task)
 
     stable = ctx.config.mechanisms.prefix_stability

@@ -10,6 +10,19 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Run board state from events - 2026-12-18 (no HARNESS_VERSION change: no prompt bytes)
+
+- A board item's status is a fold over the task's `board.item_*` events over the approved plan's steps. The next
+  item is claimed inside one `BEGIN IMMEDIATE` transaction, so two claimers never take the same item; a claimed item
+  whose child never started is resumed, not re-claimed.
+- `features.json` and `progress.md` are views regenerated after every move and never read back: a hand edit changes
+  nothing. `read_features`, `BoardError` and the `board_malformed` status are gone, and so is the window between the
+  file write and its event.
+- A child's done check is the plan step's full `success_criterion`, not the first word parsed back out of `spec.md`.
+- `execute/loop.open_run` (resume, integrity halt, `integrity.verified`, running, checkpoint) is shared by
+  `_run_task` and `run_board`.
+- `EventLog.append` no longer commits a transaction its caller opened on an autocommit connection.
+
 ## G-B and G-N: GitHub as a task source, and notifications for the rest - 2026-12-14
 
 - Three intakes, one filter (`channel/github.py`). A `github` webhook kind checks `X-Hub-Signature-256` (HMAC-SHA256
