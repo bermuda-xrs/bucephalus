@@ -236,22 +236,19 @@ def _start(ctx, event: str, delivery: str, payload: dict, repo: str, actor: str,
     branch, root = "", None
     if kind == "check_failed":
         m = TASK_BRANCH.match(str(f["branch"]))
-        if not m or not ctx.conn.execute("SELECT 1 FROM tasks WHERE id=? AND origin=?", (m.group(1), GITHUB)).fetchone():
+        row = m and ctx.conn.execute("SELECT COALESCE(followup_root, id) FROM tasks WHERE id=? AND origin=?",
+                                     (m.group(1), GITHUB)).fetchone()
+        if not row:
             return _drop(ctx, actor, "a failed check on a branch that is no GitHub task's", payload)
-        branch = m.group(0)
-        parent = ctx.conn.execute("SELECT json_extract(payload_json,'$.root') FROM events WHERE task_id=? AND "
-                                  "type='github.event'", (m.group(1),)).fetchone()
-        root = (parent[0] if parent else None) or m.group(1)
-        rounds = ctx.conn.execute("SELECT COUNT(*) FROM events WHERE type='github.event' AND "
-                                  "json_extract(payload_json,'$.kind')='check_failed' AND "
-                                  "json_extract(payload_json,'$.root')=?", (root,)).fetchone()[0]
-        if rounds >= CHECK_ROUNDS:
+        branch, root = m.group(0), row[0]
+        if ctx.conn.execute("SELECT COUNT(*) FROM tasks WHERE followup_root=?", (root,)).fetchone()[0] >= CHECK_ROUNDS:
             return _drop(ctx, actor, f"the task behind {branch} has had {CHECK_ROUNDS} fix rounds", payload)
     tid, scope, worktree = new_task_id(), ctx.config.github.scope, None
     if ctx.config.git_mode:
         from ..gitmode import WORKTREES, add_worktree, git_dirs
 
-        path, rel, ident = add_worktree(ctx.config.root, tid, f"bucephalus/{tid}")
+        path, rel, ident = add_worktree(ctx.config.root, tid, f"bucephalus/{tid}",
+                                        f"refs/heads/{branch}" if branch else "HEAD")
         inner = os.path.normpath(os.path.join(rel, scope))
         worktree = {"path": str(path), "scopes": [inner], "branch": f"bucephalus/{tid}", "identity": ident}
         scope = os.path.join(WORKTREES, tid, inner).replace(os.sep, "/")
@@ -264,11 +261,11 @@ def _start(ctx, event: str, delivery: str, payload: dict, repo: str, actor: str,
     lim = ctx.config.limits
     task = create_task(ctx.conn, ctx.log, TaskContract(goal=goal, success_criterion="always_pass", artifact_scope=[scope]),
                        clamp_budget(Budget(usd=lim.default_task_budget_usd, seconds=lim.default_task_budget_seconds),
-                                    lim, GITHUB), task_id=tid, origin=GITHUB)
+                                    lim, GITHUB), task_id=tid, origin=GITHUB, followup_root=root)
     if worktree is not None:
         ctx.log.append(tid, "git.worktree", worktree)
     ctx.log.append(tid, "github.event", {"actor": actor, "kind": kind, "repo": repo, "event": event,
-                                         "number": number, "branch": branch, "root": root or tid,
+                                         "number": number, "branch": branch,
                                          "delivery": delivery})
     raw = json.dumps(payload, indent=1, sort_keys=True)
     files.drop(ctx, load_task(ctx.conn, tid), rel_path, base64.b64encode(raw.encode()).decode())

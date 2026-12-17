@@ -159,6 +159,4 @@ def test_keystore_secrets_never_reach_a_child_env(ctx, monkeypatch):
     keystore.put("STORED_ONLY_KEY", "v1")
     env = {"PATH": "p", "SOME_PROVIDER_KEY": "s", "STORED_ONLY_KEY": "v1",
            ctx.config.channels.telegram.token_env: "t"}
-    assert keystore.scrubbed(env, ctx.config) == {"PATH": "p"}
-    assert keystore.scrubbed(env) == {"PATH": "p", "SOME_PROVIDER_KEY": "s",
-                                      ctx.config.channels.telegram.token_env: "t"}
+    assert keystore.scrubbed(env) == {"PATH": "p"}

@@ -308,6 +308,13 @@ class Config(_Section):
     def _absolute_root(cls, v: str) -> str:
         return os.path.abspath(v)  # a relative root doubles itself in the scope check: glob finds nothing
 
+    @model_validator(mode="after")
+    def _watched(self) -> "Config":
+        from . import keystore
+
+        keystore.watch(self)
+        return self
+
     def resolve(self, relative: str) -> Path:
         p = Path(relative)
         return p if p.is_absolute() else (Path(self.root) / p).resolve()

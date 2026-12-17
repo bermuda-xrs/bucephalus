@@ -23,6 +23,19 @@ what still stands between here and a first iteration.
   `_run_task` and `run_board`.
 - `EventLog.append` no longer commits a transaction its caller opened on an autocommit connection.
 
+## Fix: one secret scrubber for child processes; fix rounds start from the failing branch - 2026-12-18
+
+- Every child process (git, the shadow repository, a started Ollama, the claude CLI and its `auth status`) gets its
+  environment from one function, `keystore.scrubbed(env)`. It drops keystore names, every secret name the loaded
+  config declares (a backend's `api_key_env`, the Telegram token), and `ANTHROPIC_*`. A `Config` registers itself with
+  the keystore when it is built, so no caller can leave the declared names out. Before, git and Ollama received
+  `api_key_env` secrets and the Telegram token, and the claude CLI had a second scrubber fed by the backend registry.
+- A fix round for a failed check now branches its worktree from the failing `bucephalus/<task>` branch, not from the
+  checkout's HEAD, so the fix sees the code whose check failed (`gitmode.add_worktree(..., start=)`).
+- The fix-round cap counts tasks by a new `tasks.followup_root` column instead of a `root` field in `github.event`
+  payloads. Fix tasks stay top-level: `parent_id` would hide them from the task list and put them under the first
+  task's run budget. Fix chains begun before this change start counting again from zero.
+
 ## G-B and G-N: GitHub as a task source, and notifications for the rest - 2026-12-14
 
 - Three intakes, one filter (`channel/github.py`). A `github` webhook kind checks `X-Hub-Signature-256` (HMAC-SHA256

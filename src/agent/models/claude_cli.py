@@ -54,10 +54,9 @@ def find_claude(cfg: BackendConfig) -> list[str]:
     return [hit]
 
 
-def child_env(cfg: BackendConfig, secret_names=()) -> dict[str, str]:
-    env = dict(os.environ)
-    drop = {k for k in env if k.upper().startswith("ANTHROPIC_")} | set(secret_names) | set(keystore.names())
-    gone = sorted(k for k in drop if env.pop(k, None) is not None)
+def child_env(cfg: BackendConfig) -> dict[str, str]:
+    env = keystore.scrubbed(dict(os.environ))
+    gone = sorted(set(os.environ) - set(env))
     if gone:
         log.info("claude_cli: not passed to the child: %s", ", ".join(gone))
     env.update(ALWAYS)
@@ -108,7 +107,6 @@ class ClaudeCliBackend(BackendBase):
         if "context_window" not in cfg.model_fields_set:
             cfg = cfg.model_copy(update={"context_window": window})
         super().__init__(name, cfg)
-        self.secret_names: set[str] = set()
 
     def login_status(self) -> dict:
         return auth_status(self.cfg)
@@ -151,7 +149,7 @@ class ClaudeCliBackend(BackendBase):
             self._files(d, prefix, tools, max_tokens, temperature, schema)
             try:
                 proc, kill = _spawn(build_argv(exe, self.route, d, self.cfg.effort),
-                                    child_env(self.cfg, self.secret_names), d)
+                                    child_env(self.cfg), d)
             except FileNotFoundError as e:
                 raise BackendError(INSTALL) from e
             lines: queue.Queue = queue.Queue()

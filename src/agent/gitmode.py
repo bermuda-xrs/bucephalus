@@ -107,12 +107,12 @@ def _scope_tree(top: Path, root, scopes: list[str], base: str) -> str:
         return _git(top, "write-tree", env=env).stdout.strip()
 
 
-def add_worktree(root, name: str, branch: str) -> tuple[Path, str, dict]:
+def add_worktree(root, name: str, branch: str, start: str = "HEAD") -> tuple[Path, str, dict]:
     top = toplevel(root)
     if top is None:
         raise GitModeError(f"{root} is not inside a git repository")
     path = Path(root).resolve() / WORKTREES / name
-    _git(top, "worktree", "add", "-q", "-b", branch, str(path), "HEAD")
+    _git(top, "worktree", "add", "-q", "-b", branch, str(path), start)
     _, common = git_dirs(top)
     exclude = common / "info" / "exclude"
     exclude.parent.mkdir(parents=True, exist_ok=True)
