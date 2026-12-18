@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     import httpx
 
-from .. import keystore, siwc
+from .. import keystore
 from ..config import BackendConfig
 from ..kernel.types import ModelResponse, TokenUsage
-from .base import BackendBase, BackendError, Billing, NotLoggedIn, PlanLimit
+from .base import BackendBase, BackendError, Billing
 from .stall import (
     ModelStall,
     StallWatch,
@@ -46,6 +46,8 @@ def to_responses_tools(tools: list[dict] | None) -> list[dict] | None:
 
 
 class OpenAICompatibleBackend(BackendBase):
+    sends_temperature = True
+
     def __init__(self, name: str, cfg: BackendConfig,
                  client: httpx.Client | None = None):
         super().__init__(name, cfg)
@@ -59,9 +61,6 @@ class OpenAICompatibleBackend(BackendBase):
 
     def _headers(self) -> dict[str, str]:
         h = {"Content-Type": "application/json"}
-        if self.cfg.auth == "siwc":
-            h["Authorization"] = f"Bearer {siwc.bearer(self._client)}"
-            return h
         env = self.cfg.api_key_env
         if env:
             key = keystore.get(env)
@@ -132,7 +131,7 @@ class OpenAICompatibleBackend(BackendBase):
                                                      write=30.0, pool=15.0),
                                headers=self._headers(),
                                json=body) as r:
-                _raise_for_status(r, self.base_url)
+                self._raise_for_status(r)
                 done = False
                 for line in r.iter_lines():
                     line = line.strip()
@@ -208,15 +207,12 @@ class OpenAICompatibleBackend(BackendBase):
              "usage_reported": bool(usage_block)},
         )
 
-    def login_status(self) -> dict:
-        return siwc.status()
-
     def _responses(self, prefix, tail, tools, max_tokens, temperature, schema, on_chunk) -> ModelResponse:
         t0 = time.time()
         body: dict = {"model": self.model, "instructions": prefix, "input": [{"role": "user", "content": tail}],
                       "stream": True, "store": False,
                       "max_output_tokens": min(max_tokens, self.cfg.max_output_tokens)}
-        if self.cfg.accepts_temperature and self.cfg.auth != "siwc":
+        if self.cfg.accepts_temperature and self.sends_temperature:
             body["temperature"] = temperature
         if schema:
             body["text"] = {"format": {"type": "json_schema", "name": "response", "schema": schema,
@@ -235,7 +231,6 @@ class OpenAICompatibleBackend(BackendBase):
         parts: list[str] = []
         calls: dict[str, dict] = {}
         final: dict | None = None
-        siwc_auth = self.cfg.auth == "siwc"
         try:
             if injecting_timeout(n):
                 raise httpx.ReadTimeout("INJECTED transport timeout (BUCEPHALUS_INJECT_STALL)")
@@ -243,7 +238,7 @@ class OpenAICompatibleBackend(BackendBase):
             with client.stream("POST", f"{self.base_url}/responses",
                                timeout=httpx.Timeout(connect=15.0, read=900.0, write=30.0, pool=15.0),
                                headers=headers, json=body) as r:
-                _raise_for_status(r, self.base_url, siwc_auth)
+                self._raise_for_status(r)
                 for line in r.iter_lines():
                     line = line.strip()
                     if not line.startswith("data:"):
@@ -273,7 +268,7 @@ class OpenAICompatibleBackend(BackendBase):
                         break
                     elif kind in ("response.failed", "error"):
                         err = (e.get("response") or {}).get("error") or e
-                        raise _typed(err.get("code"), 0, err.get("message") or "", self.base_url, siwc_auth)
+                        raise self._typed(err.get("code"), 0, err.get("message") or "")
                     if piece:
                         parts.append(piece)
                         if on_chunk is not None:
@@ -329,29 +324,21 @@ class OpenAICompatibleBackend(BackendBase):
         except Exception:  # noqa: BLE001
             return False
 
+    def _typed(self, code, status: int, detail: str) -> BackendError:
+        msg = f"{self.base_url} returned {f'HTTP {status}' if status else 'an error'}{f' ({code})' if code else ''}: {detail}"
+        return Billing(msg) if code == "insufficient_quota" else BackendError(msg)
 
-def _typed(code, status: int, detail: str, base_url: str, siwc_auth: bool) -> BackendError:
-    msg = f"{base_url} returned {f'HTTP {status}' if status else 'an error'}{f' ({code})' if code else ''}: {detail}"
-    if code == "subscription_sharing_usage_limit_exceeded":
-        return PlanLimit(f"ChatGPT plan usage limit reached; see {siwc.USAGE_URL}. {msg}")
-    if code == "insufficient_quota":
-        return Billing(msg)
-    if siwc_auth and (status == 401 or code == "subscription_sharing_invalid_user"):
-        return NotLoggedIn(f"{siwc.LOGIN}. {msg}")
-    return BackendError(msg)
-
-
-def _raise_for_status(r, base_url: str, siwc_auth: bool = False) -> None:
-    if r.status_code < 400:
-        return
-    try:
-        r.read()
-        detail = r.text[:800]
-    except Exception:  # noqa: BLE001
-        detail = "<body unreadable>"
-    try:
-        err = json.loads(detail).get("error")
-    except (ValueError, AttributeError):
-        err = None
-    code = (err.get("code") or err.get("type")) if isinstance(err, dict) else None
-    raise _typed(code, r.status_code, detail, base_url, siwc_auth)
+    def _raise_for_status(self, r) -> None:
+        if r.status_code < 400:
+            return
+        try:
+            r.read()
+            detail = r.text[:800]
+        except Exception:  # noqa: BLE001
+            detail = "<body unreadable>"
+        try:
+            err = json.loads(detail).get("error")
+        except (ValueError, AttributeError):
+            err = None
+        code = (err.get("code") or err.get("type")) if isinstance(err, dict) else None
+        raise self._typed(code, r.status_code, detail)

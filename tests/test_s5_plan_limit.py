@@ -121,12 +121,12 @@ def test_bad_policy_is_a_config_error(tmp_path, policy):
 
 
 def test_never_another_subscription(ctx):
-    from agent.cost import validate_plan_limit
+    from agent.plan_limit import validate
 
     ctx.config.backends["review"].kind = "claude_cli"
     ctx.config.cost.on_plan_limit = "auto:api:review"
     with pytest.raises(ValueError, match="subscription"):
-        validate_plan_limit(ctx.config)
+        validate(ctx.config)
 
 
 def test_good_policy_loads(tmp_path):
