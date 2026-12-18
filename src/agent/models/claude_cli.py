@@ -102,6 +102,9 @@ def auth_status(cfg: BackendConfig) -> dict:
 
 
 class ClaudeCliBackend(BackendBase):
+    account = "Claude"
+    login_command = "claude auth login"
+
     def __init__(self, name: str, cfg: BackendConfig):
         self.route, window = MODELS.get(cfg.model, (cfg.model, 200_000))
         if "context_window" not in cfg.model_fields_set:
@@ -225,8 +228,9 @@ class ClaudeCliBackend(BackendBase):
             err = err or STATUS.get(result.get("api_error_status"))
             stop = result.get("stop_reason") or stop
         if err in HARD:
-            raise HARD[err](LOGIN if err == "authentication_failed" else f"Claude plan stopped the call ({err}); "
-                            "this is a hard stop and is not retried")
+            msg = LOGIN if err == "authentication_failed" else (f"Claude plan stopped the call ({err}); "
+                                                                "this is a hard stop and is not retried")
+            raise PlanLimit(msg, self.name) if HARD[err] is PlanLimit else HARD[err](msg)
         if err in RETRYABLE:
             raise Overloaded(f"the claude CLI reported {err}", streamed=bool(parts))
         if result is None:

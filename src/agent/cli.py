@@ -12,7 +12,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from . import cost, keystore
+from . import keystore
 from .assure.monitor import flags as monitor_flags
 from .context import AgentContext
 from .execute.loop import run_task
@@ -222,10 +222,9 @@ def cmd_status(ctx, args, console) -> int:
                   who(ctx, task)["requested_by"])
     console.print(t)
     for name, b in ctx.backends.items():
-        if st := cost.login(b):
-            who_, how = ("ChatGPT", "bucephalus login chatgpt") if b.cfg.auth == "siwc" else ("Claude", "claude auth login")
-            console.print(f"{name}: signed in to {who_} ({st['plan'] or 'plan unknown'})" if st["logged_in"]
-                          else f"[{theme['warning']}]{name}: not signed in to {who_} - run `{how}`[/]")
+        if st := b.login():
+            console.print(f"{name}: signed in to {b.account} ({st['plan'] or 'plan unknown'})" if st["logged_in"]
+                          else f"[{theme['warning']}]{name}: not signed in to {b.account} - run `{b.login_command}`[/]")
     pend = ctx.pending_approvals()
     if pend:
         console.print(f"[{theme['warning']}]{len(pend)} approval(s) waiting — bucephalus approvals[/]")

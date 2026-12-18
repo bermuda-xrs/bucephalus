@@ -7,17 +7,8 @@ from dataclasses import dataclass
 from ..kernel.types import TokenUsage
 
 
-def compute_cost(usage: TokenUsage, backend_cfg: dict) -> float:
-    cost = (
-        usage.input_tokens * backend_cfg["input_cost_per_mtok"] / 1e6
-        + usage.output_tokens * backend_cfg["output_cost_per_mtok"] / 1e6
-        + usage.cache_read_tokens * backend_cfg["cache_read_per_mtok"] / 1e6
-        + usage.cache_write_tokens * backend_cfg["cache_write_per_mtok"] / 1e6
-    )
-    prompt = usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens
-    if "long_over" in backend_cfg and prompt > backend_cfg["long_over"]:
-        cost *= backend_cfg["long_x"]
-    return cost
+API_USD = "CASE WHEN billing='plan' THEN 0 ELSE cost_usd END"
+PLAN_USD = "CASE WHEN billing='plan' THEN cost_usd ELSE 0 END"
 
 
 def begin_call(conn: sqlite3.Connection, task_id: str, backend: str, purpose: str,
@@ -98,9 +89,9 @@ class Telemetry:
     def metrics(self, task_id: str) -> TaskMetrics:
         m = TaskMetrics(task_id=task_id)
         rows = self.conn.execute(
-            """SELECT backend, input_tokens, output_tokens, cache_read_tokens,
-                      cache_write_tokens, CASE WHEN billing='plan' THEN 0 ELSE cost_usd END, wall_ms, escalated
-               FROM calls WHERE task_id=?""",
+            f"""SELECT backend, input_tokens, output_tokens, cache_read_tokens,
+                       cache_write_tokens, {API_USD}, wall_ms, escalated
+                FROM calls WHERE task_id=?""",
             (task_id,),
         ).fetchall()
         cache_read = 0

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -101,6 +102,10 @@ class BackendConfig(_Section):
         return self
 
     @property
+    def billing(self) -> Literal["plan", "api"]:
+        return "plan" if self.kind == "claude_cli" or self.auth == "siwc" else "api"
+
+    @property
     def budgeted_window(self) -> int:
         return self.usable_context_window or self.context_window
 
@@ -158,14 +163,6 @@ class BackendConfig(_Section):
     @property
     def needs_action_envelope(self) -> bool:
         return self.trust_tier == "local"
-
-    def cost_vector(self) -> dict[str, float]:
-        return {
-            "input_cost_per_mtok": self.input_cost_per_mtok,
-            "output_cost_per_mtok": self.output_cost_per_mtok,
-            "cache_read_per_mtok": self.cache_read_per_mtok,
-            "cache_write_per_mtok": self.cache_write_per_mtok,
-        }
 
 
 class Limits(_Section):
@@ -277,6 +274,21 @@ class CostConfig(_Section):
     run_budget_usd: float = 100.0
     on_plan_limit: str = "ask"
 
+    @field_validator("on_plan_limit")
+    @classmethod
+    def _policy(cls, p: str) -> str:
+        if p != "ask" and not re.fullmatch(r"auto:(api|local):.+", p):
+            raise ValueError(f"cost.on_plan_limit={p!r}: use ask, auto:api:<backend> or auto:local:<backend>")
+        return p
+
+    @property
+    def switch_to(self) -> str | None:
+        return None if self.on_plan_limit == "ask" else self.on_plan_limit.split(":", 2)[2]
+
+    @property
+    def switch_tier(self) -> str | None:
+        return None if self.on_plan_limit == "ask" else self.on_plan_limit.split(":", 2)[1]
+
 
 class Config(_Section):
     profile: Literal["local", "mixed"] = "mixed"
@@ -367,9 +379,9 @@ def config_from_raw(raw: dict, profile: str | None = None) -> Config:
         raw["profile"] = profile
     cfg = Config.model_validate(raw)
     cfg.validate_autonomy()
-    from .cost import validate_plan_limit
+    from .plan_limit import validate
 
-    validate_plan_limit(cfg)
+    validate(cfg)
     ignored = ignored_keys(cfg)
     if ignored:
         import sys

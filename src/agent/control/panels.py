@@ -106,13 +106,11 @@ def measurement(ctx) -> dict:
 
 def settings(ctx) -> dict:
     from ..config import LONG_FILES
-    from ..cost import billing, login
-
     c = ctx.config
     return {"profile": c.profile,
             "backends": [{"name": n, "kind": b.cfg.kind, "model": b.cfg.model,
-                          "tier": b.cfg.trust_tier, "window": b.cfg.budgeted_window, "billing": billing(b.cfg),
-                          **({"login": s} if (s := login(b)) else {})}
+                          "tier": b.cfg.trust_tier, "window": b.cfg.budgeted_window, "billing": b.cfg.billing,
+                          **({"login": s} if (s := b.login()) else {})}
                          for n, b in sorted(ctx.backends.items())],
             "limits": json.loads(c.limits.model_dump_json()),
             "autonomy": json.loads(c.autonomy.model_dump_json()),

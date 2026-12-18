@@ -165,7 +165,9 @@ CREATE TABLE IF NOT EXISTS approvals (
     status      TEXT NOT NULL,
     decided_at  REAL,
     created_at  REAL NOT NULL,
-    consumed_at REAL
+    consumed_at REAL,
+    asker       TEXT NOT NULL DEFAULT 'model',
+    decided_by  TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_approvals_status ON approvals(status);
 
@@ -478,6 +480,8 @@ _ADDED_COLUMNS = (
     ("tasks", "origin", "TEXT NOT NULL DEFAULT 'local'"),
     ("tasks", "followup_root", "TEXT"),
     ("approvals", "consumed_at", "REAL"),
+    ("approvals", "asker", "TEXT NOT NULL DEFAULT 'model'"),
+    ("approvals", "decided_by", "TEXT"),
     ("calls", "model", "TEXT"),
     ("calls", "est_input_tokens", "INTEGER"),
     ("calls", "billing", "TEXT NOT NULL DEFAULT 'api'"),
@@ -610,7 +614,9 @@ def transaction(conn: sqlite3.Connection):
 
 def init_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA_SQL)
-    _add_missing_columns(conn)
+    if "approvals.asker" in _add_missing_columns(conn):
+        conn.execute("UPDATE approvals SET asker='harness' WHERE consumed_at IS NULL AND (tool='plan_limit' OR "
+                     "(tool='pr_push' AND task_id IN (SELECT id FROM tasks WHERE status='done')))")
     _calls_allow_unreturned(conn)
     _plans_keyed_by_task(conn)
     _search_indexes_no_grader(conn)
