@@ -3,7 +3,7 @@ from __future__ import annotations
 import sqlite3
 
 
-def task_tree(conn: sqlite3.Connection, task_id: str) -> set[str]:
+def run_root(conn: sqlite3.Connection, task_id: str) -> str:
     root = conn.execute(
         """WITH RECURSIVE up(id, parent_id) AS (
                SELECT id, parent_id FROM tasks WHERE id = ?
@@ -13,7 +13,11 @@ def task_tree(conn: sqlite3.Connection, task_id: str) -> set[str]:
            SELECT id FROM up WHERE parent_id IS NULL LIMIT 1""",
         (task_id,),
     ).fetchone()
-    root_id = root[0] if root else task_id
+    return root[0] if root else task_id
+
+
+def task_tree(conn: sqlite3.Connection, task_id: str) -> set[str]:
+    root_id = run_root(conn, task_id)
     rows = conn.execute(
         """WITH RECURSIVE down(id) AS (
                SELECT id FROM tasks WHERE id = ?

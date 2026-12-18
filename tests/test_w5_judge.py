@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from agent.assure.verifiers import JUDGE_PREFIX, JudgeVerifier
+from agent.assure.judge import JUDGE_PREFIX, JudgeVerifier
 from agent.execute.loop import run_task
 from agent.kernel.tasks import create_task, load_task
 from agent.kernel.types import Budget, TaskContract, VerifyResult
@@ -185,3 +185,37 @@ def test_held_out_grader_output_reaches_neither_judge_nor_board(ctx, task):
     assert seen and all("flag ok" not in p for p in seen)
     assert "the file is empty" not in (d / "progress.md").read_text(encoding="utf-8")
     assert "the file is empty" not in json.dumps(_items(d))
+
+
+def _limit():
+    from agent.models.base import PlanLimit
+
+    raise PlanLimit("plan usage limit reached")
+
+
+def test_a_plan_limit_while_judging_pauses_the_task_instead_of_failing_it(ctx):
+    _wire(ctx, _limit)
+    t = _task(ctx)
+    r = run_task(ctx, t.id)
+    assert r.status == "paused" and load_task(ctx.conn, t.id).status.value == "paused"
+    assert not ctx.conn.execute("SELECT 1 FROM events WHERE task_id=? AND type='verify.failed'", (t.id,)).fetchone()
+
+
+@pytest.mark.parametrize("stop", ["plan_limit", "budget"])
+def test_the_judge_lets_control_flow_stops_through(ctx, task, stop):
+    from agent.cost import BudgetStop
+    from agent.models.base import PlanLimit
+
+    err = PlanLimit("limit") if stop == "plan_limit" else BudgetStop("spent")
+
+    def raise_it():
+        raise err
+
+    _wire(ctx, raise_it)
+    ok = VerifyResult(passed=True, score=1.0, observation="ok", verifier_id="pytest")
+    with pytest.raises(type(err)):
+        JudgeVerifier(ctx).check("answer", task.contract, task=task, mechanical=[ok])
+
+
+def test_the_judge_is_not_a_primary_verifier(ctx):
+    assert "judge" not in ctx.mesh.registry

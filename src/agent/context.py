@@ -75,7 +75,6 @@ class AgentContext:
         self.phase: str = "execute"
         self.executing_backend: str | None = None
         self.plan_switch: dict[str, str] = {}
-        self._run_budgets: dict[str, float] = {}
         self.web_fetcher = None
 
         self._tool_policy: dict[str, object] = {}
@@ -419,7 +418,7 @@ class AgentContext:
             estimated_irrelevant_tokens=isolated,
             output_schema={"type": "object", "properties": {"findings": {"type": "string"}}},
             success_criterion="json_schema",
-            budget=Budget(usd=task.budget.remaining_usd() * 0.3,
+            budget=Budget(usd=task.budget.usd,
                           seconds=int(task.budget.remaining_seconds() * 0.3)),
             is_tightly_coupled=len(bulky) <= 2,
             artifact_scope=task.contract.artifact_scope,

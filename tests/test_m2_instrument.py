@@ -44,19 +44,30 @@ def test_no_call_bypasses_telemetry(ctx, task, scripted):
     assert rows == spy_calls > 0
 
 
-def test_zero_budget_means_free_backends_only_not_cannot_run():
-    from agent.kernel.types import Budget
+def test_zero_budget_means_free_backends_only_not_cannot_run(ctx):
+    import pytest
 
-    free = Budget(usd=0.0, seconds=600)
-    assert not free.exhausted(), "a $0 budget blocked a free task before step 0"
+    from agent.cost import BudgetStop, check_before
+    from agent.kernel.tasks import create_task
+    from agent.kernel.types import Budget, TaskContract
+    from conftest import record_call
 
-    free.spent_usd = 0.0001
-    assert free.exhausted()
+    def run(usd):
+        return create_task(ctx.conn, ctx.log, TaskContract(goal="g"), Budget(usd=usd, seconds=600)).id
 
-    paid = Budget(usd=0.50, seconds=600)
-    assert not paid.exhausted()
-    paid.spent_usd = 0.50
-    assert paid.exhausted(), "paid budgets must still stop at the limit"
+    free = run(0.0)
+    record_call(ctx.conn, free, "local", "step", TokenUsage(), 0.0, 1)
+    check_before(ctx, free)
+    record_call(ctx.conn, free, "cloud", "step", TokenUsage(), 0.0001, 1)
+    with pytest.raises(BudgetStop):
+        check_before(ctx, free)
+
+    paid = run(0.50)
+    record_call(ctx.conn, paid, "cloud", "step", TokenUsage(), 0.49, 1)
+    check_before(ctx, paid)
+    record_call(ctx.conn, paid, "cloud", "step", TokenUsage(), 0.01, 1)
+    with pytest.raises(BudgetStop, match="0.50"):
+        check_before(ctx, paid)
 
     timed = Budget(usd=0.0, seconds=10)
     timed.spent_seconds = 10
