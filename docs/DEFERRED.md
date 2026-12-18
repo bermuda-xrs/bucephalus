@@ -427,7 +427,9 @@ share after call 1 is above 80% and no call shows extra turns, the admission rel
 ## D84 - the run board's limits (2026-12-13, W1)
 
 - One fresh child session per item. A session that spans N items, to share the prompt cache, is not built.
-- `features.json` statuses are not pinned (only `spec.md` is): the gate keeps the builder out of `runs/`, nothing else.
+- Item state is the `board.item_*` events; `features.json` and `progress.md` are views, so editing them changes nothing.
+- One worker per board: `run_board` resumes every `doing` item it finds at start, so parallel workers still need a
+  claim owner (worker id or lease) before they can tell an orphan from a live claim.
 - A kill between a child's spend and its board update under-charges the parent's budget by that child's last stretch.
 - `progress.md` is not yet mirrored into a draft PR (G-A).
 
