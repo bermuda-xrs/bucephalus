@@ -164,7 +164,8 @@ class EventLog:
                    VALUES (?,?,?,?,?,?,?)""",
                 (task_id, seq, etype, canonical(payload), prev_hash, h, time.time()),
             )
-            self.conn.commit()
+            if self.conn.isolation_level is not None:
+                self.conn.commit()
             return h
 
     def verify(self, task_id: str) -> tuple[bool, int | None]:

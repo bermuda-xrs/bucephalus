@@ -3,18 +3,27 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from ..kernel.db import chain_lock, transaction
+from ..kernel.events import EventLog
 from ..kernel.integrity import IntegrityError
 
-STATUSES = ("todo", "doing", "done", "blocked")
 MAX_RETURNS = 1
 _PIN = "board.spec_pinned"
+_MOVES = ("board.item_taken", "board.item_returned", "board.item_done", "board.item_blocked")
 
 
-class BoardError(ValueError):
-    pass
+@dataclass
+class Item:
+    id: str
+    title: str
+    check: str
+    status: str = "todo"
+    child: str | None = None
+    returns: int = 0
+    note: str = ""
 
 
 def run_dir(ctx, task_id: str) -> Path:
@@ -27,17 +36,53 @@ def _write(p: Path, text: str) -> None:
     os.replace(tmp, p)
 
 
-def _progress(items: list[dict]) -> str:
+def _progress(items: list[Item]) -> str:
     def part(title, states):
-        rows = [f"- {i['id']}: {i['title']}" + (f" ({i['note']})" if i.get("note") else "")
-                for i in items if i["status"] in states]
+        rows = [f"- {i.id}: {i.title}" + (f" ({i.note})" if i.note else "") for i in items if i.status in states]
         return f"## {title}\n" + ("\n".join(rows) or "- none") + "\n"
     return "# Progress\n\n" + part("Done", ("done",)) + "\n" + part("Next", ("doing", "todo")) + "\n" + part("Blocked", ("blocked",))
 
 
-def _save(d: Path, items: list[dict]) -> None:
-    _write(d / "features.json", json.dumps(items, indent=2))
+def _render(ctx, task_id: str, items: list[Item]) -> None:
+    d = run_dir(ctx, task_id)
+    rows = [{k: v for k, v in asdict(i).items() if v and k != "check"} for i in items]
+    _write(d / "features.json", json.dumps(rows, indent=2))
     _write(d / "progress.md", _progress(items))
+
+
+def items(conn, task_id: str, plan) -> list[Item]:
+    state = {s.id: Item(s.id, s.intent, s.success_criterion) for s in plan.steps}
+    marks = ",".join("?" * len(_MOVES))
+    for etype, raw in conn.execute(f"SELECT type, payload_json FROM events WHERE task_id=? AND type IN ({marks}) "
+                                   "ORDER BY seq", (task_id, *_MOVES)):
+        p = json.loads(raw)
+        i = state[p["item"]]
+        if etype == "board.item_taken":
+            i.status, i.child = "doing", p["child"]
+        elif etype == "board.item_returned":
+            i.status, i.child, i.returns, i.note = "todo", None, i.returns + 1, p["reasons"]
+        else:
+            i.status = "done" if etype == "board.item_done" else "blocked"
+            i.note = p.get("note", "")
+    return list(state.values())
+
+
+def claim(ctx, task_id: str, plan) -> Item | None:
+    from ..kernel.tasks import new_task_id
+
+    with chain_lock(), transaction(ctx.conn) as w:
+        free = next((i for i in items(w, task_id, plan) if i.status == "todo"), None)
+        if free is not None:
+            free.status, free.child = "doing", new_task_id()
+            log = EventLog(w)
+            log.append(task_id, "board.item_taken", {"item": free.id, "child": free.child})
+    return free
+
+
+def _shown(ctx, task_id: str, plan) -> list[Item]:
+    its = items(ctx.conn, task_id, plan)
+    _render(ctx, task_id, its)
+    return its
 
 
 def write_board(ctx, task, plan) -> Path:
@@ -45,7 +90,7 @@ def write_board(ctx, task, plan) -> Path:
     d.mkdir(parents=True, exist_ok=True)
     checks = "\n".join(f"- {s.id}: {s.success_criterion} — {s.intent}" for s in plan.steps)
     _write(d / "spec.md", f"# {plan.objective}\n\n## Done checks\n{checks}\n")
-    _save(d, [{"id": s.id, "title": s.intent, "status": "todo"} for s in plan.steps])
+    _render(ctx, task.id, [Item(s.id, s.intent, s.success_criterion) for s in plan.steps])
     ctx.log.append(task.id, "board.written", {"run": str(d), "items": len(plan.steps)})
     return d
 
@@ -84,25 +129,6 @@ def verify_spec_pin(ctx, task) -> str | None:
     return (d / "spec.md").read_text(encoding="utf-8")
 
 
-def read_features(d: Path, spec: str) -> list[dict]:
-    try:
-        items = json.loads((d / "features.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
-        raise BoardError(f"features.json is unreadable: {e}") from e
-    if not isinstance(items, list):
-        raise BoardError("features.json must be a list of items")
-    known, seen = set(re.findall(r"^- (\S+): ", spec, re.M)), set()
-    for i in items:
-        ok = (isinstance(i, dict) and isinstance(i.get("id"), str) and isinstance(i.get("title"), str)
-              and i.get("status") in STATUSES and (i["status"] != "doing" or isinstance(i.get("child"), str)))
-        if not ok:
-            raise BoardError(f"features.json has a malformed item: {str(i)[:120]}")
-        if i["id"] in seen or i["id"] not in known:
-            raise BoardError(f"features.json item {i['id']!r} is repeated or not in the approved spec")
-        seen.add(i["id"])
-    return items
-
-
 def _judged_out(ctx, child_id: str) -> str | None:
     row = ctx.conn.execute("SELECT type, payload_json FROM events WHERE task_id=? AND type IN "
                            "('verify.passed', 'verify.failed') ORDER BY seq DESC LIMIT 1", (child_id,)).fetchone()
@@ -119,51 +145,47 @@ def _work(ctx, child_id: str):
     return run_task(ctx, child_id)
 
 
-def _child(ctx, task, item: dict, spec: str):
+def _child(ctx, task, item: Item, spec: str):
     from ..kernel.tasks import create_task, load_task
     from ..kernel.types import Budget, TaskContract
 
     try:
-        return load_task(ctx.conn, item["child"])
+        return load_task(ctx.conn, item.child)
     except KeyError:
         pass
-    check = re.search(rf"^- {re.escape(item['id'])}: (\S+)", spec, re.M).group(1)
     goal = (f"{spec}\nWork only this item of the run board, then give your final answer.\n"
-            f"Item {item['id']}: {item['title']}\nIts done check: {check}")
+            f"Item {item.id}: {item.title}\nIts done check: {item.check}")
     budget = Budget(usd=task.budget.remaining_usd(), seconds=int(task.budget.remaining_seconds()))
-    return create_task(ctx.conn, ctx.log, TaskContract(goal=goal, success_criterion=check,
+    return create_task(ctx.conn, ctx.log, TaskContract(goal=goal, success_criterion=item.check,
                                                        artifact_scope=task.contract.artifact_scope),
-                       budget, parent_id=task.id, task_id=item["child"])
+                       budget, parent_id=task.id, task_id=item.child)
 
 
 # ponytail: one fresh child session per item; a session spanning N items (to share the prompt cache) is the upgrade
 def run_board(ctx, task_id: str):
-    from ..execute.loop import TaskResult
-    from ..kernel.integrity import resume
-    from ..kernel.tasks import load_task, new_task_id, set_status, spend
+    from ..execute.loop import TaskResult, open_run
+    from ..kernel.tasks import load_task, set_status, spend
     from ..kernel.types import TaskStatus
     from .planner import verify_plan_pin
 
     task = load_task(ctx.conn, task_id)
-    d, n = run_dir(ctx, task.id), 0
+    open_run(ctx, task)
+    n = 0
     try:
-        resume(ctx.conn, task.id, ctx.log, ctx.anchor)
-        verify_plan_pin(ctx, task)
-        set_status(ctx.conn, ctx.log, task, TaskStatus.RUNNING)
+        plan = verify_plan_pin(ctx, task)
+        its = items(ctx.conn, task.id, plan)
+        orphans = [i for i in its if i.status == "doing"]
         while True:
             spec = verify_spec_pin(ctx, task)
-            items = read_features(d, spec)
-            item = (next((i for i in items if i["status"] == "doing"), None)
-                    or next((i for i in items if i["status"] == "todo"), None))
-            if item is None:
+            if not any(i.status in ("todo", "doing") for i in its):
                 break
             if task.budget.exhausted():
                 set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "budget_exhausted")
-                return TaskResult(task.id, "budget_exhausted", _progress(items), n)
-            if item["status"] == "todo":
-                item.update(status="doing", child=new_task_id())
-                _save(d, items)
-                ctx.log.append(task.id, "board.item_taken", {"item": item["id"], "child": item["child"]})
+                return TaskResult(task.id, "budget_exhausted", _progress(its), n)
+            item = orphans.pop(0) if orphans else claim(ctx, task.id, plan)
+            if item is None:
+                break
+            _shown(ctx, task.id, plan)
             child = _child(ctx, task, item, spec)
             if child.status not in (TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.HALTED):
                 before = child.budget
@@ -176,30 +198,22 @@ def run_board(ctx, task_id: str):
                     return TaskResult(task.id, "paused", None, n, r.reason, r.approval_id)
             ok = child.status == TaskStatus.DONE
             why = None if ok else _judged_out(ctx, child.id)
-            if why and item.get("returns", 0) < MAX_RETURNS:
-                del item["child"]
-                item.update(status="todo", returns=item.get("returns", 0) + 1, note=why)
-                _save(d, items)
-                ctx.log.append(task.id, "board.item_returned", {"item": item["id"], "child": child.id, "reasons": why})
-                n += 1
-                continue
-            item["status"] = "done" if ok else "blocked"
-            if not ok:
-                item["note"] = why or f"task {child.id} {child.status.value}"
-            _save(d, items)
-            ctx.log.append(task.id, "board.item_done" if ok else "board.item_blocked",
-                           {"item": item["id"], "child": child.id})
             n += 1
+            if why and item.returns < MAX_RETURNS:
+                ctx.log.append(task.id, "board.item_returned", {"item": item.id, "child": child.id, "reasons": why})
+            elif ok:
+                ctx.log.append(task.id, "board.item_done", {"item": item.id, "child": child.id})
+            else:
+                ctx.log.append(task.id, "board.item_blocked",
+                               {"item": item.id, "child": child.id, "note": why or f"task {child.id} {child.status.value}"})
+            its = _shown(ctx, task.id, plan)
     except IntegrityError:
         set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "integrity_halt")
         raise
-    except BoardError:
-        set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "board_malformed")
-        raise
-    blocked = any(i["status"] == "blocked" for i in items)
+    blocked = any(i.status == "blocked" for i in its)
     set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED if blocked else TaskStatus.DONE,
                "blocked items" if blocked else "")
-    return TaskResult(task.id, "failed" if blocked else "done", _progress(items), n)
+    return TaskResult(task.id, "failed" if blocked else "done", _progress(its), n)
 
 
 def unfinished(conn) -> list[str]:
