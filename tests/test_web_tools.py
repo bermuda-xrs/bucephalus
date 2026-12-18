@@ -12,13 +12,9 @@ sys.path.insert(0, str(ROOT / "src"))
 from agent.config import BackendConfig, Config  # noqa: E402
 from agent.context import AgentContext  # noqa: E402
 from agent.execute.loop import run_task  # noqa: E402
-from agent.execute.tools import (  # noqa: E402
-    default_registry,
-    tool_edit_file,
-    tool_glob,
-    tool_grep,
-    tool_web_fetch,
-)
+from agent.execute.tools import default_registry  # noqa: E402
+from agent.execute.tools.files import tool_edit_file, tool_glob, tool_grep  # noqa: E402
+from agent.execute.tools.web import tool_web_fetch  # noqa: E402
 from agent.kernel.tasks import create_task  # noqa: E402
 from agent.kernel.types import Budget, Taint, TaskContract  # noqa: E402
 from agent.memory.store import MemoryStore  # noqa: E402
@@ -293,7 +289,7 @@ def test_search_unwraps_the_redirect_so_provenance_names_the_real_site():
 
 def test_a_failed_search_comes_back_as_data_carrying_its_kind(tmp_path, monkeypatch):
     from agent.net import search as search_mod
-    import agent.execute.tools as tools_mod
+    import agent.execute.tools.web as tools_mod
 
     ctx = make_ctx(tmp_path)
     t = new_task(ctx)
@@ -318,7 +314,7 @@ def test_a_failed_search_comes_back_as_data_carrying_its_kind(tmp_path, monkeypa
 
 def test_an_honest_empty_result_is_not_a_failure(tmp_path, monkeypatch):
     from agent.net import search as search_mod
-    import agent.execute.tools as tools_mod
+    import agent.execute.tools.web as tools_mod
 
     ctx = make_ctx(tmp_path)
     t = new_task(ctx)
@@ -360,7 +356,7 @@ def test_grep_finds_lines_with_file_and_number(tmp_path):
 
 
 def test_grep_is_bounded_so_it_cannot_flood_the_context(tmp_path):
-    from agent.execute.tools import MAX_GREP_HITS
+    from agent.execute.tools.files import MAX_GREP_HITS
 
     ctx = make_ctx(tmp_path)
     for i in range(20):

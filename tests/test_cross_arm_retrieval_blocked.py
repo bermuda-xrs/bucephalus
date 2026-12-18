@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from agent.execute.tools import tool_expand, tool_find  # noqa: E402
+from agent.execute.tools.lookup import tool_expand, tool_find  # noqa: E402
 from agent.kernel.db import open_db  # noqa: E402
 from agent.kernel.scope import isolation_state, task_tree, visible_tasks  # noqa: E402
 

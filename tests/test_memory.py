@@ -215,7 +215,7 @@ def test_a_benchmark_run_gets_an_empty_snapshot_with_the_same_shape(store):
 
 
 def test_the_memory_tools_refuse_to_write_during_a_measurement_run(tmp_path):
-    from agent.execute.tools import tool_memory_consolidate, tool_memory_write
+    from agent.execute.tools.lookup import tool_memory_consolidate, tool_memory_write
 
     class Cfg:
         isolate_retrieval = True

@@ -11,7 +11,7 @@ from agent.control.guard import AccessGuard
 from agent.delegate.contracts import scope_widens
 from agent.execute.codeact import run_code_action
 from agent.execute.loop import run_task
-from agent.execute.tools import ToolSpec
+from agent.execute.tools.spec import ToolSpec
 from agent.kernel.tasks import create_task
 from agent.kernel.types import Budget, Taint, TaskContract
 from agent.security.capabilities import _GLOB_ARGS, _PATH_KEYS, gate_tool_call

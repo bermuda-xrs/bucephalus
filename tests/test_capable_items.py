@@ -5,7 +5,7 @@ import pytest
 from agent.config import BackendConfig
 from agent.context import AgentContext
 from agent.execute.loop import run_task
-from agent.execute.tools import tool_calc
+from agent.execute.tools.run import tool_calc
 from test_first_holds import READ, TOTAL, _events, _task
 
 CODE = '{"kind": "action", "tool": "run_code", "args": {"code": "print(3 + 4)"}}'

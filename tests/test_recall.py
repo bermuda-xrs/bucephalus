@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 
 import agent.execute.loop as loop
-from agent.execute.tools import default_registry, tool_expand, tool_find
+from agent.execute.tools import default_registry
+from agent.execute.tools.lookup import tool_expand, tool_find
 from agent.kernel import search as search_mod
 from agent.kernel.types import Taint
 from agent.ledger.artifacts import remember, write_artifact

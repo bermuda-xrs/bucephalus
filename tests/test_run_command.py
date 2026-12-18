@@ -5,7 +5,7 @@ import json
 import pytest
 
 from agent.execute.command import CommandRefused, to_program
-from agent.execute.tools import tool_run_command
+from agent.execute.tools.run import tool_run_command
 
 
 @pytest.mark.parametrize("command,verification", [

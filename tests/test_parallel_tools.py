@@ -12,11 +12,8 @@ sys.path.insert(0, str(ROOT / "bench"))
 
 from agent.config import BackendConfig, Config  # noqa: E402
 from agent.context import AgentContext  # noqa: E402
-from agent.execute.tools import (  # noqa: E402
-    MAX_PARALLEL_CALLS,
-    default_registry,
-    tool_parallel,
-)
+from agent.execute.tools import default_registry  # noqa: E402
+from agent.execute.tools.run import MAX_PARALLEL_CALLS, tool_parallel  # noqa: E402
 from agent.kernel.tasks import create_task  # noqa: E402
 from agent.kernel.types import Budget, Taint, TaskContract  # noqa: E402
 from agent.security.exposure import ToolPolicy  # noqa: E402
@@ -75,7 +72,7 @@ def test_a_batch_really_runs_at_once(tmp_path):
     ctx = make_ctx(tmp_path, width=5)
     t = new_task(ctx)
 
-    from agent.execute.tools import ToolSpec
+    from agent.execute.tools.spec import ToolSpec
 
     barrier = threading.Barrier(5, timeout=60)
 
@@ -98,7 +95,7 @@ def test_width_one_is_genuinely_sequential(tmp_path):
     seen: list[int] = []
     lock = threading.Lock()
 
-    from agent.execute.tools import ToolSpec
+    from agent.execute.tools.spec import ToolSpec
 
     def note(c, task, **kw):
         with lock:
@@ -163,7 +160,7 @@ def test_a_denied_call_refuses_the_whole_batch_and_nothing_runs(tmp_path):
     five_files(tmp_path)
 
     ran: list[str] = []
-    from agent.execute.tools import ToolSpec
+    from agent.execute.tools.spec import ToolSpec
 
     def watch(c, task, **kw):
         ran.append("permitted call executed")
@@ -213,7 +210,7 @@ def test_the_capability_gate_also_refuses_the_whole_batch(tmp_path):
 
 
 def test_every_call_is_gated_before_any_call_runs(tmp_path):
-    src = (ROOT / "src" / "agent" / "execute" / "tools.py").read_text(
+    src = (ROOT / "src" / "agent" / "execute" / "tools" / "run.py").read_text(
         encoding="utf-8")
     i = src.index("def tool_parallel")
     body = src[i:src.index(chr(10) + "def ", i + 10)]

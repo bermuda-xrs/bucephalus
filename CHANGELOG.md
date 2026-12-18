@@ -10,6 +10,16 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Refactor: the tools module becomes a package - 2026-12-18 (no HARNESS_VERSION change: prompt bytes identical)
+
+- `execute/tools.py` (1,149 lines) is now `execute/tools/`: `spec.py` (`ToolSpec`, `ToolRegistry`, the familiar
+  names, `say`, and `reader(...)` for the read-only, untrusted-in, untrusted-out shape), `files.py` (read, list,
+  write, edit, patch, glob, grep, search), `lookup.py` (memory, `find`, `expand`, `arsenal_save`), `run.py`
+  (`run_code`, `run_command`, `parallel`, `calc`, `update_plan`), `web.py` and `outward.py` (outbox, `git_push`,
+  `pr_push`). Each tool's spec sits next to its function; `__init__.py` holds `default_registry` and the kits.
+- Callers import from the module that owns a name; nothing is re-exported. Every spec's fields and the three kits'
+  manuals are byte-identical to before, so the version 28 digest still holds.
+
 ## Refactor: two lookup tools over one search layer - 2026-12-18 (HARNESS_VERSION 28: the tool manual changes)
 
 - `find(query, layer, limit, offset)` replaces `recall`, `search_history` and `arsenal_search`. `layer` is `ledger`

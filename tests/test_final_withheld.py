@@ -6,7 +6,7 @@ import pytest
 
 from agent.execute import shadow
 from agent.execute.loop import run_task
-from agent.execute.tools import tool_read_file
+from agent.execute.tools.files import tool_read_file
 from agent.kernel.tasks import create_task
 
 JFINAL = '{"kind": "final", "answer": "ok"}'

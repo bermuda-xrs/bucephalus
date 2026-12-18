@@ -153,7 +153,7 @@ def test_a_snippet_never_returns_a_whole_artifact(conn):
 
 
 def test_a_subtask_reports_its_root_as_the_session(conn):
-    from agent.execute.tools import tool_find
+    from agent.execute.tools.lookup import tool_find
 
     add_task(conn, "root", "the parent goal")
     add_task(conn, "child", "delegated subgoal about flanges", parent="root")
@@ -172,7 +172,7 @@ def test_query_syntax_is_searched_as_words_not_a_crash(conn):
 
 
 def test_the_tool_marks_every_result_untrusted(conn):
-    from agent.execute.tools import tool_find
+    from agent.execute.tools.lookup import tool_find
 
     ctx = _ctx(conn)
     add_task(conn, "t1", "a goal about magnets")
@@ -186,7 +186,7 @@ def test_the_tool_marks_every_result_untrusted(conn):
 
 
 def test_a_contract_hit_renders_the_goal_not_raw_json(conn):
-    from agent.execute.tools import tool_find
+    from agent.execute.tools.lookup import tool_find
 
     ctx = _ctx(conn)
     add_task(conn, "t1", "measure the coefficient of drag")
@@ -304,7 +304,7 @@ def test_a_database_from_before_actions_were_indexed_is_caught_up_when_opened(tm
 
 
 def test_isolated_retrieval_hides_other_tasks_actions(conn):
-    from agent.execute.tools import tool_find
+    from agent.execute.tools.lookup import tool_find
 
     add_task(conn, "t1", "mine")
     add_task(conn, "t2", "theirs")
@@ -324,7 +324,7 @@ def test_isolated_retrieval_hides_other_tasks_actions(conn):
 def test_a_hit_says_which_conversation_it_sits_in(conn):
     import time
 
-    from agent.execute.tools import tool_find
+    from agent.execute.tools.lookup import tool_find
 
     add_task(conn, "t1", "plan the heron survey")
     conn.execute("INSERT INTO conversations(id, title, created_at, updated_at) VALUES ('c1', 'Birds', ?, ?)",
