@@ -10,7 +10,7 @@ import pytest
 import agent.execute.loop as loop
 from agent.context import AgentContext
 from agent.execute.loop import run_task
-from agent.execute.tools import tool_expand, tool_find
+from agent.execute.tools.lookup import tool_expand, tool_find
 from agent.kernel import sessions
 from agent.kernel.tasks import create_task
 from agent.kernel.types import Budget, Taint, TaskContract

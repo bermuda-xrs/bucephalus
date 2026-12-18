@@ -10,7 +10,7 @@ import time
 from ..kernel.types import Taint
 from ..proc import kill_tree
 from .hooks import _env
-from .tools import ToolSpec
+from .tools.spec import ToolSpec
 
 PROTOCOL = "2024-11-05"
 MAX_RESULT_CHARS = 20000

@@ -105,7 +105,7 @@ def test_d1_a_fresh_reviewer_can_return_the_answer_once(sm, task, workspace):
 
 
 def test_e1_hashline_reads_anchor_lines_and_edits_check_them(sm, task, workspace):
-    from agent.execute.tools import line_anchor, tool_edit_lines, tool_read_file
+    from agent.execute.tools.files import line_anchor, tool_edit_lines, tool_read_file
 
     sm.backends["cloud"].cfg.edit_format = "hashline"
     (workspace / "c.ini").write_text("[a]\nx = 1\ny = 2\n", encoding="utf-8")
@@ -119,7 +119,7 @@ def test_e1_hashline_reads_anchor_lines_and_edits_check_them(sm, task, workspace
 
 
 def test_e1_the_small_profile_reads_anchors_by_default_so_its_edit_lines_tool_is_usable(sm, task, workspace):
-    from agent.execute.tools import line_anchor, tool_read_file
+    from agent.execute.tools.files import line_anchor, tool_read_file
 
     (workspace / "c.ini").write_text("[a]" + chr(10) + "x = 1" + chr(10), encoding="utf-8")
     assert "edit_lines" in sm.tools.names()

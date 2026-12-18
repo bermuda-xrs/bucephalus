@@ -7,7 +7,7 @@ import pytest
 
 from agent.config import Config
 from agent.execute.loop import PAGE_MAX_TOKENS, _ceiling_half, _inline_cap, _render_result, page_tokens, run_task
-from agent.execute.tools import tool_read_file
+from agent.execute.tools.files import tool_read_file
 from agent.tokens import count_tokens
 
 CONTROL = Path(__file__).resolve().parents[1] / "src" / "agent" / "control"
@@ -131,7 +131,7 @@ def test_the_settings_pane_has_the_selector():
 
 
 def test_read_file_on_a_directory_says_so(ctx, task, workspace):
-    from agent.execute.tools import tool_read_file
+    from agent.execute.tools.files import tool_read_file
 
     (workspace / "sub").mkdir()
     out = tool_read_file(ctx, task, "work/sub")
@@ -141,7 +141,7 @@ def test_read_file_on_a_directory_says_so(ctx, task, workspace):
 def test_read_file_reads_no_more_than_its_cap(ctx, task, workspace, monkeypatch):
     from pathlib import Path
 
-    from agent.execute import tools
+    from agent.execute.tools import files as tools
 
     (workspace / "big.txt").write_text("x" * 50, encoding="utf-8")
     monkeypatch.setattr(tools, "MAX_READ_CHARS", 10)

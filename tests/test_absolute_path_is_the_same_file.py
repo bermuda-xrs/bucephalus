@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from agent.execute.tools import EDIT_LINES
+from agent.execute.tools.files import EDIT_LINES
 from agent.kernel.types import Taint
 from agent.security.capabilities import gate_tool_call
 

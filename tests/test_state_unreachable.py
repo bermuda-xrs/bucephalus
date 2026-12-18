@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from agent.execute.codeact import run_code_action
-from agent.execute.tools import tool_glob, tool_grep, tool_list_dir
+from agent.execute.tools.files import tool_glob, tool_grep, tool_list_dir
 from agent.kernel.tasks import create_task
 from agent.kernel.types import Budget, Taint, TaskContract
 from agent.memory.store import MemoryStore, record_fingerprint

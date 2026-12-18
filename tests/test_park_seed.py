@@ -66,7 +66,7 @@ def test_a_resumed_task_sees_what_it_observed_before_the_park(hctx):
 
 
 def test_every_earlier_observation_is_listed_by_id_and_readable(hctx):
-    from agent.execute.tools import tool_expand
+    from agent.execute.tools.lookup import tool_expand
 
     t, aid = _park(hctx)
     _, prompt = _resume(hctx, t, aid)

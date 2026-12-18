@@ -4,7 +4,9 @@ import re
 from pathlib import Path
 
 from agent.config import Config, ignored_keys
-from agent.execute.tools import CALC, EDIT_LINES, default_registry
+from agent.execute.tools import default_registry
+from agent.execute.tools.files import EDIT_LINES
+from agent.execute.tools.run import CALC
 from agent.plan.planner import PLANNER_PREFIX
 from agent.security.exposure import CHILD_DENIED
 from agent.security.origin import CHANNEL_DENIED, SCHEDULE_DENIED

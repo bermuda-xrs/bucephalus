@@ -3,7 +3,8 @@ from __future__ import annotations
 import time
 
 from agent.execute.codeact import run_code_action
-from agent.execute.tools import default_registry, tool_arsenal_save, tool_expand, tool_find
+from agent.execute.tools import default_registry
+from agent.execute.tools.lookup import tool_arsenal_save, tool_expand, tool_find
 from agent.kernel.types import Taint
 from agent.security.capabilities import gate_tool_call
 

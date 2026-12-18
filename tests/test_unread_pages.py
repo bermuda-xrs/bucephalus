@@ -4,7 +4,7 @@ import json
 
 from agent.config import BackendConfig
 from agent.execute.loop import MAX_PAGE_HOLDS, run_task
-from agent.execute.tools import tool_read_file
+from agent.execute.tools.files import tool_read_file
 from agent.kernel.tasks import create_task
 
 FINAL = '<final>{"answer": "ok"}</final>'

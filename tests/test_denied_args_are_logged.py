@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 
 from agent.execute.loop import run_task
-from agent.execute.tools import EDIT_LINES
+from agent.execute.tools.files import EDIT_LINES
 from agent.kernel.tasks import create_task
 from agent.kernel.types import Taint
 from agent.security.capabilities import gate_tool_call

@@ -8,7 +8,8 @@ from pathlib import Path
 
 from .assure.mesh import VerificationMesh
 from .config import Config, load_config, load_dotenv
-from .execute.tools import ToolRegistry, apply_profile, default_registry
+from .execute.tools import apply_profile, default_registry
+from .execute.tools.spec import ToolRegistry
 from .instrument.telemetry import Telemetry, compute_cost
 from .kernel.db import open_db
 from .kernel.events import EventLog, sha256_hex
@@ -46,11 +47,11 @@ class AgentContext:
         self.tool_profile = executor.cfg.tool_profile if executor else "full"
         self.tools = apply_profile(self.tools, self.tool_profile)
         if executor is not None and executor.cfg.edit_style == "hashline":
-            from .execute.tools import EDIT_LINES
+            from .execute.tools.files import EDIT_LINES
 
             self.tools.register(EDIT_LINES)
         if executor is not None and executor.cfg.on("calc_tool"):
-            from .execute.tools import CALC
+            from .execute.tools.run import CALC
 
             self.tools.register(CALC)
         if not config.mechanisms.code_as_action:

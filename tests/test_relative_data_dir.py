@@ -6,7 +6,7 @@ import yaml
 
 from agent.config import load_config
 from agent.context import AgentContext
-from agent.execute.tools import tool_glob, tool_read_file
+from agent.execute.tools.files import tool_glob, tool_read_file
 from agent.kernel.tasks import create_task
 from agent.kernel.types import Budget, TaskContract
 from agent.security.capabilities import gate_tool_call

@@ -150,7 +150,7 @@ def test_an_empty_store_with_no_blessing_is_the_ordinary_first_run(tmp_path):
 
 def test_every_sanctioned_write_path_re_blesses(rig):
     ctx, _ = rig
-    from agent.execute.tools import tool_memory_consolidate, tool_memory_write
+    from agent.execute.tools.lookup import tool_memory_consolidate, tool_memory_write
 
     t = new_task(ctx)
     assert tool_memory_write(ctx, t, "a second fact")["ok"]

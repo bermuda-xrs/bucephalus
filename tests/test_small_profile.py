@@ -48,7 +48,7 @@ def test_a_tool_outside_the_profile_is_not_callable(small, task):
 
 
 def test_search_finds_contents_and_names(small, task, workspace):
-    from agent.execute.tools import tool_search
+    from agent.execute.tools.files import tool_search
 
     (workspace / "a.py").write_text("def alpha_one():\n    return 1\n", encoding="utf-8")
     (workspace / "b.txt").write_text("nothing here\n", encoding="utf-8")
@@ -83,7 +83,7 @@ def test_a_tool_the_policy_denies_cannot_be_reached_through_call_tool(ctx, task,
 
 
 def test_a_glob_without_a_slash_matches_at_any_depth_like_ripgrep(small, task, workspace):
-    from agent.execute.tools import tool_search
+    from agent.execute.tools.files import tool_search
 
     (workspace / "pkg").mkdir()
     (workspace / "pkg" / "mod_a.py").write_text("def gentle_kestrel():\n    pass\n", encoding="utf-8")
@@ -94,7 +94,7 @@ def test_a_glob_without_a_slash_matches_at_any_depth_like_ripgrep(small, task, w
 
 
 def test_a_name_search_that_finds_nothing_says_how_to_search_inside_files(small, task, workspace):
-    from agent.execute.tools import tool_search
+    from agent.execute.tools.files import tool_search
 
     (workspace / "a.py").write_text("def gentle_kestrel(): pass\n", encoding="utf-8")
     out = tool_search(small, task, pattern="gentle_kestrel.txt", path="work", names=True)
@@ -103,7 +103,7 @@ def test_a_name_search_that_finds_nothing_says_how_to_search_inside_files(small,
 
 
 def test_a_name_search_for_text_with_a_space_searches_contents_instead(small, task, workspace):
-    from agent.execute.tools import tool_search
+    from agent.execute.tools.files import tool_search
 
     (workspace / "pkg").mkdir()
     (workspace / "pkg" / "mod_a.py").write_text("def gentle_kestrel():\n    pass\n", encoding="utf-8")

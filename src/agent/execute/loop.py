@@ -32,7 +32,7 @@ from ..tokens import Calibration, calibration, count_tokens
 from .evidence import WRITERS, schema_route, written_files
 from .say import take as take_messages
 from .schema import LONG_ARGS, build_action_schema
-from .tools import aliases, say
+from .tools.spec import aliases, say
 from .. import stream
 
 COMPRESS_PREFIX = """\
@@ -959,7 +959,7 @@ def _must_verify_first(ctx, task) -> bool:
 
 
 def _with_checklist(ctx, task, entries, args) -> list[LedgerEntry]:
-    from .tools import render_checklist
+    from .tools.run import render_checklist
 
     note = LedgerEntry.note("Your working checklist (the approved plan is unchanged):" + chr(10)
                             + render_checklist(args["items"][:30]), pinned=True)
@@ -1292,7 +1292,7 @@ def _hooked_perform(ctx, task, tool, tool_name: str, args: dict, step: int) -> t
 
 
 def _file_bytes(ctx, args: dict):
-    from .tools import _resolve
+    from .tools.files import _resolve
 
     try:
         return _resolve(ctx, str(args["path"])).read_bytes()

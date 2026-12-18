@@ -9,7 +9,7 @@ import pytest
 
 from agent.github import checks, client, runner
 from agent.channel.telegram import FakeTransport, TelegramBot, allow_sender
-from agent.execute.tools import tool_pr_push
+from agent.execute.tools.outward import tool_pr_push
 from agent.github.pr import pr_push
 from agent.gitmode import GitModeError
 from agent.kernel.tasks import create_task, load_task

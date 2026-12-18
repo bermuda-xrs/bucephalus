@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from agent.config import BackendConfig
 from agent.execute.loop import REPEAT_NOTE, run_task
-from agent.execute.tools import tool_write_file
+from agent.execute.tools.files import tool_write_file
 from test_first_holds import READ, WRITE, _task
 
 BAD = '{"kind": "final", "answer": {"total": "seven"}}'

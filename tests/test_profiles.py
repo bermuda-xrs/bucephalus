@@ -9,7 +9,8 @@ import yaml
 from agent.config import BackendConfig
 from agent.context import AgentContext
 from agent.execute.loop import run_task
-from agent.execute.tools import PATCH_ONLY, SMALL_ONLY, default_registry, tool_apply_patch
+from agent.execute.tools import PATCH_ONLY, SMALL_ONLY, default_registry
+from agent.execute.tools.files import tool_apply_patch
 from agent.kernel.tasks import create_task
 
 from conftest import make_config

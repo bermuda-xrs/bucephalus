@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from agent.execute.tools import tool_git_push
+from agent.execute.tools.outward import tool_git_push
 from agent.security.capabilities import gate_tool_call
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
