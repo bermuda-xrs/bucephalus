@@ -8,7 +8,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..config import fill_ratio
-from ..cost import BudgetStop, ask_plan_limit, chose
+from .. import plan_limit
+from ..cost import BudgetStop
+from ..kernel.asks import answers, consume
 from ..models.base import PlanLimit
 from ..kernel.events import canonical, sha256_hex
 from ..kernel.integrity import IntegrityError, checkpoint, resume
@@ -530,7 +532,7 @@ def _run_task(ctx, task_id: str) -> TaskResult:
 
     except PlanLimit as e:
         return _park(ctx, task, entries, started,
-                     TaskPaused(ask_plan_limit(ctx, task, e.backend, str(e)), f"plan limit on {e.backend}"))
+                     TaskPaused(plan_limit.ask_switch(ctx, task, e.backend, str(e)), f"plan limit on {e.backend}"))
 
     except ModelStall as e:
         ctx.log.append(task.id, "task.model_stalled",
@@ -1169,60 +1171,51 @@ def _restore_park_seed(ctx, task, fresh: list[LedgerEntry]) -> list[LedgerEntry]
     return out
 
 
+HARNESS = {"plan_limit": plan_limit.answered}
+
+
 def _release_decided(ctx, task) -> list[LedgerEntry]:
-    rows = ctx.conn.execute(
-        """SELECT id, step_id, tool, args_json, status FROM approvals
-           WHERE task_id=? AND status IN ('approved', 'denied')
-             AND consumed_at IS NULL
-           ORDER BY created_at, rowid""",
-        (task.id,),
-    ).fetchall()
     out: list[LedgerEntry] = []
-    for approval_id, step_id, tool_name, args_json, status in rows:
-        args = json.loads(args_json)
-        tool = ctx.tools.get(tool_name)
+    for a in answers(ctx.conn, task.id):
         entry = None
-        if tool_name == "plan_limit":
-            outcome = status
-            if status == "approved":
-                chose(ctx, task, args)
-        elif status == "denied":
-            preview = render_preview(tool, args) if tool else tool_name
+        if a.asker == "harness":
+            if a.question not in HARNESS:
+                continue
+            outcome = HARNESS[a.question](ctx, task, a)
+        elif not a.approved:
+            tool = ctx.tools.get(a.question)
+            preview = render_preview(tool, a.args) if tool else a.question
             entry = LedgerEntry.observation(
                 f"A human DENIED {preview}. Do not attempt the same outcome "
                 "by another route.",
                 taint=Taint.TRUSTED, label="human")
             outcome = "denied"
         else:
-            refusal = None
-            if tool is None:
-                refusal = f"{tool_name} is no longer registered"
-            else:
-                try:
-                    exposure_check(ctx.tool_policy(task.id), tool_name)
-                    d = gate_tool_call(ctx, task, tool, args, phase="execute")
-                    if d.verdict == "deny":
-                        refusal = d.reason
-                except ToolNotExposed as e:
-                    refusal = str(e)
-            if refusal is not None:
-                entry = LedgerEntry.observation(
-                    f"A human approved {tool_name}, but it is no longer "
-                    f"permitted: {refusal}",
-                    taint=Taint.TRUSTED, label="human")
-                outcome = "void"
-            else:
-                entry, ran = _hooked_perform(ctx, task, tool, tool_name, args, int(step_id or 0))
-                outcome = "executed" if ran else "void"
-        ctx.conn.execute("UPDATE approvals SET consumed_at=? WHERE id=?",
-                         (time.time(), approval_id))
-        ctx.conn.commit()
-        ctx.log.append(task.id, "approval.consumed",
-                       {"approval_id": approval_id, "tool": tool_name,
-                        "decision": status, "outcome": outcome})
+            entry, outcome = _perform_approved(ctx, task, a)
+        consume(ctx.conn, ctx.log, a, outcome)
         if entry is not None:
             out.append(entry)
     return out
+
+
+def _perform_approved(ctx, task, a) -> tuple[LedgerEntry, str]:
+    tool = ctx.tools.get(a.question)
+    refusal = None
+    if tool is None:
+        refusal = f"{a.question} is no longer registered"
+    else:
+        try:
+            exposure_check(ctx.tool_policy(task.id), a.question)
+            d = gate_tool_call(ctx, task, tool, a.args, phase="execute")
+            if d.verdict == "deny":
+                refusal = d.reason
+        except ToolNotExposed as e:
+            refusal = str(e)
+    if refusal is not None:
+        return LedgerEntry.observation(f"A human approved {a.question}, but it is no longer permitted: {refusal}",
+                                       taint=Taint.TRUSTED, label="human"), "void"
+    entry, ran = _hooked_perform(ctx, task, tool, a.question, a.args, a.step)
+    return entry, "executed" if ran else "void"
 
 
 def execute_action(ctx, task, parsed: ParsedAction, step: int, plan=None) -> LedgerEntry:

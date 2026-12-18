@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from agent.instrument.telemetry import compute_cost
+from agent.cost import Price
 from agent.kernel.types import TokenUsage
 
 
@@ -9,22 +9,13 @@ def test_cost_math():
         input_tokens=1000, output_tokens=500, cache_read_tokens=10000,
         cache_write_tokens=0,
     )
-    cfg = {
-        "input_cost_per_mtok": 3.0,
-        "output_cost_per_mtok": 15.0,
-        "cache_read_per_mtok": 0.30,
-        "cache_write_per_mtok": 3.75,
-    }
-    assert abs(compute_cost(u, cfg) - (0.003 + 0.0075 + 0.003)) < 1e-9
+    assert abs(Price(3.0, 15.0, 0.30, 3.75).of(u) - (0.003 + 0.0075 + 0.003)) < 1e-9
 
 
 def test_four_token_types_are_priced_separately():
-    cfg = {
-        "input_cost_per_mtok": 5.0, "output_cost_per_mtok": 25.0,
-        "cache_read_per_mtok": 0.5, "cache_write_per_mtok": 6.25,
-    }
-    cheap = compute_cost(TokenUsage(cache_read_tokens=1_000_000), cfg)
-    dear = compute_cost(TokenUsage(output_tokens=1_000_000), cfg)
+    p = Price(5.0, 25.0, 0.5, 6.25)
+    cheap = p.of(TokenUsage(cache_read_tokens=1_000_000))
+    dear = p.of(TokenUsage(output_tokens=1_000_000))
     assert cheap == 0.5 and dear == 25.0
 
 

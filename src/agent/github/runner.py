@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-import json
 import time
 
 from ..gitmode import GitModeError
 from ..security.origin import GITHUB
+from ..kernel.asks import answers, ask, consume
+from ..security.capabilities import render_preview
 from .client import Resp
 from .intake import handle, listed
 from .pr import pr_push, pr_state
@@ -57,15 +58,10 @@ class Poller:
             sleep(self.once())
 
 
-def _push_tool():
-    from ..execute.tools import default_registry
-
-    return default_registry().get("pr_push")
-
-
 def run_pending(ctx) -> list[dict]:
     from .. import schedule as sched
     from ..execute import loop
+    from ..execute.tools import default_registry
     from ..kernel.tasks import load_task
     from ..plan import planner
     from ..who import local_user
@@ -88,21 +84,15 @@ def run_pending(ctx) -> list[dict]:
             if not policy.push_asks:
                 entry.update(_push(ctx, task))
             else:
-                aid = ctx.request_approval(task, _push_tool(), {}, f"push bucephalus/{tid} and open a draft PR "
-                                           f"(github.mode is {policy.mode})", step=0)
+                aid = ask(ctx.conn, tid, "pr_push", {}, render_preview(default_registry().get("pr_push"), {}),
+                          f"push bucephalus/{tid} and open a draft PR (github.mode is {policy.mode})", asker="harness")
                 entry.update({"approval_id": aid, "notification": sched.notify_parked(ctx, tid, aid)})
         out.append(entry)
-    for aid, tid, status in ctx.conn.execute(
-            "SELECT a.id, a.task_id, a.status FROM approvals a JOIN tasks t ON t.id=a.task_id WHERE t.origin=? "
-            "AND a.tool='pr_push' AND a.status IN ('approved','denied') AND a.consumed_at IS NULL", (GITHUB,)).fetchall():
-        ctx.conn.execute("UPDATE approvals SET consumed_at=? WHERE id=?", (time.time(), aid))
-        ctx.conn.commit()
-        entry = {"task_id": tid, "status": status}
-        if status == "approved":
-            row = ctx.conn.execute("SELECT payload_json FROM events WHERE task_id=? AND type='human.approved' AND "
-                                   "json_extract(payload_json,'$.approval_id')=?", (tid, aid)).fetchone()
-            by = json.loads(row[0]).get("by") if row else local_user(ctx.config)
-            entry.update(_push(ctx, load_task(ctx.conn, tid), by))
+    for a in answers(ctx.conn, asker="harness", question="pr_push", origin=GITHUB):
+        consume(ctx.conn, ctx.log, a, "approved" if a.approved else "denied")
+        entry = {"task_id": a.task_id, "status": "approved" if a.approved else "denied"}
+        if a.approved:
+            entry.update(_push(ctx, load_task(ctx.conn, a.task_id), a.by or local_user(ctx.config)))
         out.append(entry)
     return out
 
