@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 
 import agent.execute.loop as loop
-from agent.execute.tools import default_registry, tool_expand, tool_recall, tool_search_history
+from agent.execute.tools import default_registry, tool_expand, tool_find
 from agent.kernel import search as search_mod
 from agent.kernel.types import Taint
 from agent.ledger.artifacts import remember, write_artifact
@@ -48,27 +48,27 @@ def test_tombstone_ids_round_trip_through_fold_and_seed(ctx, task):
         [e.replaces for e in again if e.kind == "tombstone"]
 
 
-def test_recall_finds_the_full_ledger_with_short_snippets_and_original_taint(ctx, task):
+def test_find_in_the_ledger_finds_the_full_ledger_with_short_snippets_and_original_taint(ctx, task):
     aid = write_artifact(ctx.conn, task.id, "tool_output", ("noise " * 400) + NEEDLE, Taint.UNTRUSTED, {})
     tid = remember(ctx.conn, task.id, LedgerEntry.note("we decided zanzibar is the codename"))
-    r = tool_recall(ctx, task, "zanzibar", k=5)
+    r = tool_find(ctx, task, "zanzibar", "ledger", limit=5)
     assert r["ok"]
     got = {h["id"]: h for h in r["results"]}
     assert set(got) == {aid, tid}
     assert got[aid]["taint"] == "untrusted" and got[tid]["taint"] == "trusted"
     assert all(len(h["snippet"]) < 400 for h in r["results"])
-    assert not tool_search_history(ctx, task, "zanzibar")["results"], (
-        "search_history still never returns tool output")
+    assert not tool_find(ctx, task, "zanzibar", "history")["results"], (
+        "the history layer still never returns tool output")
 
 
-def test_recall_stays_inside_its_own_task(ctx, task):
+def test_the_ledger_layer_stays_inside_its_own_task(ctx, task):
     from agent.kernel.tasks import create_task
     from agent.kernel.types import Budget, TaskContract
 
     other = create_task(ctx.conn, ctx.log, TaskContract(goal="other", artifact_scope=["work"]),
                         Budget(usd=1.0, seconds=60))
     write_artifact(ctx.conn, other.id, "tool_output", NEEDLE, Taint.UNTRUSTED, {})
-    assert tool_recall(ctx, task, "zanzibar")["results"] == []
+    assert tool_find(ctx, task, "zanzibar", "ledger")["results"] == []
 
 
 def test_expand_respects_taint_and_size(ctx, task):
@@ -80,16 +80,26 @@ def test_expand_respects_taint_and_size(ctx, task):
     last = tool_expand(ctx, task, aid, page=first["pages"] - 1)
     assert last["content"].endswith(NEEDLE)
     spec = default_registry().get("expand")
-    assert spec.output_taint is Taint.UNTRUSTED and default_registry().get("recall").output_taint is Taint.UNTRUSTED
+    assert spec.output_taint is Taint.UNTRUSTED and default_registry().get("find").output_taint is Taint.UNTRUSTED
     assert not tool_expand(ctx, task, "nope")["ok"]
 
 
-def test_search_history_default_sources_unchanged(ctx, task):
+def test_tool_output_is_in_the_ledger_layer_only(ctx, task):
     write_artifact(ctx.conn, task.id, "tool_output", NEEDLE, Taint.UNTRUSTED, {})
-    assert not search_mod.search(ctx.conn, "zanzibar")
+    assert not search_mod.find(ctx.conn, "zanzibar", layers=("history",))
     search_mod.rebuild(ctx.conn)
-    assert search_mod.search(ctx.conn, "zanzibar", sources=("ledger",))
+    assert search_mod.find(ctx.conn, "zanzibar", layers=("ledger",))
     assert search_mod.verify(ctx.conn)["consistent"]
+
+
+def test_an_unknown_layer_is_refused_not_searched(ctx, task):
+    r = tool_find(ctx, task, "zanzibar", "everything")
+    assert not r["ok"] and "ledger" in r["error"] and "history" in r["error"] and "arsenal" in r["error"]
+
+
+def test_a_ledger_find_without_a_task_finds_nothing(ctx, task):
+    write_artifact(ctx.conn, task.id, "tool_output", NEEDLE, Taint.UNTRUSTED, {})
+    assert tool_find(ctx, None, "zanzibar", "ledger")["results"] == []
 
 
 def test_seed_without_replaces_still_loads(ctx, task):

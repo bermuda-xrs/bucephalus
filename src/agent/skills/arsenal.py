@@ -85,8 +85,6 @@ def save(ctx, task, code: str, test: str, signature: str, description: str, sour
              int(old["cleared"] or (passed and test_trusted)),
              "verified" if passed or old["status"] in USABLE else "draft", iid))
     ctx.conn.commit()
-    search_mod.put(ctx.conn, "arsenal", iid, f"{signature}\n{description}",
-                   source_url or f"task {task.id}", taint)
     item = load(ctx, iid)
     out = {"ok": True, "id": iid, "merged": old is not None, "test_passed": passed, "status": item["status"],
            "taint": item["taint"], "importable": item["importable"]}
@@ -141,7 +139,7 @@ def import_preamble(ctx, task, code: str) -> tuple[str, list[str]]:
     for i in ids:
         item = load(ctx, i) if ID.match(i) else None
         if item is None:
-            raise ImportRefused(f"no arsenal item {i!r}; arsenal_search lists them")
+            raise ImportRefused(f"no arsenal item {i!r}; find(layer='arsenal') lists them")
         if item["status"] not in USABLE:
             raise ImportRefused(f"arsenal item {i} is a draft: its own test has not passed")
         if not item["importable"]:

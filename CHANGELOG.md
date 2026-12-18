@@ -10,6 +10,21 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Refactor: two lookup tools over one search layer - 2026-12-18 (HARNESS_VERSION 28: the tool manual changes)
+
+- `find(query, layer, limit, offset)` replaces `recall`, `search_history` and `arsenal_search`. `layer` is `ledger`
+  (everything this task saw, scoped to its task tree), `history` (goals, answers and actions from earlier sessions,
+  scoped only under `isolate_retrieval`) or `arsenal` (saved code; off for measurement runs). Every hit carries the
+  taint stored in the index, so the ledger layer no longer queries `artifacts` once per hit.
+- `expand(id, page)` replaces `expand_artifact`, the old `expand` wrapper and `arsenal_get`: an artifact or ledger id
+  pages its text, an `ars_` id pages the code and returns the item's test, provenance and status. Tombstones, elision
+  marks, park seeds, the overflow note and the small kit name `expand`.
+- `search_index` has a `layer` column set on write. Arsenal rows are written by triggers on the `arsenal` table
+  (insert, update, delete), so `put`, `get`, the `doc` and `run` kinds, the `LAYER` and `HISTORY` query-time
+  predicates, `search()` and `Hit` are gone; `rebuild()` restores every layer but memory, which `sync_memory` writes in
+  one statement. An older database is rebuilt with the column when opened.
+- A history query is read as words (any of them), like every other search: FTS syntax in a query is no longer an error.
+
 ## Refactor: one backend model, one approval path - 2026-12-18 (no HARNESS_VERSION change: no prompt bytes)
 
 - A ChatGPT sign-in (`auth: siwc`) is its own `ChatGPTBackend` (`models/chatgpt.py`), chosen once in the registry. It

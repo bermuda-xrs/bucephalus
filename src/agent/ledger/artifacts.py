@@ -72,7 +72,7 @@ def project(
     if mode == "ref":
         return (
             f"[artifact {aid} · {art['kind']} · {art['n_tokens']:,} tokens · "
-            f'taint={art["taint"].value} · expand_artifact("{aid}")]'
+            f'taint={art["taint"].value} · expand("{aid}")]'
         )
 
     if mode == "full":
@@ -97,6 +97,6 @@ def project(
     return (
         f"{head}\n"
         f"[... {dropped:,} characters elided · full text in artifact {aid} · "
-        f'expand_artifact("{aid}"){hint} ...]\n'
+        f'expand("{aid}"){hint} ...]\n'
         f"{tail}"
     )

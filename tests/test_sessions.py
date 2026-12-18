@@ -10,9 +10,8 @@ import pytest
 import agent.execute.loop as loop
 from agent.context import AgentContext
 from agent.execute.loop import run_task
-from agent.execute.tools import tool_expand_artifact, tool_search_history
+from agent.execute.tools import tool_expand, tool_find
 from agent.kernel import sessions
-from agent.kernel.search import search
 from agent.kernel.tasks import create_task
 from agent.kernel.types import Budget, Taint, TaskContract
 from agent.ledger.artifacts import write_artifact
@@ -203,9 +202,9 @@ def test_what_a_boundary_left_cannot_be_read_from_another_attempt(
     assert seed
 
     other = _mk(sctx, "another attempt")
-    assert tool_expand_artifact(sctx, other, seed)["ok"] is False
-    found = tool_search_history(sctx, other, "value")
-    assert all(r.get("ref") != seed for r in found.get("results", []))
+    assert tool_expand(sctx, other, seed)["ok"] is False
+    found = tool_find(sctx, other, "value", "history")
+    assert all(r.get("id") != seed for r in found.get("results", []))
     owners = {sctx.conn.execute("SELECT task_id FROM sessions WHERE id=?",
                                 (s,)).fetchone()[0]
               for s in sessions.lineage(sctx.conn, rows[-1]["id"])}
@@ -216,10 +215,10 @@ def test_every_reference_a_boundary_leaves_expands_within_its_attempt(
         sctx, task, boundary):
     _run(sctx, task, None, boundary, isolated=True)
     after = sctx.backends["cloud"].prompts[4]
-    refs = re.findall(r'expand_artifact\("([^"]+)"\)', after)
+    refs = re.findall(r'expand\("([^"]+)"\)', after)
     assert refs, "the boundary left references"
     for aid in refs:
-        assert tool_expand_artifact(sctx, task, aid)["ok"] is True, aid
+        assert tool_expand(sctx, task, aid)["ok"] is True, aid
 
 
 def test_search_names_a_hit_by_its_lineage_not_a_rotated_session(
@@ -228,12 +227,12 @@ def test_search_names_a_hit_by_its_lineage_not_a_rotated_session(
     write_artifact(sctx.conn, task.id, "answer", "a phrase with quokka in it",
                    Taint.TRUSTED, {})
     root = sessions.for_task(sctx.conn, task.id)[0]["id"]
-    assert [h.session_id for h in search(sctx.conn, "quokka")] == [root]
+    assert [h["session_id"] for h in tool_find(sctx, task, "quokka", "history")["results"]] == [root]
 
     legacy = _mk(sctx, "never ran")
     write_artifact(sctx.conn, legacy.id, "answer", "another phrase, wombat",
                    Taint.TRUSTED, {})
-    assert [h.session_id for h in search(sctx.conn, "wombat")] == [legacy.id], (
+    assert [h["session_id"] for h in tool_find(sctx, legacy, "wombat", "history")["results"]] == [legacy.id], (
         "a task with no session rows keeps the name it always had")
 
 

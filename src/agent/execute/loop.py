@@ -1162,7 +1162,7 @@ def _restore_park_seed(ctx, task, fresh: list[LedgerEntry]) -> list[LedgerEntry]
                 if len(ids) > len(shown) else "")
         out.append(LedgerEntry.note(
             f"This task was resumed. It made {len(ids)} observation(s) before; "
-            "each can be read back in full with expand_artifact(id):\n"
+            "each can be read back with expand(id):\n"
             + "\n".join(f"  {aid}  {tool or '?'}" for aid, tool in shown) + more))
     if seed is not None or shown:
         ctx.log.append(task.id, "task.seed_restored",
@@ -1468,7 +1468,7 @@ def condense_observation(ctx, task, text: str, taint: Taint, aid: str) -> tuple[
         note += ", cached"
     body = (
         f"[{note} by {backend.name}; {n:,} tokens of raw output kept in "
-        f'artifact {aid} · expand_artifact("{aid}")]\n{summary.strip()}'
+        f'artifact {aid} · expand("{aid}")]\n{summary.strip()}'
     )
     return body, backend.name
 

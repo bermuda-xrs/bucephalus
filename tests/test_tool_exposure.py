@@ -287,14 +287,11 @@ def test_every_measurement_entry_point_declares_one():
 
 TAINT_TABLE = {
     "append_to_outbox": (True, Taint.USER, Taint.TRUSTED),
-    "arsenal_get": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
     "arsenal_save": (True, Taint.UNTRUSTED, Taint.UNTRUSTED),
-    "arsenal_search": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
     "edit_file": (True, Taint.USER, Taint.TRUSTED),
     "apply_patch": (True, Taint.USER, Taint.TRUSTED),
-    "expand_artifact": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
     "expand": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
-    "recall": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
+    "find": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
     "git_push": (True, Taint.TRUSTED, Taint.TRUSTED),
     "pr_push": (True, Taint.TRUSTED, Taint.TRUSTED),
     "glob": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
@@ -309,7 +306,6 @@ TAINT_TABLE = {
     "run_command": (True, Taint.USER, Taint.UNTRUSTED),
     "search": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
     "update_plan": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
-    "search_history": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
     "web_fetch": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
     "web_search": (False, Taint.UNTRUSTED, Taint.UNTRUSTED),
     "write_file": (True, Taint.USER, Taint.TRUSTED),

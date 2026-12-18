@@ -4,7 +4,7 @@ import json
 import re
 import sqlite3
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from .types import Taint
 
@@ -15,7 +15,6 @@ MAX_BODY_CHARS = 400
 
 INDEXED_ARTIFACT_KINDS = ("answer", "plan", "doc", "skill_draft")
 LEDGER_KINDS = ("tool_output", "ledger_entry")
-HISTORY_SOURCES = ("contract", "artifact", "action")
 
 # ponytail: one task's actions take one result, picked from the best ACTION_SCAN matches; past that a page can
 # come up short. Raise it, or dedupe in SQL, if histories outgrow it.
@@ -25,12 +24,7 @@ CONTRACT_INDEX_BODY = (
     "coalesce(json_extract(contract_json, '$.goal'), '') || ' ' || "
     "coalesce(json_extract(contract_json, '$.success_criterion'), '')")
 
-KINDS = ("arsenal", "skill", "memory", "doc", "history", "run")
-PUT_KINDS = ("arsenal", "memory", "doc", "run")
-HISTORY = "source IN ('contract', 'artifact', 'action', 'ledger')"
-LAYER = (f"CASE WHEN source = 'artifact' AND kind = 'doc' THEN 'doc' "
-         f"WHEN {HISTORY} THEN 'history' ELSE kind END")
-SUMMARY_CHARS = 200
+LAYERS = ("ledger", "history", "arsenal", "skill", "memory")
 
 SKILL_INDEX_BODY = (
     "name || ' - ' || coalesce(json_extract(contract_json, '$.applies_when'), '') "
@@ -51,36 +45,15 @@ class SearchUnavailable(RuntimeError):
     ...
 
 
-@dataclass
-class Hit:
-    session_id: str
-    task_id: str
-    source: str
-    kind: str
-    ref: str
-    created_at: float
-    snippet: str
-    taint: Taint = field(default=Taint.UNTRUSTED)
-
-    def as_dict(self) -> dict:
-        return {
-            "session_id": self.session_id,
-            "task_id": self.task_id,
-            "source": self.source,
-            "kind": self.kind,
-            "ref": self.ref,
-            "created_at": self.created_at,
-            "snippet": self.snippet,
-            "taint": self.taint.value,
-        }
-
-
-@dataclass
+@dataclass(frozen=True)
 class Found:
     id: str
+    layer: str
     kind: str
     source: str
-    summary: str
+    task_id: str
+    created_at: float
+    snippet: str
     taint: Taint
 
 
@@ -96,55 +69,45 @@ def any_of(text: str) -> str:
 
 
 # ponytail: BM25 over FTS5 only; add embeddings when a measured miss rate on real queries justifies them.
-def find(conn: sqlite3.Connection, query: str, kinds=None, k: int = DEFAULT_LIMIT) -> list[Found]:
-    kinds = tuple(kinds or KINDS)
-    if set(kinds) - set(KINDS):
-        raise ValueError(f"unknown kinds {sorted(set(kinds) - set(KINDS))}; expected {KINDS}")
-    k = max(1, min(int(k), MAX_LIMIT))
+def find(conn: sqlite3.Connection, query: str, layers=None, limit: int = DEFAULT_LIMIT, offset: int = 0,
+         tasks: set[str] | None = None) -> list[Found]:
+    layers = tuple(layers or LAYERS)
+    if set(layers) - set(LAYERS):
+        raise ValueError(f"unknown layers {sorted(set(layers) - set(LAYERS))}; expected {LAYERS}")
+    limit, offset = max(1, min(int(limit), MAX_LIMIT)), max(0, int(offset))
     match = any_of(query)
-    if not match:
+    if not match or (tasks is not None and not tasks):
         return []
+    scope, args = "", []
+    if tasks is not None:
+        scope = f" AND task_id IN ({','.join('?' * len(tasks))})"
+        args = sorted(tasks)
     try:
         rows = conn.execute(
-            f"""SELECT ref, {LAYER}, source, body, taint FROM search_index
-                WHERE search_index MATCH ? AND {LAYER} IN ({",".join("?" * len(kinds))})
+            f"""SELECT ref, layer, kind, source, task_id, created_at, taint,
+                       snippet(search_index, 0, '', '', ' … ', {SNIPPET_TOKENS})
+                FROM search_index
+                WHERE search_index MATCH ? AND layer IN ({",".join("?" * len(layers))}){scope}
                 ORDER BY rank LIMIT ?""",
-            (match, *kinds, ACTION_SCAN)).fetchall()
+            (match, *layers, *args, ACTION_SCAN)).fetchall()
     except sqlite3.OperationalError as e:
         raise (_unavailable(e) or e) from e
     seen, out = set(), []
-    for ref, kind, source, body, taint in rows:
-        if (kind, ref) in seen:
-            continue
-        seen.add((kind, ref))
-        out.append(Found(ref, kind, source, (body or "").split("\n", 1)[0][:SUMMARY_CHARS],
-                         Taint(taint or Taint.UNTRUSTED)))
-    return out[:k]
-
-
-def get(conn: sqlite3.Connection, id: str) -> str | None:
-    row = conn.execute("SELECT body FROM search_index WHERE ref = ? LIMIT 1", (id,)).fetchone()
-    return row[0] if row else None
-
-
-def put(conn: sqlite3.Connection, kind: str, ref: str, body: str, source: str,
-        taint: Taint = Taint.UNTRUSTED) -> None:
-    if kind not in PUT_KINDS or source in ("contract", "artifact", "action"):
-        raise ValueError(f"put takes kinds {PUT_KINDS} with a source other than history's; "
-                         f"got {kind!r} from {source!r}")
-    conn.execute(f"DELETE FROM search_index WHERE kind = ? AND ref = ? AND NOT {HISTORY}", (kind, ref))
-    conn.execute(
-        """INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint)
-           VALUES (?,?,?,'',?,?,?)""",
-        (body, source, ref, kind, time.time(), Taint(taint).value))
-    conn.commit()
+    for ref, layer, kind, source, task_id, created_at, taint, snip in rows:
+        if (layer, ref) not in seen:
+            seen.add((layer, ref))
+            out.append(Found(ref, layer, kind, source, task_id, created_at, (snip or "")[:MAX_BODY_CHARS],
+                             Taint(taint or Taint.UNTRUSTED)))
+    return out[offset:offset + limit]
 
 
 def sync_memory(conn: sqlite3.Connection, store) -> None:
-    conn.execute(f"DELETE FROM search_index WHERE kind = 'memory' AND NOT {HISTORY}")
-    for tier, (fname, _) in store.FILES.items():
-        for i, e in enumerate(store.entries(tier)):
-            put(conn, "memory", f"{tier}:{i}", e.text, fname, e.taint)
+    conn.execute("DELETE FROM search_index WHERE layer = 'memory'")
+    conn.executemany(
+        """INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
+           VALUES (?,?,?,'','memory',?,?,'memory')""",
+        [(e.text, fname, f"{tier}:{i}", time.time(), Taint(e.taint).value)
+         for tier, (fname, _) in store.FILES.items() for i, e in enumerate(store.entries(tier))])
     conn.commit()
 
 
@@ -156,88 +119,49 @@ def _session_of(conn: sqlite3.Connection, task_id: str) -> str:
     return root_session(conn, root) or root
 
 
-def search(conn: sqlite3.Connection, query: str, limit: int = DEFAULT_LIMIT,
-           offset: int = 0,
-           allowed_tasks: set[str] | None = None,
-           sources: tuple[str, ...] = HISTORY_SOURCES) -> list[Hit]:
-    limit = max(1, min(int(limit), MAX_LIMIT))
-    offset = max(0, int(offset))
-    if not (query or "").strip():
-        return []
-    if allowed_tasks is not None and not allowed_tasks:
-        return []
-    scope_sql = " AND source IN (%s)" % ",".join("?" * len(sources))
-    scope_args = list(sources)
-    if allowed_tasks is not None:
-        scope_sql += " AND task_id IN (%s)" % ",".join("?" * len(allowed_tasks))
-        scope_args += sorted(allowed_tasks)
-    try:
-        rows = conn.execute(
-            f"""SELECT snippet(search_index, 0, '', '', ' … ', {SNIPPET_TOKENS}),
-                       source, ref, task_id, kind, created_at
-                FROM search_index
-                WHERE search_index MATCH ? AND {HISTORY}{scope_sql}
-                ORDER BY rank
-                LIMIT ?""",
-            (query, *scope_args, ACTION_SCAN),
-        ).fetchall()
-    except sqlite3.OperationalError as e:
-        if _unavailable(e):
-            raise _unavailable(e) from e
-        raise ValueError(f"malformed search query {query!r}: {e}") from e
-
-    acted, kept = set(), []
-    for row in rows:
-        if row[1] == "action":
-            if row[3] in acted:
-                continue
-            acted.add(row[3])
-        kept.append(row)
-    rows = kept[offset:offset + limit]
-    return [
-        Hit(session_id=_session_of(conn, task_id), task_id=task_id,
-            source=source, kind=kind, ref=ref, created_at=created_at,
-            snippet=(snip or "")[:MAX_BODY_CHARS])
-        for snip, source, ref, task_id, kind, created_at in rows
-    ]
-
-
 def rebuild(conn: sqlite3.Connection) -> int:
     conn.execute("BEGIN IMMEDIATE")
     try:
-        conn.execute(f"DELETE FROM search_index WHERE {HISTORY} OR kind = 'skill'")
+        conn.execute("DELETE FROM search_index WHERE layer IS NOT 'memory'")
         conn.execute(
-            f"""INSERT INTO search_index(body, source, ref, task_id, kind, created_at)
+            f"""INSERT INTO search_index(body, source, ref, task_id, kind, created_at, layer)
                SELECT {CONTRACT_INDEX_BODY}, 'contract', id, id, 'contract',
-                      created_at
+                      created_at, 'history'
                FROM tasks ORDER BY created_at, rowid"""
         )
         placeholders = ",".join("?" * len(INDEXED_ARTIFACT_KINDS))
         conn.execute(
-            f"""INSERT INTO search_index(body, source, ref, task_id, kind, created_at)
-                SELECT content, 'artifact', id, task_id, kind, created_at
+            f"""INSERT INTO search_index(body, source, ref, task_id, kind, created_at, layer)
+                SELECT content, 'artifact', id, task_id, kind, created_at, 'history'
                 FROM artifacts WHERE kind IN ({placeholders})
                 ORDER BY created_at, rowid""",
             INDEXED_ARTIFACT_KINDS,
         )
         conn.execute(
-            f"""INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint)
-                SELECT content, 'ledger', id, task_id, kind, created_at, taint
+            f"""INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
+                SELECT content, 'ledger', id, task_id, kind, created_at, taint, 'ledger'
                 FROM artifacts WHERE kind IN ({",".join("?" * len(LEDGER_KINDS))})
                 ORDER BY created_at, rowid""",
             LEDGER_KINDS,
         )
         conn.execute(
-            """INSERT INTO search_index(body, source, ref, task_id, kind, created_at)
+            """INSERT INTO search_index(body, source, ref, task_id, kind, created_at, layer)
                SELECT substr(coalesce(json_extract(payload_json, '$.tool'), '') || ' ' ||
                              coalesce(json_extract(payload_json, '$.preview'), ''), 1, 400),
-                      'action', task_id || ':action', task_id, 'action', created_at
+                      'action', task_id || ':action', task_id, 'action', created_at, 'history'
                FROM events WHERE type = 'tool.intent' ORDER BY id"""
         )
         conn.execute(
-            f"""INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint)
-                SELECT {SKILL_INDEX_BODY}, 'skill', id, '', 'skill', created_at, {SKILL_INDEX_TAINT}
+            f"""INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
+                SELECT {SKILL_INDEX_BODY}, 'skill', id, '', 'skill', created_at, {SKILL_INDEX_TAINT}, 'skill'
                 FROM skills WHERE status = 'promoted' ORDER BY created_at, rowid"""
+        )
+        conn.execute(
+            """INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
+               SELECT signature || char(10) || description,
+                      coalesce(json_extract(provenance_json, '$[0].url'), 'task ' || task_id),
+                      id, '', 'arsenal', created_at, taint, 'arsenal'
+               FROM arsenal ORDER BY created_at, rowid"""
         )
         conn.execute("COMMIT")
     except BaseException:
@@ -248,7 +172,7 @@ def rebuild(conn: sqlite3.Connection) -> int:
 
 def verify(conn: sqlite3.Connection) -> dict:
     indexed = conn.execute(
-        f"SELECT COUNT(*) FROM search_index WHERE {HISTORY}").fetchone()[0]
+        "SELECT COUNT(*) FROM search_index WHERE layer IN ('history', 'ledger')").fetchone()[0]
     contracts = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
     placeholders = ",".join("?" * len(INDEXED_ARTIFACT_KINDS))
     arts = conn.execute(

@@ -66,8 +66,6 @@ def remove_tasks(ctx, ids: list[str]) -> dict:
                 try:
                     w.execute(f"DELETE FROM events WHERE task_id IN ({marks})", ids)
                     w.execute(f"DELETE FROM search_index WHERE task_id IN ({marks})", ids)
-                    w.execute(f"DELETE FROM search_index WHERE kind = 'arsenal' AND ref IN "
-                              f"(SELECT id FROM arsenal WHERE task_id IN ({marks}))", ids)
                     for table in DELETE:
                         w.execute(f"DELETE FROM {table} WHERE task_id IN ({marks})", ids)
                     for table in DETACH:

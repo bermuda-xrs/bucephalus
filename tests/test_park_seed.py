@@ -66,13 +66,13 @@ def test_a_resumed_task_sees_what_it_observed_before_the_park(hctx):
 
 
 def test_every_earlier_observation_is_listed_by_id_and_readable(hctx):
-    from agent.execute.tools import tool_expand_artifact
+    from agent.execute.tools import tool_expand
 
     t, aid = _park(hctx)
     _, prompt = _resume(hctx, t, aid)
     first = _events(hctx, t.id, "artifact.written")[0]["id"]
     assert first in prompt, "the id of an earlier observation is not in the resumed tail"
-    got = tool_expand_artifact(hctx, t, id=first)
+    got = tool_expand(hctx, t, id=first)
     assert SECRET in json.dumps(got), got
 
 

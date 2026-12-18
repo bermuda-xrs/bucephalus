@@ -203,8 +203,8 @@ only machine it has ever run on.
 ## Added 2026-09-06 (retrieval isolation, D17)
 
 **38. A benchmark attempt can read only what it produced itself.**
-Under `isolate_retrieval`, `search_history` and `expand_artifact` are scoped
-to the attempt's task tree, so no arm of a paired trial can retrieve another
+Under `isolate_retrieval`, `find` and `expand` are scoped (and the arsenal is
+off) to the attempt's task tree, so no arm of a paired trial can retrieve another
 arm's answer and no rerun can retrieve the previous run's. Per ATTEMPT, not
 per arm — the noise floor's 3/3, 0/3, flaky classification assumes the runs
 are independent draws. Isolation with no task to scope to returns the empty
@@ -330,7 +330,7 @@ proceeds, because a task that never checkpointed is not a tampered one.
 conditions rather than reasoning about them.
 
 **55. Authorship is read from the chain, not from a deduplicated row.**
-`expand_artifact` decides scope from `artifact.written` events, which are
+`expand` decides scope from `artifact.written` events, which are
 appended per task. The `artifacts` row is content-addressed and keeps only
 the first writer, so it answers a different question.
 *Caught by:*

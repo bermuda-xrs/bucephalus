@@ -365,9 +365,9 @@ def cmd_search(ctx, args, console) -> int:
         console.print("nothing to search for; pass a query or --rebuild")
         return 2
     try:
-        hits = search_mod.search(ctx.conn, " ".join(args.query),
-                                 limit=args.limit, offset=args.offset)
-    except ValueError as e:
+        hits = search_mod.find(ctx.conn, " ".join(args.query), layers=("history",),
+                               limit=args.limit, offset=args.offset)
+    except search_mod.SearchUnavailable as e:
         console.print(f"[red]{e}[/red]")
         return 2
     if not hits:
@@ -375,13 +375,13 @@ def cmd_search(ctx, args, console) -> int:
         return 0
     for h in hits:
         body = h.snippet
-        if h.source == "contract":
+        if h.kind == "contract":
             row = ctx.conn.execute(
-                "SELECT contract_json FROM tasks WHERE id = ?", (h.ref,)
+                "SELECT contract_json FROM tasks WHERE id = ?", (h.id,)
             ).fetchone()
             if row:
                 body = search_mod.summarise_contract(row[0])
-        console.print(f"[dim]{h.session_id[:12]}·{h.task_id[:12]} "
+        console.print(f"[dim]{search_mod._session_of(ctx.conn, h.task_id)[:12]}·{h.task_id[:12]} "
                       f"{h.kind}[/dim]  {body}")
     console.print(f"[dim]{len(hits)} result(s), taint=untrusted[/dim]")
     return 0

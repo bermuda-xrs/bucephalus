@@ -205,7 +205,7 @@ def test_the_capability_gate_also_refuses_the_whole_batch(tmp_path):
 
     out = tool_parallel(ctx, t, [
         {"tool": "read_file", "args": {"path": "work/f0.txt"}},
-        {"tool": "expand_artifact", "args": {"id": "nope"}},
+        {"tool": "expand", "args": {"id": "nope"}},
     ])
     assert out["ok"] is True
     assert out["results"][1]["result"]["ok"] is False
@@ -261,7 +261,7 @@ def test_concurrent_reads_of_the_shared_connection_do_not_corrupt(tmp_path):
     for i in range(8):
         (tmp_path / "work" / f"g{i}.txt").write_text("x" * 500, encoding="utf-8")
 
-    calls = ([{"tool": "search_history", "args": {"query": "read some files"}}] * 4
+    calls = ([{"tool": "find", "args": {"query": "read some files", "layer": "history"}}] * 4
              + [{"tool": "read_file", "args": {"path": f"work/g{i}.txt"}}
                 for i in range(4)])
     out = tool_parallel(ctx, t, calls)
