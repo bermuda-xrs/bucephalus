@@ -16,7 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from agent import cost, keystore, siwc  # noqa: E402
+from agent import keystore, siwc  # noqa: E402
 from agent.config import BackendConfig  # noqa: E402
 from agent.models.base import BackendError, NotLoggedIn  # noqa: E402
 
@@ -237,8 +237,8 @@ def test_console_key_limit_unchanged():
 
 def test_siwc_backend_bills_as_plan_and_needs_no_key():
     c = BackendConfig(kind="openai", model="gpt-6.2-sol", auth="siwc", api_mode="responses")
-    assert cost.billing(c) == "plan" and c.resolved_base_url == "https://api.openai.com/v1"
-    assert cost.billing(BackendConfig(kind="openai", model="m", base_url="http://x/v1")) == "api"
+    assert c.billing == "plan" and c.resolved_base_url == "https://api.openai.com/v1"
+    assert BackendConfig(kind="openai", model="m", base_url="http://x/v1").billing == "api"
     with pytest.raises(ValueError):
         BackendConfig(kind="openai", model="m", auth="siwc", api_key_env="OPENAI_API_KEY", api_mode="responses")
     with pytest.raises(ValueError):
@@ -251,11 +251,11 @@ def test_status_and_login_commands(monkeypatch):
     from rich.console import Console
 
     from agent import cli
-    from agent.models.openai_compat import OpenAICompatibleBackend
+    from agent.models.registry import build_backend
 
     monkeypatch.setattr(cli, "load_theme", lambda ctx: {"warning": "yellow"})
-    b = OpenAICompatibleBackend("gpt", BackendConfig(kind="openai", model="m", auth="siwc", api_mode="responses"))
-    keyed = OpenAICompatibleBackend("api", BackendConfig(kind="openai", model="m", base_url="http://x/v1"))
+    b = build_backend("gpt", BackendConfig(kind="openai", model="m", auth="siwc", api_mode="responses"))
+    keyed = build_backend("api", BackendConfig(kind="openai", model="m", base_url="http://x/v1"))
     ctx = NS(conn=NS(execute=lambda *a: NS(fetchall=list)), pending_approvals=list, backends={"gpt": b, "api": keyed})
     con = Console(record=True, width=200)
     cli.cmd_status(ctx, None, con)

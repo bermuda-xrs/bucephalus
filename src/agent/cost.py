@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import re
-import time
+from dataclasses import dataclass
 
 from .kernel.scope import run_root
-from .kernel.types import Budget
+from .instrument.telemetry import API_USD, PLAN_USD
+from .kernel.types import Budget, TokenUsage
 
 # $/Mtok: input, output, cache read. A 5-minute cache write is 1.25x input.
 # ponytail: pinned from Anthropic's list prices (2026-11-03); a config price wins, an unknown model costs 0
@@ -18,40 +18,46 @@ PRICES = {
 }
 # prompt tokens over which every rate is multiplied
 LONG = {"claude-haiku-5-5": (100_000, 5.0), "haiku": (100_000, 5.0)}
-PLAN_KINDS = frozenset({"claude_cli"})
 WARN_AT = 0.8
-_KEYS = ("input_cost_per_mtok", "output_cost_per_mtok", "cache_read_per_mtok", "cache_write_per_mtok")
 
 
 class BudgetStop(RuntimeError):
     pass
 
 
-def billing(cfg) -> str:
-    return "plan" if cfg.kind in PLAN_KINDS or getattr(cfg, "auth", None) == "siwc" else "api"
+@dataclass(frozen=True)
+class Price:
+    input: float = 0.0
+    output: float = 0.0
+    cache_read: float = 0.0
+    cache_write: float = 0.0
+    long_over: int | None = None
+    long_x: float = 1.0
+
+    def of(self, u: TokenUsage) -> float:
+        usd = (u.input_tokens * self.input + u.output_tokens * self.output
+               + u.cache_read_tokens * self.cache_read + u.cache_write_tokens * self.cache_write) / 1e6
+        prompt = u.input_tokens + u.cache_read_tokens + u.cache_write_tokens
+        return usd * self.long_x if self.long_over is not None and prompt > self.long_over else usd
 
 
-def price_vector(cfg) -> dict[str, float]:
-    own = cfg.cost_vector()
-    if any(own.values()):
+def price(cfg) -> Price:
+    own = Price(cfg.input_cost_per_mtok, cfg.output_cost_per_mtok, cfg.cache_read_per_mtok, cfg.cache_write_per_mtok)
+    if own != Price():
         return own
     model = cfg.model.split("/")[-1].removesuffix("[1m]")
     key = max((k for k in PRICES if model == k or model.startswith(k + "-")), key=len, default=None)
     if key is None:
         return own
     i, o, r = PRICES[key]
-    v = dict(zip(_KEYS, (i, o, r, i * 1.25)))
-    if key in LONG:
-        v["long_over"], v["long_x"] = LONG[key]
-    return v
+    return Price(i, o, r, i * 1.25, *LONG.get(key, (None, 1.0)))
 
 
 def _tree(root: str) -> str:
     return ("WITH RECURSIVE run(id) AS (SELECT ? UNION ALL SELECT t.id FROM tasks t JOIN run ON t.parent_id = run.id) "
             "SELECT c.task_id, COUNT(*), COALESCE(SUM(c.input_tokens),0), COALESCE(SUM(c.output_tokens),0), "
             "COALESCE(SUM(c.cache_read_tokens),0), COALESCE(SUM(c.cache_write_tokens),0), "
-            "COALESCE(SUM(CASE WHEN c.billing='plan' THEN 0 ELSE c.cost_usd END),0), "
-            "COALESCE(SUM(CASE WHEN c.billing='plan' THEN c.cost_usd ELSE 0 END),0) "
+            f"COALESCE(SUM({API_USD}),0), COALESCE(SUM({PLAN_USD}),0) "
             "FROM calls c JOIN run ON c.task_id = run.id GROUP BY c.task_id")
 
 
@@ -88,68 +94,3 @@ def check_after(ctx, task_id: str, cost: float) -> None:
         from . import stream
 
         stream.publish(task_id, "notice", {"text": f"run budget {spent / cap:.0%} spent (${spent:.2f} of ${cap:.2f})"})
-
-
-def validate_plan_limit(cfg) -> None:
-    p = cfg.cost.on_plan_limit
-    if p == "ask":
-        return
-    m = re.fullmatch(r"auto:(api|local):(.+)", p)
-    if not m:
-        raise ValueError(f"cost.on_plan_limit={p!r}: use ask, auto:api:<backend> or auto:local:<backend>")
-    kind, name = m.groups()
-    b = cfg.backends.get(name)
-    if b is None:
-        raise ValueError(f"cost.on_plan_limit names {name!r}, which is not a configured backend")
-    if billing(b) == "plan":
-        raise ValueError(f"cost.on_plan_limit: {name!r} is a subscription too; it never moves to another account")
-    if (b.trust_tier == "local") != (kind == "local"):
-        raise ValueError(f"cost.on_plan_limit: {name!r} is a {b.trust_tier} backend, not {kind}")
-
-
-def switch_targets(ctx, limited: str) -> list[tuple[str, str]]:
-    return [("local" if b.cfg.trust_tier == "local" else "api", n) for n, b in sorted(ctx.backends.items())
-            if n != limited and billing(b.cfg) == "api"]
-
-
-def ask_plan_limit(ctx, task, limited: str, error: str) -> str | None:
-    import json
-    import uuid
-
-    now = time.time()
-    ctx.conn.execute("UPDATE approvals SET status='denied', decided_at=?, consumed_at=? "
-                     "WHERE task_id=? AND tool='plan_limit' AND consumed_at IS NULL", (now, now, task.id))
-    ids = []
-    for kind, n in switch_targets(ctx, limited):
-        aid = "a_" + uuid.uuid4().hex[:12]
-        ctx.conn.execute(
-            """INSERT INTO approvals(id, task_id, step_id, tool, args_json, preview, reason, status, decided_at,
-                                     created_at) VALUES (?,?,?,?,?,?,?,?,?,?)""",
-            (aid, task.id, "0", "plan_limit", json.dumps({"from": limited, "to": n}),
-             f"plan limit on {limited}: continue on {kind} backend {n}",
-             f"{error}. Approve one to switch; leave them to wait for the limit to reset.", "pending", None, now))
-        ids.append(aid)
-    ctx.conn.commit()
-    ctx.log.append(task.id, "plan_limit.asked", {"backend": limited, "choices": len(ids)})
-    return ids[0] if ids else None
-
-
-def chose(ctx, task, args: dict) -> None:
-    ctx.plan_switch[args["from"]] = args["to"]
-    ctx.log.append(task.id, "backend.switched", {"from": args["from"], "to": args["to"], "why": "plan_limit",
-                                                 "how": "asked"})
-    now = time.time()
-    ctx.conn.execute("UPDATE approvals SET status='denied', decided_at=?, consumed_at=? "
-                     "WHERE task_id=? AND tool='plan_limit' AND status='pending'", (now, now, task.id))
-    ctx.conn.commit()
-
-
-def login(backend) -> dict | None:
-    probe = getattr(backend, "login_status", None)
-    if billing(backend.cfg) != "plan" or probe is None:
-        return None
-    try:
-        s = probe() or {}
-    except Exception:  # noqa: BLE001
-        s = {}
-    return {"logged_in": bool(s.get("logged_in")), "plan": s.get("plan")}

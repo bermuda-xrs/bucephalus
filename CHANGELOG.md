@@ -10,6 +10,26 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Refactor: one backend model, one approval path - 2026-12-18 (no HARNESS_VERSION change: no prompt bytes)
+
+- A ChatGPT sign-in (`auth: siwc`) is its own `ChatGPTBackend` (`models/chatgpt.py`), chosen once in the registry. It
+  owns the bearer header, the dropped temperature, the plan-limit and not-signed-in errors and the login probe; the
+  generic OpenAI backend no longer imports `siwc` or threads a `siwc_auth` flag.
+- `BackendConfig.billing` (`plan` or `api`) replaces `cost.billing()`. A backend has `account`, `login_command` and
+  `login()`; `cost.login()` and the CLI's ChatGPT/Claude ternary are gone.
+- Prices are a frozen `cost.Price` with `.of(usage)`, from `cost.price(cfg)`; `compute_cost`, `price_vector`, the
+  `long_over`/`long_x` dict keys and `BackendConfig.cost_vector()` are gone. The plan/api split of spend is
+  `telemetry.API_USD`/`PLAN_USD`, used by the run ledger, task metrics and the usage page.
+- `cost.on_plan_limit` is checked by a field validator and read through `CostConfig.switch_to`; the plan-limit flow
+  (validate, route, failover, ask, answer) is `plan_limit.py`. `PlanLimit` carries its backend and an `outcome`, so
+  `call_model` keeps one `except` hook.
+- One approval path: `kernel/asks.py` has `ask` and `answers`. The approvals row stores `asker` (`model` for a tool
+  call, `harness` for a question the harness asks) and `decided_by`. The plan-limit question and the manual-mode push
+  are harness asks; the run loop dispatches harness answers by question, and the GitHub runner reads the push's
+  approver from the row. The runner no longer consumes a push approval the model asked for: that one is left to the
+  run loop. An existing database marks its open plan-limit questions and its open pushes on finished tasks as
+  harness asks.
+
 ## Fix: one run budget; plan limits pause through the judge - 2026-12-18 (no HARNESS_VERSION change: no prompt bytes)
 
 - The run ledger is the only money budget. `cost.check_before` stops a call once the task tree's API spend reaches its

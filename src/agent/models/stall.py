@@ -16,6 +16,8 @@ RATE_HISTORY = 50
 
 
 class ModelStall(BackendError):
+    outcome = "stalled"
+
     def __init__(self, msg: str, observed: float, median: float,
                  tokens: int, elapsed: float):
         super().__init__(msg)

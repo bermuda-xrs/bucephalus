@@ -11,9 +11,10 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from agent import cost, keystore, siwc  # noqa: E402
+from agent import keystore, siwc  # noqa: E402
 from agent.config import BackendConfig  # noqa: E402
 from agent.models.base import Billing, BackendError, NotLoggedIn, PlanLimit  # noqa: E402
+from agent.models.chatgpt import ChatGPTBackend  # noqa: E402
 from agent.models.openai_compat import OpenAICompatibleBackend  # noqa: E402
 
 from test_openai_compat import FakeClient  # noqa: E402
@@ -162,7 +163,7 @@ def siwc_backend(lines, status=200, body=""):
     keystore.put(siwc.REFRESH_KEY, "rt-" + "x" * 100, limit=siwc.TOKEN_LEN)
     keystore.put(siwc.EXPIRES_KEY, str(int(time.time() + 3000)))
     c = FakeClient(lines, status, body)
-    return OpenAICompatibleBackend("chatgpt", BackendConfig(
+    return ChatGPTBackend("chatgpt", BackendConfig(
         kind="openai", model="gpt-6.2-sol", auth="siwc", api_mode="responses"), client=c), c
 
 
@@ -173,14 +174,14 @@ def test_siwc_reads_bearer_at_call_time_and_bills_plan(caplog):
     assert c.headers[0]["Authorization"] == f"Bearer {TOKEN}"
     assert c.sent[0]["url"] == "https://api.openai.com/v1/responses"
     assert "temperature" not in c.sent[0]["json"]
-    assert cost.billing(b.cfg) == "plan"
-    assert cost.login(b) == {"logged_in": True, "plan": None}
+    assert b.cfg.billing == "plan"
+    assert b.login() == {"logged_in": True, "plan": None}
     assert TOKEN not in caplog.text and TOKEN not in json.dumps(r.raw) and TOKEN not in r.text
 
 
 def test_siwc_without_login_is_not_logged_in():
     c = FakeClient(TEXT)
-    b = OpenAICompatibleBackend("chatgpt", BackendConfig(
+    b = ChatGPTBackend("chatgpt", BackendConfig(
         kind="openai", model="gpt-6.2-sol", auth="siwc", api_mode="responses"), client=c)
     with pytest.raises(NotLoggedIn):
         b.complete("P", "T")

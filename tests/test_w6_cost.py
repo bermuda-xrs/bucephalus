@@ -3,9 +3,8 @@ from __future__ import annotations
 import pytest
 
 from agent.config import BackendConfig
-from agent.cost import price_vector, run_ledger
+from agent.cost import Price, price, run_ledger
 from agent.execute.loop import run_task
-from agent.instrument.telemetry import compute_cost
 from agent.kernel.tasks import create_task, load_task
 from agent.kernel.types import Budget, TaskContract, TokenUsage
 from conftest import record_call
@@ -43,21 +42,20 @@ def test_totals_per_run_and_per_item(ctx, workspace):
 
 
 def test_cache_read_discount_from_the_price_table():
-    v = price_vector(BackendConfig(kind="anthropic", model="claude-opus-5-5"))
-    full = compute_cost(TokenUsage(input_tokens=1_000_000), v)
-    cached = compute_cost(TokenUsage(cache_read_tokens=1_000_000), v)
+    v = price(BackendConfig(kind="anthropic", model="claude-opus-5-5"))
+    full = v.of(TokenUsage(input_tokens=1_000_000))
+    cached = v.of(TokenUsage(cache_read_tokens=1_000_000))
     assert full == pytest.approx(4.0)
     assert cached == pytest.approx(0.2)
-    assert compute_cost(TokenUsage(cache_write_tokens=1_000_000), v) == pytest.approx(5.0)
+    assert v.of(TokenUsage(cache_write_tokens=1_000_000)) == pytest.approx(5.0)
 
 
 def test_config_prices_win_over_the_table():
-    v = price_vector(BackendConfig(kind="anthropic", model="claude-opus-5-5", input_cost_per_mtok=9.0))
-    assert v["input_cost_per_mtok"] == 9.0
+    assert price(BackendConfig(kind="anthropic", model="claude-opus-5-5", input_cost_per_mtok=9.0)).input == 9.0
 
 
 def test_unknown_model_costs_nothing_rather_than_guessing():
-    assert set(price_vector(BackendConfig(kind="ollama", model="qwen3:8b")).values()) == {0.0}
+    assert price(BackendConfig(kind="ollama", model="qwen3:8b")) == Price()
 
 
 def test_the_run_cap_is_the_root_budget_under_the_config_ceiling_and_a_spec_line_is_not_read(ctx, workspace):
@@ -95,8 +93,7 @@ def test_warning_at_80_percent_once(ctx, workspace):
 
     b = ctx.backends["cloud"]
     b._responder = lambda p, t: "xxxx"  # noqa: SLF001
-    b.cost_vector = {"input_cost_per_mtok": 0.0, "output_cost_per_mtok": 1e6,
-                     "cache_read_per_mtok": 0.0, "cache_write_per_mtok": 0.0}
+    b.price = Price(output=1e6)
     n = count_tokens("xxxx")
     ctx.config.cost.run_budget_usd = n * 2 / 0.9
     t = _task(ctx)
@@ -141,15 +138,15 @@ def test_analytics_and_metrics_show_cache_hit_and_keep_plan_out_of_spend(ctx, wo
 
 @pytest.mark.parametrize("model", ["claude-haiku-5-5", "haiku"])
 def test_haiku_5_5_prompts_over_100k_cost_five_times_more(model):
-    v = price_vector(BackendConfig(kind="anthropic", model=model))
-    assert compute_cost(TokenUsage(input_tokens=100_000, output_tokens=1_000_000), v) == pytest.approx(0.01 + 0.5)
+    v = price(BackendConfig(kind="anthropic", model=model))
+    assert v.of(TokenUsage(input_tokens=100_000, output_tokens=1_000_000)) == pytest.approx(0.01 + 0.5)
     long = TokenUsage(input_tokens=50_000, cache_read_tokens=60_000, output_tokens=1_000_000)
-    assert compute_cost(long, v) == pytest.approx(5 * (0.005 + 0.0006 + 0.5))
+    assert v.of(long) == pytest.approx(5 * (0.005 + 0.0006 + 0.5))
 
 
 def test_other_models_have_no_long_prompt_rate():
-    v = price_vector(BackendConfig(kind="anthropic", model="claude-opus-5-5"))
-    assert compute_cost(TokenUsage(input_tokens=500_000), v) == pytest.approx(2.0)
+    v = price(BackendConfig(kind="anthropic", model="claude-opus-5-5"))
+    assert v.of(TokenUsage(input_tokens=500_000)) == pytest.approx(2.0)
 
 
 def test_two_board_children_together_cannot_spend_past_the_run_cap(ctx, workspace):
@@ -161,8 +158,7 @@ def test_two_board_children_together_cannot_spend_past_the_run_cap(ctx, workspac
     act = '<action tool="list_dir">{"path": "work"}</action>'
     b = ctx.backends["cloud"]
     b._responder = lambda p, t: act  # noqa: SLF001
-    b.cost_vector = {"input_cost_per_mtok": 0.0, "output_cost_per_mtok": 1e6,
-                     "cache_read_per_mtok": 0.0, "cache_write_per_mtok": 0.0}
+    b.price = Price(output=1e6)
     each = count_tokens(act)
     cap = each * 2.5
     root = _task(ctx, usd=cap)

@@ -4,14 +4,17 @@ import time
 from typing import Callable, Protocol, runtime_checkable
 
 from ..config import BackendConfig
+from ..cost import Price, price
 from ..kernel.types import ModelResponse, TokenUsage
 
 
 @runtime_checkable
 class Backend(Protocol):
     name: str
-    cost_vector: dict
+    price: Price
     cfg: BackendConfig
+    account: str | None
+    login_command: str | None
 
     def complete(
         self,
@@ -26,14 +29,29 @@ class Backend(Protocol):
 
     def measure_throughput(self) -> float: ...
 
+    def login(self) -> dict | None: ...
+
 
 class BackendBase:
+    account: str | None = None
+    login_command: str | None = None
+
     def __init__(self, name: str, cfg: BackendConfig):
         self.name = name
         self.cfg = cfg
-        from ..cost import price_vector
+        self.price = price(cfg)
 
-        self.cost_vector = price_vector(cfg)
+    def login_status(self) -> dict | None:
+        return None
+
+    def login(self) -> dict | None:
+        if self.cfg.billing != "plan":
+            return None
+        try:
+            s = self.login_status() or {}
+        except Exception:  # noqa: BLE001
+            s = {}
+        return {"logged_in": bool(s.get("logged_in")), "plan": s.get("plan")}
 
     @property
     def trust_tier(self) -> str:
@@ -64,7 +82,11 @@ class BackendError(RuntimeError):
 
 
 class PlanLimit(BackendError):
-    pass
+    outcome = "plan_limit"
+
+    def __init__(self, msg: str, backend: str = ""):
+        super().__init__(msg)
+        self.backend = backend
 
 
 class Billing(BackendError):

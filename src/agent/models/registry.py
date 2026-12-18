@@ -3,6 +3,7 @@ from __future__ import annotations
 from ..config import BackendConfig, Config
 from .anthropic import AnthropicBackend
 from .base import Backend
+from .chatgpt import ChatGPTBackend
 from .claude_cli import ClaudeCliBackend
 from .mock import MockBackend
 from .ollama import OllamaBackend
@@ -15,7 +16,7 @@ def build_backend(name: str, cfg: BackendConfig) -> Backend:
     if cfg.kind == "ollama":
         return OllamaBackend(name, cfg)  # type: ignore[return-value]
     if cfg.kind == "openai":
-        return OpenAICompatibleBackend(name, cfg)  # type: ignore[return-value]
+        return (ChatGPTBackend if cfg.auth == "siwc" else OpenAICompatibleBackend)(name, cfg)  # type: ignore[return-value]
     if cfg.kind == "claude_cli":
         return ClaudeCliBackend(name, cfg)  # type: ignore[return-value]
     if cfg.kind == "mock":

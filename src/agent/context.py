@@ -3,13 +3,12 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-import uuid
 from pathlib import Path
 
 from .assure.mesh import VerificationMesh
 from .config import Config, load_config, load_dotenv
 from .execute.tools import ToolRegistry, apply_profile, default_registry
-from .instrument.telemetry import Telemetry, compute_cost
+from .instrument.telemetry import Telemetry
 from .kernel.db import open_db
 from .kernel.events import EventLog, sha256_hex
 from .kernel.integrity import Anchor
@@ -109,46 +108,33 @@ class AgentContext:
 
     def call_model(self, task, backend, purpose: str, escalated: bool = False,
                    **kwargs) -> ModelResponse:
-        from .instrument.telemetry import abort_call, begin_call, complete_call
-        from .models.stall import ModelStall
-
         from . import cost as ledger
+        from . import plan_limit
+        from .instrument.telemetry import abort_call, begin_call, complete_call
         from .models.base import PlanLimit
-
-        b = self.backends[backend] if isinstance(backend, str) else backend
-        b = self.backends[self.plan_switch[b.name]] if b.name in self.plan_switch else b
-        task_id = task if isinstance(task, str) else task.id
         from .tokens import count_tokens
 
+        b = plan_limit.route(self, self.backends[backend] if isinstance(backend, str) else backend)
+        task_id = task if isinstance(task, str) else task.id
         ledger.check_before(self, task_id)
-        billed = ledger.billing(b.cfg)
         est = count_tokens(kwargs.get("prefix") or "") + count_tokens(kwargs.get("tail") or "")
         cid = begin_call(self.conn, task_id, b.name, purpose, escalated=escalated,
-                         thinking=b.cfg.thinking, model=b.cfg.model, est_input_tokens=est, billing=billed)
+                         thinking=b.cfg.thinking, model=b.cfg.model, est_input_tokens=est, billing=b.cfg.billing)
         t0 = time.time()
         try:
             resp = b.complete(**kwargs)
         except BaseException as e:
-            outcome = ("stalled" if isinstance(e, ModelStall) else
-                       "plan_limit" if isinstance(e, PlanLimit) else
-                       "interrupted" if isinstance(e, (KeyboardInterrupt, SystemExit))
-                       else "error")
-            abort_call(self.conn, cid, int((time.time() - t0) * 1000), outcome)
-            policy = self.config.cost.on_plan_limit
-            if isinstance(e, PlanLimit):
-                e.backend = b.name
-            if not isinstance(e, PlanLimit) or policy == "ask":
+            stopped = "interrupted" if isinstance(e, (KeyboardInterrupt, SystemExit)) else "error"
+            abort_call(self.conn, cid, int((time.time() - t0) * 1000), getattr(e, "outcome", stopped))
+            if not isinstance(e, PlanLimit):
                 raise
-            to = policy.split(":", 2)[2]
-            self.plan_switch[b.name] = to
-            self.log.append(task_id, "backend.switched", {"from": b.name, "to": to, "why": "plan_limit",
-                                                          "how": policy})
+            to = plan_limit.failover(self, task_id, b, e)
             return self.call_model(task, to, purpose, escalated=escalated, **kwargs)
-        cost = compute_cost(resp.usage, b.cost_vector)
+        cost = b.price.of(resp.usage)
         complete_call(self.conn, cid, resp.usage, cost, resp.wall_ms)
-        if not isinstance(task, str) and billed == "api":
-            spend(self.conn, self.log, task, usd=cost)
-        if billed == "api":
+        if b.cfg.billing == "api":
+            if not isinstance(task, str):
+                spend(self.conn, self.log, task, usd=cost)
             ledger.check_after(self, task_id, cost)
         return resp
 
@@ -474,19 +460,9 @@ class AgentContext:
     def request_approval(self, task, tool, args: dict, reason: str, step: int) -> str:
         from .security.capabilities import render_preview
 
-        approval_id = "a_" + uuid.uuid4().hex[:12]
-        self.conn.execute(
-            """INSERT INTO approvals(id, task_id, step_id, tool, args_json, preview,
-                                     reason, status, decided_at, created_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?)""",
-            (
-                approval_id, task.id, str(step), tool.name,
-                json.dumps(args, default=str), render_preview(tool, args),
-                reason, "pending", None, time.time(),
-            ),
-        )
-        self.conn.commit()
-        return approval_id
+        from .kernel.asks import ask
+
+        return ask(self.conn, task.id, tool.name, args, render_preview(tool, args), reason, step=step)
 
     def pending_approvals(self, task_id: str | None = None) -> list[dict]:
         q = """SELECT id, task_id, step_id, tool, preview, reason, created_at
@@ -512,16 +488,14 @@ class AgentContext:
             return {"approval_id": approval_id, "task_id": task_id,
                     "approved": status == "approved", "already_decided": True,
                     "decision": status}
+        by = plain(by) if by else local_user(self.config)
         self.conn.execute(
-            "UPDATE approvals SET status=?, decided_at=? WHERE id=?",
-            ("approved" if approve else "denied", time.time(), approval_id),
+            "UPDATE approvals SET status=?, decided_at=?, decided_by=? WHERE id=?",
+            ("approved" if approve else "denied", time.time(), by, approval_id),
         )
         self.conn.commit()
-        self.log.append(
-            task_id,
-            "human.approved" if approve else "human.denied",
-            {"approval_id": approval_id, "tool": tool, "by": plain(by) if by else local_user(self.config)},
-        )
+        self.log.append(task_id, "human.approved" if approve else "human.denied",
+                        {"approval_id": approval_id, "tool": tool, "by": by})
         from .kernel.integrity import checkpoint
 
         checkpoint(self.log, self.anchor, task_id)
