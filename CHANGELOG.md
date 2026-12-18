@@ -10,6 +10,17 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Refactor: webhook dispatch, Telegram sends and the GitHub roll-up - 2026-12-19 (no HARNESS_VERSION change: prompt bytes identical)
+
+- `POST /hooks/{name}` no longer asks a hook's kind. `control/webhooks.py` keeps one table, `RECEIVERS`, from kind to a
+  `Receiver`: what it checks before the body is read (a plain hook's `X-Hook-Secret`; nothing for GitHub, whose HMAC
+  needs the body) and how it receives. The 64 KB cap and its 413s are unchanged for both kinds.
+- `channel/telegram.py` gains `send_to_allowed(ctx, text)`; GitHub notifications call it and no longer build an
+  `HttpTransport` themselves.
+- The hourly `github.more` roll-up is stored at the real time. It stays hidden until its hour ends because
+  `schedule.notifications` reads the `hour` in its detail, not because `created_at` lies in the future. Older rows
+  written with a future time still show at the same moment.
+
 ## Refactor: the tools module becomes a package - 2026-12-18 (no HARNESS_VERSION change: prompt bytes identical)
 
 - `execute/tools.py` (1,149 lines) is now `execute/tools/`: `spec.py` (`ToolSpec`, `ToolRegistry`, the familiar

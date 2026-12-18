@@ -124,6 +124,13 @@ def test_the_server_route_passes_github_headers(gh_ctx, monkeypatch):
     assert c.post("/hooks/gh", content=body, headers={**hdr, "X-Hub-Signature-256": sign("no", body)}).status_code == 401
     r = c.post("/hooks/gh", content=body, headers={**hdr, "X-Hub-Signature-256": sign(out["secret"], body)})
     assert r.status_code == 202, r.text
+    assert c.post("/hooks/gh", content=body, headers={**hdr, "X-Hook-Secret": out["secret"]}).status_code == 401
+    big = b"x" * (webhooks.MAX_BODY + 1)
+    r = c.post("/hooks/gh", content=big, headers={**hdr, "X-Hub-Signature-256": sign(out["secret"], big)})
+    assert r.status_code == 413
+    chunks = iter([b"x" * 40000] * 3)
+    assert c.post("/hooks/gh", content=chunks, headers=hdr).status_code == 413
+    assert len(tasks(ctx)) == 1
 
 
 def test_a_repo_that_is_not_allowlisted_is_dropped_and_counted(gh_ctx):
