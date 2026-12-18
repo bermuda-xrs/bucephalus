@@ -187,13 +187,13 @@ def test_a_request_with_no_host_header_is_refused():
 
 
 NOT_PATHS = {
-    "append_to_outbox": {"to", "body"}, "arsenal_search": {"query", "k"}, "arsenal_get": {"id"},
+    "append_to_outbox": {"to", "body"},
     "arsenal_save": {"code", "test", "signature", "description", "source_url"}, "edit_file": {"old", "new", "count"},
-    "expand_artifact": {"id"}, "expand": {"id", "page"}, "recall": {"query", "k"}, "git_push": {"remote", "branch"}, "pr_push": {"remote", "branch", "force"},
+    "expand": {"id", "page"}, "find": {"query", "layer", "limit", "offset"}, "git_push": {"remote", "branch"}, "pr_push": {"remote", "branch", "force"},
     "memory_consolidate": {"tier"}, "memory_read": {"tier"},
     "memory_write": {"text", "tier"}, "parallel": {"calls", "step"},
     "run_code": {"code", "timeout_s"},
-    "search_history": {"query", "limit", "offset"}, "web_fetch": {"url"},
+    "web_fetch": {"url"},
     "web_search": {"query", "limit"}, "write_file": {"content"},
     "grep": {"pattern"}, "read_file": {"page"}, "edit_lines": {"start", "end", "content"},
 }

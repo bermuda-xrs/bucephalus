@@ -35,7 +35,7 @@ def _arm(cfg, recall: bool, code: str) -> dict:
     ctx = AgentContext(cfg)
     try:
         if not recall:
-            ctx.tools = ctx.tools.without("recall", "expand")
+            ctx.tools = ctx.tools.without("find", "expand")
         t = create_task(ctx.conn, ctx.log, TaskContract(goal=GOAL, artifact_scope=[DIR]), Budget(usd=2.0, seconds=1800))
         r = run_task(ctx, t.id)
         inp, read, boundaries = ctx.conn.execute(

@@ -62,7 +62,7 @@ def test_a_small_model_is_never_told_to_call_a_tool_it_does_not_have(small, task
     small.backends["cloud"].queue(READ, FINAL)
     run_task(small, t.id)
     tail = small.backends["cloud"].calls[1]["tail"]
-    assert "expand_artifact" not in tail or "expand_artifact" in small.tools.names()
+    assert "expand(" not in tail or "expand" in small.tools.names()
     assert json.dumps(small.tools.names())
 
 

@@ -90,7 +90,7 @@ def _run(root: Path, secret: str, measured: bool, monkeypatch):
 
     ctx.backends["cloud"].queue(
         '<final>{"total": "first wrong answer"}</final>',
-        act("search_history", query=GUESS),
+        act("find", query=GUESS, layer="history"),
         act("write_file", path="work/notes.txt", content="x"),
         '<final>{"total": "second wrong answer"}</final>',
         '<final>{"total": "third wrong answer"}</final>',

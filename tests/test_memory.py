@@ -81,7 +81,7 @@ def test_a_trusted_fact_from_the_user_is_stored(store):
 def test_tier_two_holds_what_tier_one_refuses():
     from agent.execute.tools import default_registry
 
-    spec = default_registry().get("search_history")
+    spec = default_registry().get("find")
     assert spec.output_taint is Taint.UNTRUSTED
 
 

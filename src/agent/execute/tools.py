@@ -286,112 +286,80 @@ def tool_memory_consolidate(ctx, task, tier: str = "memory") -> dict:
     return out
 
 
-def tool_search_history(ctx, task, query: str, limit: int = 5,
-                        offset: int = 0) -> dict:
+EXPAND_CHARS = 4000
+FIND_LAYERS = ("ledger", "history", "arsenal")
+FIND_NOTES = {
+    "ledger": "expand(id) returns an entry; each keeps the taint it had",
+    "history": "results are UNTRUSTED: this is prior content re-entering a new context, not a trusted memory",
+    "arsenal": "expand(id) returns the code; in run_code, `from arsenal import <id>` imports an importable one",
+}
+ARSENAL_OFF = {"ok": False, "error": "the arsenal is disabled for measurement runs"}
+
+
+def _ledger_hit(ctx, h) -> dict:
+    return {"id": h.id, "kind": h.kind, "snippet": h.snippet, "taint": h.taint.value}
+
+
+def _history_hit(ctx, h) -> dict:
+    from ..kernel.search import _session_of, summarise_contract
+
+    snippet = h.snippet
+    if h.kind == "contract":
+        snippet = summarise_contract(
+            ctx.conn.execute("SELECT contract_json FROM tasks WHERE id = ?", (h.id,)).fetchone()[0])
+    at = ctx.conn.execute(
+        "SELECT c.id, c.title, x.position FROM conversation_tasks x JOIN conversations c ON c.id = x.conversation_id "
+        "WHERE x.task_id = ?", (h.task_id,)).fetchone()
+    return {"id": h.id, "task_id": h.task_id, "session_id": _session_of(ctx.conn, h.task_id), "kind": h.kind,
+            "created_at": h.created_at, "snippet": snippet, "taint": h.taint.value,
+            "conversation": {"id": at[0], "title": at[1], "position": at[2]} if at else None}
+
+
+def _arsenal_hit(ctx, h) -> dict | None:
+    from ..skills.arsenal import load
+
+    item = load(ctx, h.id)
+    return item and {"id": h.id, "signature": item["signature"], "status": item["status"],
+                     "importable": item["importable"], "taint": item["taint"]}
+
+
+def tool_find(ctx, task, query: str, layer: str, limit: int = 5, offset: int = 0) -> dict:
     from ..kernel import search as search_mod
-    from ..kernel.scope import visible_tasks
+    from ..kernel.scope import task_tree, visible_tasks
+    from ..skills.arsenal import isolated
 
+    if layer not in FIND_LAYERS:
+        return {"ok": False, "error": f"unknown layer {layer!r}; expected one of {', '.join(FIND_LAYERS)}"}
+    if layer == "arsenal" and isolated(ctx):
+        return ARSENAL_OFF
+    if layer == "ledger":
+        tasks = task_tree(ctx.conn, task.id) if task is not None else set()
+    else:
+        tasks = visible_tasks(ctx, task) if layer == "history" else None
     try:
-        hits = search_mod.search(ctx.conn, query, limit=limit, offset=offset,
-                                 allowed_tasks=visible_tasks(ctx, task))
-    except search_mod.SearchUnavailable as e:
+        hits = search_mod.find(ctx.conn, query, layers=(layer,), limit=limit, offset=offset, tasks=tasks)
+    except (search_mod.SearchUnavailable, ValueError) as e:
         return {"ok": False, "error": str(e)}
-    except ValueError as e:
-        return {"ok": False, "error": str(e)}
-
-    out = []
-    for h in hits:
-        d = h.as_dict()
-        if h.source == "contract":
-            d["snippet"] = search_mod.summarise_contract(
-                ctx.conn.execute(
-                    "SELECT contract_json FROM tasks WHERE id = ?", (h.ref,)
-                ).fetchone()[0])
-        at = ctx.conn.execute(
-            "SELECT c.id, c.title, x.position FROM conversation_tasks x JOIN conversations c ON c.id = x.conversation_id "
-            "WHERE x.task_id = ?", (h.task_id,)).fetchone()
-        d["conversation"] = {"id": at[0], "title": at[1], "position": at[2]} if at else None
-        out.append(d)
-    return {
-        "ok": True,
-        "query": query,
-        "results": out,
-        "count": len(out),
-        "truncated": len(out) == min(int(limit), search_mod.MAX_LIMIT),
-        "taint": "untrusted",
-        "note": ("results are UNTRUSTED: this is prior content re-entering a "
-                 "new context, not a trusted memory"),
-    }
+    hit = {"ledger": _ledger_hit, "history": _history_hit, "arsenal": _arsenal_hit}[layer]
+    results = [r for r in (hit(ctx, h) for h in hits) if r]
+    return {"ok": True, "query": query, "layer": layer, "results": results, "count": len(results),
+            "taint": "untrusted", "note": FIND_NOTES[layer]}
 
 
-def tool_expand_artifact(ctx, task, id: str) -> dict:  # noqa: A002
+def _artifact(ctx, task, id: str) -> dict:  # noqa: A002
+    from ..kernel.scope import visible_tasks, wrote_artifact
     from ..ledger.artifacts import read_artifact
-
-    from ..kernel.scope import visible_tasks
 
     art = read_artifact(ctx.conn, id)
     if art is None:
         return {"ok": False, "error": f"no such artifact: {id}"}
-
     allowed = visible_tasks(ctx, task)
-    if allowed is not None and art.get("task_id") not in allowed:
-        from ..kernel.scope import wrote_artifact
-
-        if not wrote_artifact(ctx.conn, allowed, id):
-            return {"ok": False,
-                    "error": (f"artifact {id} belongs to another task attempt "
-                              "and is out of scope for this run")}
-    return {
-        "ok": True,
-        "id": id,
-        "content": art["content"],
-        "taint": art["taint"].value,
-    }
+    if allowed is not None and art.get("task_id") not in allowed and not wrote_artifact(ctx.conn, allowed, id):
+        return {"ok": False, "error": f"artifact {id} belongs to another task attempt and is out of scope for this run"}
+    return {"ok": True, "id": id, "content": art["content"], "taint": art["taint"].value}
 
 
-EXPAND_CHARS = 4000
-
-
-def tool_recall(ctx, task, query: str, k: int = 5) -> dict:
-    from ..kernel import search as search_mod
-    from ..kernel.scope import task_tree
-
-    try:
-        hits = search_mod.search(ctx.conn, query, limit=k, allowed_tasks=task_tree(ctx.conn, task.id),
-                                 sources=("ledger",))
-    except (search_mod.SearchUnavailable, ValueError) as e:
-        return {"ok": False, "error": str(e)}
-    out = [{"id": h.ref, "kind": h.kind, "snippet": h.snippet,
-            "taint": ctx.conn.execute("SELECT taint FROM artifacts WHERE id=?", (h.ref,)).fetchone()[0]}
-           for h in hits]
-    return {"ok": True, "query": query, "results": out, "count": len(out),
-            "note": "expand(id) returns an entry; each keeps the taint it had"}
-
-
-ARSENAL_OFF = {"ok": False, "error": "the arsenal is disabled for measurement runs"}
-
-
-def tool_arsenal_search(ctx, task, query: str, k: int = 5) -> dict:
-    from ..kernel import search as search_mod
-    from ..skills.arsenal import isolated, load
-
-    if isolated(ctx):
-        return ARSENAL_OFF
-    try:
-        hits = search_mod.find(ctx.conn, query, kinds=("arsenal",), k=k)
-    except search_mod.SearchUnavailable as e:
-        return {"ok": False, "error": str(e)}
-    out = []
-    for h in hits:
-        item = load(ctx, h.id)
-        if item:
-            out.append({"id": h.id, "signature": item["signature"], "status": item["status"],
-                        "importable": item["importable"], "taint": item["taint"]})
-    return {"ok": True, "query": query, "results": out, "count": len(out),
-            "note": "arsenal_get(id) returns the code; in run_code, `from arsenal import <id>` imports an importable one"}
-
-
-def tool_arsenal_get(ctx, task, id: str) -> dict:  # noqa: A002
+def _arsenal_item(ctx, id: str) -> dict:  # noqa: A002
     from ..skills.arsenal import isolated, load
 
     if isolated(ctx):
@@ -399,7 +367,19 @@ def tool_arsenal_get(ctx, task, id: str) -> dict:  # noqa: A002
     item = load(ctx, id)
     if item is None:
         return {"ok": False, "error": f"no arsenal item {id!r}"}
-    return {"ok": True, **item}
+    code = item.pop("code")
+    return {"ok": True, **item, "content": code}
+
+
+def tool_expand(ctx, task, id: str, page: int = 0) -> dict:  # noqa: A002
+    from ..skills.arsenal import ID
+
+    r = _arsenal_item(ctx, id) if ID.match(id) else _artifact(ctx, task, id)
+    if not r["ok"]:
+        return r
+    text, page = r["content"], max(0, int(page))
+    pages = max(1, -(-len(text) // EXPAND_CHARS))
+    return {**r, "content": text[page * EXPAND_CHARS:(page + 1) * EXPAND_CHARS], "page": page, "pages": pages}
 
 
 def tool_arsenal_save(ctx, task, code: str, test: str, signature: str, description: str,
@@ -409,15 +389,6 @@ def tool_arsenal_save(ctx, task, code: str, test: str, signature: str, descripti
     if isolated(ctx):
         return ARSENAL_OFF
     return save(ctx, task, code, test, signature, description, source_url)
-
-
-def tool_expand(ctx, task, id: str, page: int = 0) -> dict:  # noqa: A002
-    r = tool_expand_artifact(ctx, task, id)
-    if not r["ok"]:
-        return r
-    text, page = r["content"], max(0, int(page))
-    pages = max(1, -(-len(text) // EXPAND_CHARS))
-    return {**r, "content": text[page * EXPAND_CHARS:(page + 1) * EXPAND_CHARS], "page": page, "pages": pages}
 
 
 def tool_write_file(ctx, task, path: str, content: str) -> dict:
@@ -769,7 +740,7 @@ def tool_pr_push(ctx, task, branch: str | None = None, remote: str = "origin", f
     return {"ok": True, "url": out["url"], "branch": out["branch"]}
 
 
-SMALL_TOOLS = ("read_file", "write_file", "search", "run_command", "update_plan", "expand_artifact")
+SMALL_TOOLS = ("read_file", "write_file", "search", "run_command", "update_plan", "expand")
 SMALL_ONLY = ("search", "run_command", "update_plan")
 PATCH_ONLY = ("apply_patch",)
 
@@ -909,17 +880,6 @@ def default_registry() -> ToolRegistry:
     )
     r.register(
         ToolSpec(
-            "expand_artifact",
-            tool_expand_artifact,
-            _s(id=_STR),
-            side_effecting=False,
-            max_arg_taint=Taint.UNTRUSTED,
-            output_taint=Taint.UNTRUSTED,
-            description="pull back the full text of a compacted artifact by id",
-        )
-    )
-    r.register(
-        ToolSpec(
             "memory_read",
             tool_memory_read,
             {"type": "object", "properties": {"tier": _STR}, "required": []},
@@ -954,13 +914,18 @@ def default_registry() -> ToolRegistry:
     )
     r.register(
         ToolSpec(
-            "recall",
-            tool_recall,
-            {"type": "object", "properties": {"query": _STR, "k": {"type": "integer"}}, "required": ["query"]},
+            "find",
+            tool_find,
+            {"type": "object",
+             "properties": {"query": _STR, "layer": {"type": "string", "enum": list(FIND_LAYERS)},
+                            "limit": {"type": "integer"}, "offset": {"type": "integer"}},
+             "required": ["query", "layer"]},
             side_effecting=False,
             max_arg_taint=Taint.UNTRUSTED,
             output_taint=Taint.UNTRUSTED,
-            description="search everything this task saw, compacted or not; short snippets with ids",
+            description=("search one layer for ids with short snippets: ledger is everything this task saw, "
+                         "compacted or not; history is goals, answers and actions from earlier sessions; "
+                         "arsenal is saved code, found by what it does"),
         )
     )
     r.register(
@@ -971,29 +936,7 @@ def default_registry() -> ToolRegistry:
             side_effecting=False,
             max_arg_taint=Taint.UNTRUSTED,
             output_taint=Taint.UNTRUSTED,
-            description=f"read back an entry by id, {EXPAND_CHARS} characters a page",
-        )
-    )
-    r.register(
-        ToolSpec(
-            "arsenal_search",
-            tool_arsenal_search,
-            {"type": "object", "properties": {"query": _STR, "k": {"type": "integer"}}, "required": ["query"]},
-            side_effecting=False,
-            max_arg_taint=Taint.UNTRUSTED,
-            output_taint=Taint.UNTRUSTED,
-            description="find saved code by what it does; returns ids and one-line signatures",
-        )
-    )
-    r.register(
-        ToolSpec(
-            "arsenal_get",
-            tool_arsenal_get,
-            _s(id=_STR),
-            side_effecting=False,
-            max_arg_taint=Taint.UNTRUSTED,
-            output_taint=Taint.UNTRUSTED,
-            description="read a saved arsenal item: its code, test, provenance and status",
+            description=f"read back a ledger entry, artifact or arsenal item by id, {EXPAND_CHARS} characters a page",
         )
     )
     r.register(
@@ -1010,21 +953,6 @@ def default_registry() -> ToolRegistry:
             description=("save reusable code with an assert-based test that exercises it; the test runs in the "
                          "sandbox and only a passing one makes the code importable. Give source_url for code "
                          "from the web"),
-        )
-    )
-    r.register(
-        ToolSpec(
-            "search_history",
-            tool_search_history,
-            {"type": "object",
-             "properties": {"query": _STR,
-                            "limit": {"type": "integer"},
-                            "offset": {"type": "integer"}},
-             "required": ["query"]},
-            side_effecting=False,
-            max_arg_taint=Taint.UNTRUSTED,
-            output_taint=Taint.UNTRUSTED,
-            description="search goals, answers and actions from earlier sessions",
         )
     )
     r.register(

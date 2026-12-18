@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 
 from agent.execute.codeact import run_code_action
-from agent.execute.tools import default_registry, tool_arsenal_get, tool_arsenal_save, tool_arsenal_search
+from agent.execute.tools import default_registry, tool_arsenal_save, tool_expand, tool_find
 from agent.kernel.types import Taint
 from agent.security.capabilities import gate_tool_call
 
@@ -27,7 +27,7 @@ def test_a_passing_test_verifies_and_a_verified_item_imports(ctx, task):
     out = _use(ctx, task, r["id"])
     assert out["ok"], out
     assert out["stdout"].strip() == "15"
-    got = tool_arsenal_get(ctx, task, r["id"])
+    got = tool_expand(ctx, task, r["id"])
     assert got["uses"] == 1 and got["successes"] == 1 and got["last_used_at"]
 
 
@@ -97,7 +97,7 @@ def test_a_test_that_never_touches_the_code_clears_nothing(ctx, task):
 def test_a_source_url_marks_the_item_untrusted(ctx, task):
     r = _save(ctx, task, source_url="https://example.com/snippet")
     assert r["taint"] == "untrusted" and not r["importable"]
-    got = tool_arsenal_get(ctx, task, r["id"])
+    got = tool_expand(ctx, task, r["id"])
     assert {"url": "https://example.com/snippet"} in got["provenance"]
     again = _save(ctx, task, test="assert triple_it(1) == 3\n")
     assert again["importable"], "a later test written here clears it"
@@ -106,7 +106,7 @@ def test_a_source_url_marks_the_item_untrusted(ctx, task):
 def test_measurement_runs_have_no_arsenal(ctx, task):
     r = _save(ctx, task)
     ctx.config.isolate_retrieval = True
-    assert not _save(ctx, task)["ok"] and not tool_arsenal_search(ctx, task, "three")["ok"]
+    assert not _save(ctx, task)["ok"] and not tool_find(ctx, task, "three", "arsenal")["ok"]
     out = _use(ctx, task, r["id"])
     assert not out["ok"] and "measurement" in out["error"]
 
@@ -121,16 +121,16 @@ def test_duplicates_are_merged_by_normalized_hash(ctx, task):
     b = _save(ctx, other, code="# same thing\ndef triple_it(x):\n\n    return 3*x   # spaced\n")
     assert a["id"] == b["id"] and b["merged"]
     assert ctx.conn.execute("SELECT COUNT(*) FROM arsenal").fetchone()[0] == 1
-    assert len(tool_arsenal_get(ctx, task, a["id"])["provenance"]) == 2
+    assert len(tool_expand(ctx, task, a["id"])["provenance"]) == 2
 
 
 def test_search_returns_signatures_through_the_search_layer(ctx, task):
     r = _save(ctx, task)
-    hits = tool_arsenal_search(ctx, task, "multiply by three")
+    hits = tool_find(ctx, task, "multiply by three", "arsenal")
     assert hits["ok"] and hits["results"][0]["id"] == r["id"]
     assert hits["results"][0]["signature"] == "triple_it(x) -> int"
     assert "return 3" not in str(hits), "search returns signatures, not code"
-    assert "return 3 * x" in tool_arsenal_get(ctx, task, r["id"])["code"]
+    assert "return 3 * x" in tool_expand(ctx, task, r["id"])["content"]
 
 
 def test_decay_demotes_items(ctx, task):
@@ -147,7 +147,7 @@ def test_decay_demotes_items(ctx, task):
     assert why[f"arsenal:{stale['id']}"] == "unused"
     assert why[f"arsenal:{failing['id']}"].startswith("failing")
     for i in (stale["id"], failing["id"]):
-        assert tool_arsenal_get(ctx, task, i)["status"] == "draft"
+        assert tool_expand(ctx, task, i)["status"] == "draft"
 
 
 def test_a_verified_item_becomes_a_candidate_skill_and_the_gate_is_unchanged(ctx, task):
@@ -164,7 +164,7 @@ def test_a_verified_item_becomes_a_candidate_skill_and_the_gate_is_unchanged(ctx
     except ContaminationError:
         pass
     ctx.skills.set_status(sid, "promoted")
-    assert tool_arsenal_get(ctx, task, r["id"])["status"] == "promoted"
+    assert tool_expand(ctx, task, r["id"])["status"] == "promoted"
     draft = _save(ctx, task, code="def nope():\n    return 0\n", test="assert nope() == 1\n")
     try:
         to_skill(ctx, draft["id"])
@@ -180,8 +180,8 @@ def test_the_arsenal_tools_pass_through_the_policy_gate(ctx, task):
     ctx.taint_tracker(task.id).observe("from the web:\n" + CODE, Taint.UNTRUSTED)
     d = gate_tool_call(ctx, task, save, {"code": CODE, "test": GOOD_TEST, "signature": "s", "description": "d"})
     assert d.verdict == "needs_approval", "untrusted code never enters the arsenal unseen"
-    assert reg.get("arsenal_get").output_taint is Taint.UNTRUSTED
-    assert reg.get("arsenal_search").output_taint is Taint.UNTRUSTED
+    assert reg.get("expand").output_taint is Taint.UNTRUSTED
+    assert reg.get("find").output_taint is Taint.UNTRUSTED
 
 
 def test_deleting_the_task_that_saved_an_item_deletes_the_item(ctx, task):

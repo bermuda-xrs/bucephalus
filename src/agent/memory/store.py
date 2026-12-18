@@ -77,7 +77,7 @@ class MemoryStore:
             raise UntrustedMemoryRefused(
                 "tier 1 memory is rendered into the stable prefix of every "
                 "future session, so untrusted-derived content may not enter "
-                "it. Tier 2 (search_history) holds it instead and returns it "
+                "it. Tier 2 (find) holds it instead and returns it "
                 "stamped UNTRUSTED."
             )
         entry = MemoryEntry(text, taint)

@@ -439,7 +439,7 @@ class AgentContext:
                 LedgerEntry.note(
                     f"Context exceeded the fill ratio; delegation was refused "
                     f"({why}), so older entries were tombstoned. Pull any back "
-                    f"with expand_artifact.",
+                    f"with expand(id).",
                 )
             )
             return out

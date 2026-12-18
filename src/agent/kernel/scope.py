@@ -42,8 +42,8 @@ def isolation_state(ctx) -> dict:
     on = bool(getattr(ctx.config, "isolate_retrieval", False))
     return {
         "isolate_retrieval": on,
-        "search_history": "scoped to the task tree" if on else "all sessions",
-        "expand_artifact": "scoped to the task tree" if on else "all tasks",
+        "find": "scoped to the task tree" if on else "all sessions",
+        "expand": "scoped to the task tree" if on else "all tasks",
         "memory_tier1": "unavailable" if on else "user data dir",
         "note": (
             "a benchmark attempt can read only what it produced itself; "

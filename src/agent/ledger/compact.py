@@ -64,7 +64,7 @@ def tombstone(entry: LedgerEntry, exact: list[str], eid: str | None = None) -> L
     eid = eid or entry.artifact_id
     aid = eid or "inline"
     contains = ", ".join(exact) if exact else "nothing quotable"
-    expand = f' · expand_artifact("{aid}")' if eid else ""
+    expand = f' · expand("{aid}")' if eid else ""
     body = (
         f"[artifact {aid} · {entry.kind} · {entry.n_tokens:,} tokens · dropped · "
         f"contains: {contains}{expand}]"
@@ -118,7 +118,7 @@ def _fold_tombstones(entries: list[LedgerEntry], budget: int) -> list[LedgerEntr
     body = (f"[{count} earlier observations dropped from context. Newest ids: "
             + (", ".join(reversed(ids)) or "none recorded")
             + (f", and {more} more in this task's record" if more > 0 else "")
-            + ". expand_artifact(id) returns any of them in full.]")
+            + ". expand(id) reads any of them back.]")
     index = LedgerEntry(kind="tombstone", content=body,
                         taint=join_taint(*(entries[i].taint for i in folded)),
                         exact_strings=[str(count), *ids], label=INDEX_LABEL,

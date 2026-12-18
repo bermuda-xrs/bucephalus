@@ -268,63 +268,87 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
     kind       UNINDEXED,
     created_at UNINDEXED,
     taint      UNINDEXED,
+    layer      UNINDEXED,
     tokenize = 'porter unicode61'
 );
 
 CREATE TRIGGER IF NOT EXISTS trg_search_skill_ai AFTER INSERT ON skills
 WHEN new.status = 'promoted'
 BEGIN
-    INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint)
+    INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
     VALUES (new.name || ' - ' || coalesce(json_extract(new.contract_json, '$.applies_when'), '')
                 || char(10) || new.body,
             'skill', new.id, '', 'skill', new.created_at,
             CASE json_extract(new.provenance_json, '$.trust')
-                 WHEN 'untrusted' THEN 'untrusted' ELSE 'trusted' END);
+                 WHEN 'untrusted' THEN 'untrusted' ELSE 'trusted' END, 'skill');
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_search_skill_au AFTER UPDATE OF status ON skills
 BEGIN
-    DELETE FROM search_index WHERE kind = 'skill' AND ref = old.id;
-    INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint)
+    DELETE FROM search_index WHERE layer = 'skill' AND ref = old.id;
+    INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
     SELECT new.name || ' - ' || coalesce(json_extract(new.contract_json, '$.applies_when'), '')
                || char(10) || new.body,
            'skill', new.id, '', 'skill', new.created_at,
            CASE json_extract(new.provenance_json, '$.trust')
-                WHEN 'untrusted' THEN 'untrusted' ELSE 'trusted' END
+                WHEN 'untrusted' THEN 'untrusted' ELSE 'trusted' END, 'skill'
     WHERE new.status = 'promoted';
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_search_task_ai_v2 AFTER INSERT ON tasks
 BEGIN
-    INSERT INTO search_index(body, source, ref, task_id, kind, created_at)
+    INSERT INTO search_index(body, source, ref, task_id, kind, created_at, layer)
     VALUES (coalesce(json_extract(new.contract_json, '$.goal'), '') || ' ' ||
             coalesce(json_extract(new.contract_json, '$.success_criterion'), ''),
-            'contract', new.id, new.id, 'contract', new.created_at);
+            'contract', new.id, new.id, 'contract', new.created_at, 'history');
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_search_artifact_ai AFTER INSERT ON artifacts
 WHEN new.kind IN ('answer', 'plan', 'doc', 'skill_draft')
 BEGIN
-    INSERT INTO search_index(body, source, ref, task_id, kind, created_at)
+    INSERT INTO search_index(body, source, ref, task_id, kind, created_at, layer)
     VALUES (new.content, 'artifact', new.id, new.task_id, new.kind,
-            new.created_at);
+            new.created_at, 'history');
 END;
 
 -- ponytail: tool output is indexed in full for recall, doubling its bytes; a contentless table if size bites
 CREATE TRIGGER IF NOT EXISTS trg_search_ledger_ai AFTER INSERT ON artifacts
 WHEN new.kind IN ('tool_output', 'ledger_entry')
 BEGIN
-    INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint)
-    VALUES (new.content, 'ledger', new.id, new.task_id, new.kind, new.created_at, new.taint);
+    INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
+    VALUES (new.content, 'ledger', new.id, new.task_id, new.kind, new.created_at, new.taint, 'ledger');
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_search_action_ai AFTER INSERT ON events
 WHEN new.type = 'tool.intent'
 BEGIN
-    INSERT INTO search_index(body, source, ref, task_id, kind, created_at)
+    INSERT INTO search_index(body, source, ref, task_id, kind, created_at, layer)
     VALUES (substr(coalesce(json_extract(new.payload_json, '$.tool'), '') || ' ' ||
                    coalesce(json_extract(new.payload_json, '$.preview'), ''), 1, 400),
-            'action', new.task_id || ':action', new.task_id, 'action', new.created_at);
+            'action', new.task_id || ':action', new.task_id, 'action', new.created_at, 'history');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_search_arsenal_ai AFTER INSERT ON arsenal
+BEGIN
+    INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
+    VALUES (new.signature || char(10) || new.description,
+            coalesce(json_extract(new.provenance_json, '$[0].url'), 'task ' || new.task_id),
+            new.id, '', 'arsenal', new.created_at, new.taint, 'arsenal');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_search_arsenal_au AFTER UPDATE OF signature, description, provenance_json, taint
+ON arsenal
+BEGIN
+    DELETE FROM search_index WHERE layer = 'arsenal' AND ref = old.id;
+    INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
+    VALUES (new.signature || char(10) || new.description,
+            coalesce(json_extract(new.provenance_json, '$[0].url'), 'task ' || new.task_id),
+            new.id, '', 'arsenal', new.created_at, new.taint, 'arsenal');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_search_arsenal_ad AFTER DELETE ON arsenal
+BEGIN
+    DELETE FROM search_index WHERE layer = 'arsenal' AND ref = old.id;
 END;
 
 CREATE TABLE IF NOT EXISTS channel_drops (
@@ -562,11 +586,14 @@ def _search_indexes_no_grader(conn: sqlite3.Connection) -> bool:
     return True
 
 
-def _search_index_has_taint(conn: sqlite3.Connection) -> bool:
-    if any(r[1] == "taint" for r in conn.execute("PRAGMA table_info(search_index)")):
+def _search_index_has_layer(conn: sqlite3.Connection) -> bool:
+    if any(r[1] == "layer" for r in conn.execute("PRAGMA table_info(search_index)")):
         return False
     from .search import rebuild
 
+    for (name,) in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_search_%'").fetchall():
+        conn.execute(f"DROP TRIGGER {name}")
     conn.execute("DROP TABLE search_index")
     conn.executescript(SCHEMA_SQL)
     rebuild(conn)
@@ -614,7 +641,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
     _calls_allow_unreturned(conn)
     _plans_keyed_by_task(conn)
     _search_indexes_no_grader(conn)
-    _search_index_has_taint(conn)
+    _search_index_has_layer(conn)
     try:
         _search_indexes_actions(conn)
         _search_indexes_ledger(conn)

@@ -71,7 +71,7 @@ def test_compaction_preserves_exact_strings():
     assert "src/parser.py" in body
     assert "line 88" in body
     assert "TypeError" in body
-    assert "a3f9c2" in body and "expand_artifact" in body
+    assert "a3f9c2" in body and 'expand("a3f9c2")' in body
     assert any(e.pinned for e in out), "pinned entries must survive"
 
 

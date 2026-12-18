@@ -51,5 +51,5 @@ def test_the_shipped_configs_set_no_retired_key():
             assert key not in text, (p.name, key)
 
 
-def test_search_history_says_it_finds_actions_too():
-    assert "actions" in default_registry()._tools["search_history"].description
+def test_find_says_it_finds_actions_too():
+    assert "actions" in default_registry()._tools["find"].description
