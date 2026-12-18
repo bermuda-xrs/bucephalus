@@ -9,7 +9,9 @@ import pytest
 
 from agent import gitmode
 from agent.execute.loop import _git_commit
-from agent.gitmode import GitModeError, pr_open
+from agent.github import client
+from agent.github.pr import pr_open
+from agent.gitmode import GitModeError
 from agent.kernel.tasks import create_task
 from agent.kernel.types import Budget, TaskContract
 
@@ -40,7 +42,7 @@ def gh(tmp_path, monkeypatch):
     log = tmp_path / "gh.log"
     monkeypatch.setenv("FAKE_GH_LOG", str(log))
     monkeypatch.delenv("FAKE_GH_PROTECTED", raising=False)
-    monkeypatch.setattr(gitmode, "GH", (sys.executable, str(fake)))
+    monkeypatch.setattr(client, "GH", (sys.executable, str(fake)))
 
     def calls():
         return [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
@@ -93,12 +95,12 @@ def test_the_push_has_no_force_and_exactly_one_refspec(ctx, task, repo, gh, monk
     root, _ = repo
     branch = _committed(ctx, task, root)
     seen = []
-    real = gitmode._git
+    real = gitmode.git
 
     def spy(where, *args, **kw):
         seen.append(args)
         return real(where, *args, **kw)
-    monkeypatch.setattr(gitmode, "_git", spy)
+    monkeypatch.setattr(gitmode, "git", spy)
     pr_open(ctx, task)
     pushes = [a[a.index("push"):] for a in seen if "push" in a]
     assert len(pushes) == 1
@@ -228,13 +230,13 @@ def _api(ctx):
 
 def test_the_console_offers_and_opens_the_draft_pr(ctx, task, repo, gh):
     api = _api(ctx)
-    assert api.get(f"/tasks/{task.id}").json()["committed"] is False
+    assert api.get(f"/tasks/{task.id}").json()["pr"] == {"url": None, "committed": False, "offerable": False}
     assert api.post(f"/tasks/{task.id}/pr").status_code == 409
     _committed(ctx, task, repo[0])
-    assert api.get(f"/tasks/{task.id}").json()["committed"] is True
+    assert api.get(f"/tasks/{task.id}").json()["pr"] == {"url": None, "committed": True, "offerable": True}
     r = api.post(f"/tasks/{task.id}/pr")
     assert r.status_code == 200 and r.json()["url"] == "https://github.example/o/r/pull/7"
-    assert api.get(f"/tasks/{task.id}").json()["pr_url"] == r.json()["url"]
+    assert api.get(f"/tasks/{task.id}").json()["pr"] == {"url": r.json()["url"], "committed": True, "offerable": False}
 
 
 def test_the_page_has_the_open_pr_button():
@@ -244,9 +246,33 @@ def test_the_page_has_the_open_pr_button():
     assert "Open draft PR" in UI
 
 
-def test_the_offer_appears_only_after_a_commit(ctx, task, repo):
-    from agent.gitmode import pr_offer
+def _offer(ctx, task_id: str) -> str:
+    from io import StringIO
 
-    assert pr_offer(ctx.conn, task.id) is None
+    from rich.console import Console
+
+    from agent import cli
+
+    out = StringIO()
+    cli._offer_pr(ctx, Console(file=out, width=200), task_id)
+    return out.getvalue().strip()
+
+
+def test_the_offer_appears_only_after_a_commit(ctx, task, repo):
+    from agent.github.pr import pr_state
+
+    assert not pr_state(ctx.conn, task.id).offerable and _offer(ctx, task.id) == ""
     _committed(ctx, task, repo[0])
-    assert pr_offer(ctx.conn, task.id) == f"open a draft PR: bucephalus pr {task.id}"
+    assert pr_state(ctx.conn, task.id).offerable
+    assert _offer(ctx, task.id) == f"open a draft PR: bucephalus pr {task.id}"
+
+
+@pytest.mark.parametrize("event", ["pr.opened", "pr.pushed"])
+def test_the_offer_stops_once_a_pr_is_open(ctx, task, repo, event):
+    from agent.github.pr import PrState, pr_state
+
+    _committed(ctx, task, repo[0])
+    url = "https://github.example/o/r/pull/7"
+    ctx.log.append(task.id, event, {"url": url, "branch": f"bucephalus/{task.id}"})
+    assert pr_state(ctx.conn, task.id) == PrState(committed=True, url=url)
+    assert not pr_state(ctx.conn, task.id).offerable and _offer(ctx, task.id) == ""

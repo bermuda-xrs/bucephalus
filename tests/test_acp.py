@@ -212,9 +212,10 @@ def test_without_the_extra_it_fails_clearly(tmp_path):
 
 
 def test_a_done_task_with_a_commit_offers_the_draft_pr(ctx, workspace, monkeypatch):
-    from agent import gitmode
+    from agent.channel import acp as acp_channel
+    from agent.github.pr import PrState
 
-    monkeypatch.setattr(gitmode, "pr_offer", lambda conn, tid: f"open a draft PR: bucephalus pr {tid}")
+    monkeypatch.setattr(acp_channel, "pr_state", lambda conn, tid: PrState(committed=True, url=None))
     ctx.backends["cloud"].queue(FINAL)
     ed = Editor()
     drive(ctx, ed, lambda c: _prompt(c, workspace))
