@@ -23,6 +23,22 @@ what still stands between here and a first iteration.
   `execute/evidence.py` (shared with the loop), and is no longer also registered as a primary verifier.
 - `Task.budget.spent_usd` is still written per task as a record for the console; it no longer gates anything.
 
+## Refactor: one github package, one GithubPolicy, one PR-offer rule - 2026-12-18
+
+- `src/agent/github/` owns the remote side of GitHub: `client.py` (the `Gh` client; every `gh` call goes through it,
+  including `pr list`, branch protection and `pr create`), `intake.py` (allowlists, signature, filter, task start),
+  `notify.py`, `pr.py` (`pr_open`, `pr_push`, the PR body), `checks.py` (the check watcher), `runner.py`
+  (`run_pending`, the poller) and `cli.py` (`bucephalus pr` and `bucephalus github`, registered by `register(sub)`).
+  `channel/github.py` is gone. `gitmode.py` keeps local git only and imports nothing from GitHub; its hardened runner
+  is public as `gitmode.git`.
+- `GithubPolicy` (`config.github.policy`) answers every `github.mode` question: the capability gate asks
+  `ask_each_step`, the runner `plan_first` and `push_asks`, the push provenance `auto_push_by`. It has a `merge` field,
+  off, unused until Wave C.
+- Fix: the PR offer is one rule, `PrState(committed, url).offerable`, rendered by the CLI, the ACP agent and the
+  console. Before, `bucephalus run` and editors kept offering `bucephalus pr <task>` after a draft PR was open. A PR
+  found already open by `pr_push` (`pr.pushed`) counts too. `GET /tasks/{id}` returns `pr: {url, committed,
+  offerable}` in place of `pr_url` and `committed`.
+
 ## Run board state from events - 2026-12-18 (no HARNESS_VERSION change: no prompt bytes)
 
 - A board item's status is a fold over the task's `board.item_*` events over the approved plan's steps. The next

@@ -103,13 +103,13 @@ def kind_of(ctx, name: str) -> str | None:
     return row[0] if row else None
 
 
-def receive_github(ctx, name: str, headers: dict, body: bytes, client=None) -> dict:
-    from ..channel import github
+def receive_github(ctx, name: str, headers: dict, body: bytes, gh=None) -> dict:
+    from ..github import client, intake
 
     h = {k.lower(): v for k, v in headers.items()}
     row = ctx.conn.execute("SELECT enabled FROM webhooks WHERE name=? AND kind='github'", (name,)).fetchone()
     key = keystore.get(key_name(name)) if row else None
-    if not github.verify_signature(key or NOBODY, body, h.get("x-hub-signature-256", "")) or not key or not row[0]:
+    if not intake.verify_signature(key or NOBODY, body, h.get("x-hub-signature-256", "")) or not key or not row[0]:
         raise Refused(401, "refused")
     if len(body) > MAX_BODY:
         raise Refused(413, f"larger than {MAX_BODY // 1024} KB")
@@ -123,7 +123,7 @@ def receive_github(ctx, name: str, headers: dict, body: bytes, client=None) -> d
         raise Refused(400, "the body is not a JSON object")
     with _LOCK:
         ctx.conn.execute("UPDATE webhooks SET last_fired=? WHERE name=?", (time.time(), name))
-        return github.handle(ctx, client or github.Gh(cwd=ctx.config.root), h.get("x-github-event", ""),
+        return intake.handle(ctx, gh or client.Gh(cwd=ctx.config.root), h.get("x-github-event", ""),
                              h["x-github-delivery"], payload)
 
 

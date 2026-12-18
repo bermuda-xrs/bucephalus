@@ -8,7 +8,7 @@ from rich.console import Console
 
 from agent import cli
 from agent import schedule as sched
-from agent.channel import github as gb
+from agent.github import intake, notify
 from agent.channel.telegram import FakeTransport
 from test_github_intake import FakeGh, comment, gh_ctx, issue, tasks  # noqa: F401
 
@@ -20,7 +20,7 @@ def notes(ctx, kind="github"):
 
 
 def test_a_non_trigger_actors_event_notifies_and_starts_no_task(gh_ctx):
-    out = gb.handle(gh_ctx, FakeGh(), "issue_comment", "d1", comment("@bucephalus-bot please", actor="mallory"))
+    out = intake.handle(gh_ctx, FakeGh(), "issue_comment", "d1", comment("@bucephalus-bot please", actor="mallory"))
     assert out["action"] == "notified" and not tasks(gh_ctx)
     d = notes(gh_ctx)[0]["detail"]
     assert d["repo"] == "o/r" and d["event"] == "mention" and d["login"] == "mallory"
@@ -29,25 +29,25 @@ def test_a_non_trigger_actors_event_notifies_and_starts_no_task(gh_ctx):
 
 def test_strangers_off_silences_strangers_only(gh_ctx):
     gh_ctx.config.github.notify.strangers = False
-    gb.allow(gh_ctx.conn, "bob", "merge")
-    assert gb.handle(gh_ctx, FakeGh(), "issues", "d1", issue(action="opened", actor="mallory"))["action"] == "dropped"
-    assert gb.handle(gh_ctx, FakeGh(), "issues", "d2", issue(action="opened", actor="bob"))["action"] == "notified"
+    intake.allow(gh_ctx.conn, "bob", "merge")
+    assert intake.handle(gh_ctx, FakeGh(), "issues", "d1", issue(action="opened", actor="mallory"))["action"] == "dropped"
+    assert intake.handle(gh_ctx, FakeGh(), "issues", "d2", issue(action="opened", actor="bob"))["action"] == "notified"
     assert [n["detail"]["login"] for n in notes(gh_ctx)] == ["bob"]
 
 
 def test_a_duplicate_id_notifies_once(gh_ctx):
     for _ in range(3):
-        gb.handle(gh_ctx, FakeGh(), "issues", "same", issue(action="opened", actor="mallory"))
+        intake.handle(gh_ctx, FakeGh(), "issues", "same", issue(action="opened", actor="mallory"))
     assert len(notes(gh_ctx)) == 1
 
 
 def test_the_hourly_cap_produces_one_summary(gh_ctx, monkeypatch):
     t0 = 1_800_000_000.0 - (1_800_000_000.0 % 3600) + 10
-    monkeypatch.setattr(gb.time, "time", lambda: t0)
+    monkeypatch.setattr(notify.time, "time", lambda: t0)
     for i in range(25):
-        gb.handle(gh_ctx, FakeGh(), "issues", f"d{i}", issue(action="opened", actor="mallory"))
+        intake.handle(gh_ctx, FakeGh(), "issues", f"d{i}", issue(action="opened", actor="mallory"))
     monkeypatch.setattr(sched.time, "time", lambda: t0)
-    assert len(notes(gh_ctx)) == gb.PER_HOUR == 20
+    assert len(notes(gh_ctx)) == notify.PER_HOUR == 20
     assert not notes(gh_ctx, "github.more"), "the summary waits for the end of the hour"
     monkeypatch.setattr(sched.time, "time", lambda: t0 + 3600)
     more = notes(gh_ctx, "github.more")
@@ -59,10 +59,10 @@ def test_the_text_is_truncated_plain_and_never_reaches_a_model(gh_ctx, monkeypat
 
     monkeypatch.setattr(loop, "run_task", lambda *a, **k: pytest.fail("a notification ran a model"))
     tx = FakeTransport()
-    monkeypatch.setattr(gb, "_telegram", lambda ctx: tx)
+    monkeypatch.setattr(notify, "_telegram", lambda ctx: tx)
     gh_ctx.config.channels.telegram.allowed_senders = ["42"]
     body = "**bold** [red]x[/red] \x1b[31m\u202e" + "y" * 400
-    gb.handle(gh_ctx, FakeGh(), "issue_comment", "d1", comment(body, actor="mallory"))
+    intake.handle(gh_ctx, FakeGh(), "issue_comment", "d1", comment(body, actor="mallory"))
     d = notes(gh_ctx)[0]["detail"]
     assert len(d["text"]) <= 200 and "\x1b" not in d["text"] and "\u202e" not in d["text"]
     assert d["text"].startswith("**bold** [red]x[/red]") and "@" not in d["login"]
@@ -75,8 +75,8 @@ def test_the_text_is_truncated_plain_and_never_reaches_a_model(gh_ctx, monkeypat
 
 
 def test_the_users_own_events_are_skipped(gh_ctx):
-    gb.deny(gh_ctx.conn, "owner", "trigger")
+    intake.deny(gh_ctx.conn, "owner", "trigger")
     for i, who in enumerate(("owner", "bucephalus-bot")):
-        out = gb.handle(gh_ctx, FakeGh(), "issues", f"d{i}", issue(action="opened", actor=who))
+        out = intake.handle(gh_ctx, FakeGh(), "issues", f"d{i}", issue(action="opened", actor=who))
         assert out["action"] == "dropped" and "own" in out["why"]
     assert not notes(gh_ctx)

@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..assure.monitor import flags as monitor_flags
 from ..context import AgentContext
 from ..execute.loop import run_task
+from ..github.pr import pr_state
 from ..instrument.report import run_report
 from ..kernel.tasks import create_task, load_task, set_status
 from ..kernel.types import Budget, TaskContract, TaskStatus
@@ -284,11 +285,7 @@ def create_app(ctx: AgentContext) -> FastAPI:
             "tokens": tokens,
             "conversation_id": conversation_of(ctx.conn, task_id),
             "who": who(ctx, task),
-            "pr_url": pr[0] if (pr := ctx.conn.execute(
-                "SELECT json_extract(payload_json, '$.url') FROM events WHERE task_id=? AND type='pr.opened' "
-                "ORDER BY seq DESC LIMIT 1", (task_id,)).fetchone()) else None,
-            "committed": ctx.conn.execute("SELECT 1 FROM events WHERE task_id=? AND type='git.committed' LIMIT 1",
-                                          (task_id,)).fetchone() is not None,
+            "pr": {"url": (pr := pr_state(ctx.conn, task_id)).url, "committed": pr.committed, "offerable": pr.offerable},
         }
 
     @app.get("/tasks/{task_id}/stream")
@@ -371,7 +368,8 @@ def create_app(ctx: AgentContext) -> FastAPI:
 
     @app.post("/tasks/{task_id}/pr")
     def post_pr(task_id: str) -> dict:
-        from ..gitmode import GitModeError, pr_open
+        from ..github.pr import pr_open
+        from ..gitmode import GitModeError
 
         try:
             return pr_open(ctx, _task(task_id))

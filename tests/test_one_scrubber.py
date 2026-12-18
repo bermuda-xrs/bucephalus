@@ -29,7 +29,7 @@ def test_git_never_sees_a_declared_secret(declared, monkeypatch, tmp_path):
     monkeypatch.setattr(gitmode, "attr_source_honoured", lambda: True)
     monkeypatch.setattr(gitmode.subprocess, "run", lambda *a, **k: seen.update(k["env"]) or
                         subprocess.CompletedProcess(a[0], 0, "", ""))
-    gitmode._git(tmp_path, "status")
+    gitmode.git(tmp_path, "status")
     assert seen and _leaks(seen, declared) == []
 
 
