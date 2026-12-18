@@ -81,6 +81,7 @@ EVENT_TYPES = frozenset(
         "board.written",
         "board.spec_pinned",
         "board.item_taken",
+        "board.item_renewed",
         "board.item_done",
         "board.item_blocked",
         "board.item_returned",

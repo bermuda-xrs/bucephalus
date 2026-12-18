@@ -428,8 +428,16 @@ share after call 1 is above 80% and no call shows extra turns, the admission rel
 
 - One fresh child session per item. A session that spans N items, to share the prompt cache, is not built.
 - Item state is the `board.item_*` events; `features.json` and `progress.md` are views, so editing them changes nothing.
-- One worker per board: `run_board` resumes every `doing` item it finds at start, so parallel workers still need a
-  claim owner (worker id or lease) before they can tell an orphan from a live claim.
+- Claims carry a worker id and a lease (`limits.board_lease_seconds`, default 900). The holder renews at each child
+  step, so one step longer than the lease (a slow local model, a long command) lets another worker take the item
+  over; the old child halts at its next step, so up to one step's work is done twice.
+- A worker id stands for one live worker: `run_board` resumes its own `doing` items at once. Two processes started
+  with the same id (the default is `main`) on one board would both work them; Wave C must pass distinct ids.
+- Parallel workers share the parent's budget through `spend`, which writes the worker's in-memory copy, so two
+  workers' charges overwrite each other. Wave C needs `spend` to add in the database before it shares a budget.
+- A worker with nothing to claim while others hold live items returns `running` and does not wait; an item whose
+  holder dies is taken over only by the next `run_board` call after its lease runs out (the supervisor's `run_due`).
+- A paused item keeps its lease running; once it expires another worker takes it over with a fresh child.
 - A kill between a child's spend and its board update under-charges the parent's budget by that child's last stretch.
 - `progress.md` is not yet mirrored into a draft PR (G-A).
 
