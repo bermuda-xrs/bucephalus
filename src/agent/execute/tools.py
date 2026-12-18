@@ -759,7 +759,8 @@ def tool_git_push(ctx, task, remote: str = "origin", branch: str | None = None) 
 
 
 def tool_pr_push(ctx, task, branch: str | None = None, remote: str = "origin", force: bool = False) -> dict:
-    from ..gitmode import GitModeError, pr_push
+    from ..github.pr import pr_push
+    from ..gitmode import GitModeError
 
     try:
         out = pr_push(ctx, task, remote=remote, branch=branch, force=force)

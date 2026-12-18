@@ -7,11 +7,11 @@ import sys
 
 import pytest
 
-from agent import gitmode
-from agent.channel import github as gb
+from agent.github import checks, client, runner
 from agent.channel.telegram import FakeTransport, TelegramBot, allow_sender
 from agent.execute.tools import tool_pr_push
-from agent.gitmode import GitModeError, pr_push
+from agent.github.pr import pr_push
+from agent.gitmode import GitModeError
 from agent.kernel.tasks import create_task, load_task
 from agent.kernel.types import Budget, TaskContract
 from agent.security.capabilities import gate_tool_call
@@ -40,14 +40,14 @@ def gh(tmp_path, monkeypatch):
     log = tmp_path / "gh2.log"
     monkeypatch.setenv("FAKE_GH_LOG", str(log))
     monkeypatch.delenv("FAKE_GH_EXISTING", raising=False)
-    monkeypatch.setattr(gitmode, "GH", (sys.executable, str(fake)))
+    monkeypatch.setattr(client, "GH", (sys.executable, str(fake)))
     return lambda: [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
 
 
 @pytest.fixture
 def watchers(monkeypatch):
     started = []
-    monkeypatch.setattr(gb, "start_watcher", lambda ctx, tid, branch, *a, **k: started.append((tid, branch)))
+    monkeypatch.setattr(checks, "start_watcher", lambda ctx, tid, branch, *a, **k: started.append((tid, branch)))
     return started
 
 
@@ -123,7 +123,7 @@ def test_auto_mode_run_pushes_after_a_finished_task(ctx, repo, gh, watchers, mon
         return loop.TaskResult(task_id=tid, status="done")
 
     monkeypatch.setattr(loop, "run_task", fake_run)
-    out = gb.run_pending(ctx)
+    out = runner.run_pending(ctx)
     assert out[0]["pushed"] == "https://github.example/o/r/pull/8" and watchers
 
 
@@ -140,7 +140,7 @@ def test_manual_mode_asks_before_the_push_and_takes_no_telegram_approval(ctx, re
         return loop.TaskResult(task_id=tid, status="done")
 
     monkeypatch.setattr(loop, "run_task", fake_run)
-    out = gb.run_pending(ctx)
+    out = runner.run_pending(ctx)
     aid = out[0]["approval_id"]
     assert not any(c[:2] == ["pr", "create"] for c in gh()) and not watchers
     tx = FakeTransport()
@@ -153,10 +153,10 @@ def test_manual_mode_asks_before_the_push_and_takes_no_telegram_approval(ctx, re
     assert ctx.conn.execute("SELECT status FROM approvals WHERE id=?", (aid,)).fetchone()[0] == "pending"
     ctx.config.display_name = "carol"
     ctx.resolve_approval(aid, True)
-    out = gb.run_pending(ctx)
+    out = runner.run_pending(ctx)
     assert out[0]["pushed"].startswith("https://") and watchers
     assert out[0]["who"]["push_approved_by"] == "carol"
-    assert gb.run_pending(ctx) == []
+    assert runner.run_pending(ctx) == []
 
 
 def test_manual_mode_gates_every_side_effecting_step_and_auto_does_not(ctx):
@@ -182,7 +182,18 @@ def test_plan_mode_drafts_a_plan_and_waits(ctx, monkeypatch):
     drafted = []
     monkeypatch.setattr(planner, "draft_plan", lambda c, task, *a, **k: drafted.append(task.id))
     monkeypatch.setattr(loop, "run_task", lambda *a, **k: pytest.fail("ran before the plan was approved"))
-    out = gb.run_pending(ctx)
+    out = runner.run_pending(ctx)
     assert drafted == [t.id] and out[0]["status"] == "plan_waiting"
-    gb.run_pending(ctx)
+    runner.run_pending(ctx)
     assert drafted == [t.id], "the plan is drafted once"
+
+
+@pytest.mark.parametrize(("mode", "plan_first", "asks"), [("auto", False, False), ("manual", False, True),
+                                                          ("plan", True, True)])
+def test_one_policy_answers_every_mode_question(ctx, mode, plan_first, asks):
+    from agent.github.policy import GithubPolicy
+
+    ctx.config.github.mode = mode
+    p = ctx.config.github.policy
+    assert p == GithubPolicy(mode=mode) and p.merge == "off"
+    assert (p.plan_first, p.ask_each_step, p.push_asks) == (plan_first, asks, asks)

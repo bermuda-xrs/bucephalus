@@ -9,6 +9,7 @@ import stat
 import time
 from pathlib import Path
 
+from ..github.policy import GithubPolicy
 from ..kernel.types import GateDecision, Taint
 from .origin import GITHUB, is_unattended
 
@@ -419,9 +420,9 @@ def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateD
     if getattr(tool, "always_ask", ""):
         return GateDecision.needs_approval(tool.always_ask, preview=render_preview(tool, args))
 
-    gh_mode = getattr(getattr(ctx.config, "github", None), "mode", "auto")
-    if tool.side_effecting and getattr(task, "origin", None) == GITHUB and gh_mode != "auto":
-        return GateDecision.needs_approval(f"{tool.name}: github.mode is {gh_mode}, so every gated step asks",
+    gh = getattr(getattr(ctx.config, "github", None), "policy", None) or GithubPolicy()
+    if tool.side_effecting and getattr(task, "origin", None) == GITHUB and gh.ask_each_step:
+        return GateDecision.needs_approval(f"{tool.name}: github.mode is {gh.mode}, so every gated step asks",
                                            preview=render_preview(tool, args))
 
     if tool.side_effecting and arg_taint != Taint.TRUSTED:

@@ -7,6 +7,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
+from .github.policy import GithubPolicy
+
 
 SMALL_FILL_RATIO = 0.5
 MECHANISMS = ("compact_prompt", "evidence_pins", "stuck_patterns", "escape_check",
@@ -259,6 +261,10 @@ class GithubConfig(_Section):
     check_interval_s: int = 30
     check_timeout_s: int = 7200
     notify: GithubNotifyConfig = Field(default_factory=GithubNotifyConfig)
+
+    @property
+    def policy(self) -> GithubPolicy:
+        return GithubPolicy(mode=self.mode)
 
 
 class UIConfig(_Section):
