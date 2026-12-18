@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from ..config import fill_ratio
@@ -31,6 +29,7 @@ from ..security.exposure import check as exposure_check
 from ..security.taint import QUARANTINE_PREFIX
 from ..assure.verifiers import inspects
 from ..tokens import Calibration, calibration, count_tokens
+from .evidence import WRITERS, schema_route, written_files
 from .say import take as take_messages
 from .schema import LONG_ARGS, build_action_schema
 from .tools import aliases, say
@@ -666,7 +665,7 @@ def _canonical(ctx, backend, parsed, text: str):
 
 
 def _needs_body(ctx, backend, parsed) -> bool:
-    if not (backend.cfg.code_out_of_json and _schema_route(ctx, backend)):
+    if not (backend.cfg.code_out_of_json and schema_route(ctx, backend)):
         return False
     if parsed.kind == "code":
         return "code" not in parsed.args
@@ -764,37 +763,6 @@ def _evaluated(ctx, task) -> bool:
                             "'evaluator.accepted') LIMIT 1", (task.id,)).fetchone() is not None
 
 
-def written_files(ctx, task) -> tuple[list[str], str]:
-    from ..security.capabilities import is_protected, task_state_paths, within_scope
-
-    files, diag = [], ""
-    for content, origin in ctx.conn.execute("SELECT content, origin_json FROM artifacts WHERE task_id=? AND "
-                                            "kind='tool_output' ORDER BY created_at, rowid", (task.id,)):
-        o = json.loads(origin)
-        if o.get("tool") in WRITERS:
-            try:
-                head = json.loads(content.split(chr(10) + "---" + chr(10), 1)[0])
-            except ValueError:
-                head = {}
-            path = head.get("path") if isinstance(head, dict) and head.get("ok") else None
-            if path and path not in files:
-                files.append(path)
-        if o.get("tool") in (*WRITERS, "run_command"):
-            diag = content[:1000]
-    shown, state, root = [], task_state_paths(ctx, task), str(ctx.config.root)
-    for path in files[-3:]:
-        whole = os.path.abspath(path)
-        if (str(Path(whole).resolve()) != whole or not within_scope({"path": whole}, task.contract.artifact_scope, root)[0]
-                or is_protected(whole, root, state)):
-            shown.append(f"--- {path} (not shown: outside the scope, protected, or reached through a link)")
-            continue
-        try:
-            shown.append(f"--- {path}" + chr(10) + Path(whole).read_text(encoding="utf-8")[:1500])
-        except OSError:
-            shown.append(f"--- {path} (could not be read)")
-    return shown, diag
-
-
 def _evaluate(ctx, task, backend, parsed, step: int) -> str | None:
     shown, diag = written_files(ctx, task)
     answer = parsed.payload if isinstance(parsed.payload, str) else json.dumps(parsed.payload)
@@ -803,7 +771,7 @@ def _evaluate(ctx, task, backend, parsed, step: int) -> str | None:
             f"{chr(10)}<diagnostics>{chr(10)}{diag or 'none'}{chr(10)}</diagnostics>")
     backend = ctx.router.choose("evaluate", task)
     resp = ctx.call_model(task, backend, "evaluate", prefix=EVALUATOR_PREFIX, tail=tail, tools=None, max_tokens=256,
-                          temperature=0.0, schema=EVALUATOR_SCHEMA if _schema_route(ctx, backend) else None)
+                          temperature=0.0, schema=EVALUATOR_SCHEMA if schema_route(ctx, backend) else None)
     m = re.search(r"\{.*\}", resp.text, re.S)
     try:
         verdict = json.loads(m.group(0)) if m else {}
@@ -818,7 +786,6 @@ def _evaluate(ctx, task, backend, parsed, step: int) -> str | None:
 
 
 PROGRESS_HEAD = "Progress (kept by the harness):"
-WRITERS = ("write_file", "edit_file", "apply_patch", "edit_lines")
 
 
 def _update_progress(ctx, task, entries: list, step: int) -> None:
@@ -884,18 +851,12 @@ def _keep_final_state(ctx, task) -> None:
         ctx.log.append(task.id, "workspace.final", {"sha": sha})
 
 
-def _schema_route(ctx, backend) -> bool:
-    return (backend.cfg.needs_action_envelope and backend.cfg.tool_call_mode != "native"
-            and backend.cfg.action_protocol != "tags" and ctx.config.mechanisms.constrained_calls
-            and backend.cfg.model_server == "ollama")
-
-
 def _named(unread: dict) -> str:
     return "; ".join("pages " + ", ".join(map(str, pages)) + " of " + shown for shown, pages in unread.values())
 
 
 def _final_withheld(ctx, task, backend, step: int) -> str | None:
-    if not _schema_route(ctx, backend):
+    if not schema_route(ctx, backend):
         return None
     if backend.cfg.requires_observation and not _observed(ctx, task):
         return READ_FIRST_NOTE
@@ -1035,7 +996,7 @@ def _envelope(ctx, backend, tail: str, withheld: str | None = None, observed: bo
         return tail + "\n" + NATIVE_HINT, None
     if backend.cfg.action_protocol == "tags":
         return tail + "\n" + say(ctx, ACTION_TAG_HINT), None
-    if not _schema_route(ctx, backend):
+    if not schema_route(ctx, backend):
         return tail + "\n" + ACTION_SCHEMA_HINT, ACTION_SCHEMA
     hint = ACTION_SCHEMA_HINT if ctx.code_as_action else ACTION_SCHEMA_HINT_NO_CODE
     if withheld:

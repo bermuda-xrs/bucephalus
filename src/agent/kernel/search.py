@@ -149,18 +149,10 @@ def sync_memory(conn: sqlite3.Connection, store) -> None:
 
 
 def _session_of(conn: sqlite3.Connection, task_id: str) -> str:
+    from .scope import run_root
     from .sessions import root_session
 
-    row = conn.execute(
-        """WITH RECURSIVE up(id, parent_id) AS (
-               SELECT id, parent_id FROM tasks WHERE id = ?
-               UNION ALL
-               SELECT t.id, t.parent_id FROM tasks t JOIN up ON t.id = up.parent_id
-           )
-           SELECT id FROM up WHERE parent_id IS NULL LIMIT 1""",
-        (task_id,),
-    ).fetchone()
-    root = row[0] if row else task_id
+    root = run_root(conn, task_id)
     return root_session(conn, root) or root
 
 

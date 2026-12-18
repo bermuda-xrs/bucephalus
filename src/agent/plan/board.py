@@ -155,7 +155,7 @@ def _child(ctx, task, item: Item, spec: str):
         pass
     goal = (f"{spec}\nWork only this item of the run board, then give your final answer.\n"
             f"Item {item.id}: {item.title}\nIts done check: {item.check}")
-    budget = Budget(usd=task.budget.remaining_usd(), seconds=int(task.budget.remaining_seconds()))
+    budget = Budget(usd=task.budget.usd, seconds=int(task.budget.remaining_seconds()))
     return create_task(ctx.conn, ctx.log, TaskContract(goal=goal, success_criterion=item.check,
                                                        artifact_scope=task.contract.artifact_scope),
                        budget, parent_id=task.id, task_id=item.child)

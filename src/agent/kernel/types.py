@@ -35,18 +35,11 @@ class Budget(BaseModel):
     spent_usd: float = 0.0
     spent_seconds: float = 0.0
 
-    def remaining_usd(self) -> float:
-        return max(0.0, self.usd - self.spent_usd)
-
     def remaining_seconds(self) -> float:
         return max(0.0, self.seconds - self.spent_seconds)
 
     def exhausted(self) -> bool:
-        if self.usd > 0:
-            money_gone = self.spent_usd >= self.usd
-        else:
-            money_gone = self.spent_usd > 0
-        return money_gone or self.spent_seconds >= self.seconds
+        return self.spent_seconds >= self.seconds
 
 
 class TaskContract(BaseModel):

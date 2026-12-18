@@ -3,7 +3,8 @@ from __future__ import annotations
 import inspect
 
 from ..kernel.types import VerifyResult
-from .verifiers import JudgeVerifier, Verifier, default_verifiers, inspects
+from .judge import JudgeVerifier
+from .verifiers import Verifier, default_verifiers, inspects
 
 
 class VerificationMesh:

@@ -10,6 +10,19 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Fix: one run budget; plan limits pause through the judge - 2026-12-18 (no HARNESS_VERSION change: no prompt bytes)
+
+- The run ledger is the only money budget. `cost.check_before` stops a call once the task tree's API spend reaches its
+  root task's budget, capped by `cost.run_budget_usd`; a root with a $0 budget still runs free backends and stops after
+  the first paid spend. `Budget.exhausted()` checks seconds only, so a board child, a delegated subtask and a steer
+  child no longer carry their own copy of the money: two board children together cannot spend past the run cap.
+- `cost.run_budget` and its `budget_usd:` regex over `runs/<root>/spec.md` (a line no code wrote) are gone.
+  `kernel.scope.run_root` is the one root finder; `cost`, `task_tree` and `search._session_of` use it.
+- The judge lets `BudgetStop` and `PlanLimit` through: a plan limit hit while judging pauses the task instead of
+  recording a failed verdict. It lives in `assure/judge.py`, imports `schema_route` and `written_files` from the new
+  `execute/evidence.py` (shared with the loop), and is no longer also registered as a primary verifier.
+- `Task.budget.spent_usd` is still written per task as a record for the console; it no longer gates anything.
+
 ## Run board state from events - 2026-12-18 (no HARNESS_VERSION change: no prompt bytes)
 
 - A board item's status is a fold over the task's `board.item_*` events over the approved plan's steps. The next

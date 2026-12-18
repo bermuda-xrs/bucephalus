@@ -3,6 +3,9 @@ from __future__ import annotations
 import re
 import time
 
+from .kernel.scope import run_root
+from .kernel.types import Budget
+
 # $/Mtok: input, output, cache read. A 5-minute cache write is 1.25x input.
 # ponytail: pinned from Anthropic's list prices (2026-11-03); a config price wins, an unknown model costs 0
 PRICES = {
@@ -43,13 +46,6 @@ def price_vector(cfg) -> dict[str, float]:
     return v
 
 
-def run_root(conn, task_id: str) -> str:
-    return conn.execute(
-        """WITH RECURSIVE up(id, parent_id) AS (SELECT id, parent_id FROM tasks WHERE id=?
-             UNION ALL SELECT t.id, t.parent_id FROM tasks t JOIN up ON t.id = up.parent_id)
-           SELECT id FROM up WHERE parent_id IS NULL""", (task_id,)).fetchone()[0]
-
-
 def _tree(root: str) -> str:
     return ("WITH RECURSIVE run(id) AS (SELECT ? UNION ALL SELECT t.id FROM tasks t JOIN run ON t.parent_id = run.id) "
             "SELECT c.task_id, COUNT(*), COALESCE(SUM(c.input_tokens),0), COALESCE(SUM(c.output_tokens),0), "
@@ -71,28 +67,22 @@ def run_ledger(conn, task_id: str) -> dict:
             "items": items}
 
 
-def run_budget(ctx, task_id: str) -> float:
-    root = run_root(ctx.conn, task_id)
-    if root not in ctx._run_budgets:  # noqa: SLF001
-        spec = ctx.config.resolve_state("runs") / root / "spec.md"
-        m = spec.is_file() and re.search(r"^\s*budget_usd\s*:\s*\$?([0-9]+(?:\.[0-9]+)?)\s*$",
-                                         spec.read_text(encoding="utf-8"), re.M | re.I)
-        ctx._run_budgets[root] = float(m.group(1)) if m else ctx.config.cost.run_budget_usd  # noqa: SLF001
-    return ctx._run_budgets[root]  # noqa: SLF001
-
-
-def _spent(ctx, task_id: str) -> tuple[float, float]:
-    return run_ledger(ctx.conn, task_id)["api_usd"], run_budget(ctx, task_id)
+def _spent(ctx, task_id: str) -> tuple[float, float, bool]:
+    led = run_ledger(ctx.conn, task_id)
+    row = ctx.conn.execute("SELECT budget_json FROM tasks WHERE id=?", (led["run_id"],)).fetchone()
+    usd = Budget.model_validate_json(row[0]).usd if row else 0.0
+    cap = ctx.config.cost.run_budget_usd
+    return led["api_usd"], min(cap, usd) if usd > 0 else cap, usd > 0 or row is None
 
 
 def check_before(ctx, task_id: str) -> None:
-    spent, cap = _spent(ctx, task_id)
-    if spent >= cap:
+    spent, cap, priced = _spent(ctx, task_id)
+    if spent >= cap or (spent > 0 and not priced):
         raise BudgetStop(f"run budget ${cap:.2f} spent (${spent:.4f})")
 
 
 def check_after(ctx, task_id: str, cost: float) -> None:
-    spent, cap = _spent(ctx, task_id)
+    spent, cap, _ = _spent(ctx, task_id)
     if spent - cost < cap * WARN_AT <= spent < cap:
         ctx.log.append(task_id, "budget.warning", {"spent_usd": round(spent, 6), "budget_usd": cap})
         from . import stream

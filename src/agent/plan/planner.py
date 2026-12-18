@@ -66,7 +66,7 @@ def draft_plan(ctx, task, backend_name: str = "cloud", board: bool = False) -> P
         tail = (
             f"<objective>\n{task.contract.goal}\n</objective>\n\n"
             f"<artifact_scope>{json.dumps(task.contract.artifact_scope)}</artifact_scope>\n"
-            f"<available_verifiers>{json.dumps(sorted(set(ctx.mesh.registry) - {'judge'}))}</available_verifiers>\n"
+            f"<available_verifiers>{json.dumps(sorted(ctx.mesh.registry))}</available_verifiers>\n"
             f"<available_tools>{json.dumps(ctx.tools.names())}</available_tools>\n"
             f"<budget>${task.budget.usd:.2f} / {task.budget.seconds}s</budget>\n\n"
             f"<survey>\n{context}\n</survey>"

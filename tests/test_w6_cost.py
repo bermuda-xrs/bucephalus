@@ -3,11 +3,12 @@ from __future__ import annotations
 import pytest
 
 from agent.config import BackendConfig
-from agent.cost import price_vector, run_budget, run_ledger
+from agent.cost import price_vector, run_ledger
 from agent.execute.loop import run_task
 from agent.instrument.telemetry import compute_cost
 from agent.kernel.tasks import create_task, load_task
 from agent.kernel.types import Budget, TaskContract, TokenUsage
+from conftest import record_call
 
 
 def _task(ctx, parent=None, usd=50.0):
@@ -59,16 +60,22 @@ def test_unknown_model_costs_nothing_rather_than_guessing():
     assert set(price_vector(BackendConfig(kind="ollama", model="qwen3:8b")).values()) == {0.0}
 
 
-def test_run_budget_defaults_to_100_and_spec_overrides(ctx, workspace):
-    root = _task(ctx)
-    child = _task(ctx, parent=root.id)
-    assert ctx.config.cost.run_budget_usd == 100.0
-    assert run_budget(ctx, child.id) == 100.0
+def test_the_run_cap_is_the_root_budget_under_the_config_ceiling_and_a_spec_line_is_not_read(ctx, workspace):
+    from agent.cost import BudgetStop, check_before
+
+    root = _task(ctx, usd=250.0)
+    child = _task(ctx, parent=root.id, usd=1000.0)
     spec = ctx.config.resolve_state("runs") / root.id / "spec.md"
     spec.parent.mkdir(parents=True)
-    spec.write_text("# spec\n\nbudget_usd: 250\n", encoding="utf-8")
-    ctx._run_budgets.clear()  # noqa: SLF001
-    assert run_budget(ctx, child.id) == 250.0
+    spec.write_text("# spec\n\nbudget_usd: 1000\n", encoding="utf-8")
+    record_call(ctx.conn, child.id, "cloud", "step", TokenUsage(), 150.0, 1)
+    with pytest.raises(BudgetStop, match="100.00"):
+        check_before(ctx, child.id)
+    ctx.config.cost.run_budget_usd = 1000.0
+    check_before(ctx, child.id)
+    record_call(ctx.conn, root.id, "cloud", "step", TokenUsage(), 100.0, 1)
+    with pytest.raises(BudgetStop, match="250.00"):
+        check_before(ctx, child.id)
 
 
 def test_hard_stop_at_100_percent_of_the_run_budget(ctx, workspace, scripted):
@@ -91,13 +98,14 @@ def test_warning_at_80_percent_once(ctx, workspace):
     b.cost_vector = {"input_cost_per_mtok": 0.0, "output_cost_per_mtok": 1e6,
                      "cache_read_per_mtok": 0.0, "cache_write_per_mtok": 0.0}
     n = count_tokens("xxxx")
-    ctx.config.cost.run_budget_usd = n / 0.85
-    t = _task(ctx)
-    _call(ctx, t, 1)
-    warn = "SELECT COUNT(*) FROM events WHERE task_id=? AND type='budget.warning'"
-    assert ctx.conn.execute(warn, (t.id,)).fetchone()[0] == 1
     ctx.config.cost.run_budget_usd = n * 2 / 0.9
+    t = _task(ctx)
+    warn = "SELECT COUNT(*) FROM events WHERE task_id=? AND type='budget.warning'"
+    _call(ctx, t, 1)
+    assert ctx.conn.execute(warn, (t.id,)).fetchone()[0] == 0
     _call(ctx, t, 2)
+    assert ctx.conn.execute(warn, (t.id,)).fetchone()[0] == 1
+    _call(ctx, t, 3)
     assert ctx.conn.execute(warn, (t.id,)).fetchone()[0] == 1
 
 
@@ -142,3 +150,28 @@ def test_haiku_5_5_prompts_over_100k_cost_five_times_more(model):
 def test_other_models_have_no_long_prompt_rate():
     v = price_vector(BackendConfig(kind="anthropic", model="claude-opus-5-5"))
     assert compute_cost(TokenUsage(input_tokens=500_000), v) == pytest.approx(2.0)
+
+
+def test_two_board_children_together_cannot_spend_past_the_run_cap(ctx, workspace):
+    from agent.plan import board
+    from agent.plan.planner import approve_plan
+    from agent.plan.types import Plan, PlanStep
+    from agent.tokens import count_tokens
+
+    act = '<action tool="list_dir">{"path": "work"}</action>'
+    b = ctx.backends["cloud"]
+    b._responder = lambda p, t: act  # noqa: SLF001
+    b.cost_vector = {"input_cost_per_mtok": 0.0, "output_cost_per_mtok": 1e6,
+                     "cache_read_per_mtok": 0.0, "cache_write_per_mtok": 0.0}
+    each = count_tokens(act)
+    cap = each * 2.5
+    root = _task(ctx, usd=cap)
+    plan = Plan(objective="two things", steps=[
+        PlanStep(id=str(i), intent=f"item {i}", success_criterion="always_pass") for i in (1, 2)]).seal()
+    board.write_board(ctx, root, plan)
+    approve_plan(ctx, root, plan)
+    spec = board.verify_spec_pin(ctx, root)
+    children = [board._child(ctx, root, board.claim(ctx, root.id, plan), spec) for _ in range(2)]  # noqa: SLF001
+    for c in children:
+        run_task(ctx, c.id)
+    assert run_ledger(ctx.conn, root.id)["api_usd"] <= cap + each
