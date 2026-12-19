@@ -13,7 +13,7 @@ from urllib.parse import urlparse
 from urllib.request import url2pathname
 
 ENV = "BUCEPHALUS_TESTGUARD"
-DENIED = frozenset({"claude", "codex", "gh", "ollama", "docker", "npm", "npx"})
+DENIED = frozenset({"claude", "codex", "copilot", "gh", "ollama", "docker", "npm", "npx"})
 SHELLS = frozenset({"cmd", "sh", "bash", "zsh", "dash", "powershell", "pwsh"})
 NEVER = 11434
 CLOSED = frozenset({NEVER, 11435, 1234})

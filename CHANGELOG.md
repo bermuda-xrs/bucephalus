@@ -29,6 +29,22 @@ the exact App settings and setup steps).
   `github list` shows which credential unattended work uses.
 - New dependency `cryptography>=42` for RS256 (pyproject and setup.ps1). D91 updated, D98 added.
 
+## S4 Copilot backend - 2026-12-20 (no HARNESS_VERSION change: no prompt bytes)
+
+`kind: copilot` uses GitHub Copilot through GitHub's official Python SDK (`microsoft-copilot-sdk`, the new optional
+`copilot` extra; `setup.ps1` installs it), with the signed-in user's subscription (`src/agent/models/copilot.py`).
+- Sign-in: `copilot login` (GitHub Copilot CLI), or `COPILOT_GITHUB_TOKEN` holding a gho_, ghu_ or fine-grained
+  github_pat_ token. A classic ghp_ (or any other prefix) is refused before the SDK starts, with the fix.
+- Billing is `plan`, derived from the kind. Premium-request, AI-credit or rate exhaustion is `PlanLimit`, so the
+  plan-limit ask runs; not signed in, expired or no Copilot access is `NotLoggedIn` with the fix.
+- A streamed reply goes through `on_chunk` and the stall watch like the other backends; usage sums over the turn's
+  model calls and `raw.premium_requests` holds the summed multiplier.
+- No raw HTTP to Copilot: tests assert the module imports no HTTP library and no source names a Copilot host.
+- The SDK runtime gets no built-in tools (`mode="empty"`), a reject-all permission handler, no config discovery or
+  MCP, a fresh temp working directory, and an env without tokens, keys or `GH_`/`GITHUB_`/`COPILOT_` names.
+- `copilot` joins the test sandbox's real-program denylist; `COPILOT_*` and `GITHUB_COPILOT_*` are sealed.
+- No live call yet (D97).
+
 ## W7 planner and workers: independent board items run in parallel - 2026-12-19 (no HARNESS_VERSION change: no prompt bytes)
 
 X2 Wave C, W7. A run board can now work several items at once without two workers touching the same files.
