@@ -2100,9 +2100,9 @@ const PANES = {
         <td><code>${esc(String(x.body_sha256).slice(0, 12))}</code></td><td class="r">${x.body_len}</td>
         <td class="r"><button class="quiet" data-action="fillSender" ${args(x.sender)}>Allow this sender</button></td></tr>`).join("")
         || '<tr><td colspan="6" class="empty">None.</td></tr>'}</table>
-      <h3>GitHub</h3><p class="lede">Merge setting: <code>github.merge</code> is ${esc(d.github.merge)}. With
-        when-green, a pull request merges by itself only when its required checks and the judge passed, branch protection
-        allows it, the diff leaves <code>.github/workflows/</code> alone, and the human who started the task is on the merge
+      <h3>GitHub</h3><p class="lede">Merge setting: <code>github.merge</code> is ${esc(d.github.merge)}. In the default setting,
+        a pull request merges by itself only when its required checks and the judge passed, branch protection
+        allows it, the head is the commit it pushed, the diff leaves <code>.github/</code> alone, and the human who started the task is on the merge
         list and has write access. Otherwise it asks here first.</p>
       <table><tr><th>List</th><th>Login</th><th></th></tr>
       ${["trigger", "merge"].flatMap(l => d.github.lists[l].map(n => `<tr><td>${l}</td><td><code>${esc(n)}</code></td>

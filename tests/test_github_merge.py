@@ -65,7 +65,7 @@ def gtask(ctx, actor="alice", judge="verify.passed"):
     ctx.conn.execute("UPDATE tasks SET status='done' WHERE id=?", (t.id,))
     ctx.conn.commit()
     ctx.log.append(t.id, "github.event", {"actor": actor, "kind": "assigned", "repo": "o/r"})
-    ctx.log.append(t.id, "pr.opened", {"url": URL, "branch": f"bucephalus/{t.id}"})
+    ctx.log.append(t.id, "pr.opened", {"url": URL, "branch": f"bucephalus/{t.id}", "head": HEAD})
     if judge:
         ctx.log.append(t.id, judge, {"verifier": "judge", "score": 1.0})
     intake.allow(ctx.conn, "alice", "merge")
@@ -136,6 +136,14 @@ def _workflow_diff(ctx, gh):
     gh.view = {**gh.view, "changedFiles": 2, "files": [{"path": "work/a.txt"}, {"path": ".github/workflows/ci.yml"}]}
 
 
+def _other_github_file(ctx, gh):
+    gh.view = {**gh.view, "changedFiles": 2, "files": [{"path": "work/a.txt"}, {"path": ".github/CODEOWNERS"}]}
+
+
+def _someone_else_pushed(ctx, gh):
+    gh.view = {**gh.view, "headRefOid": "c" * 40}
+
+
 def _files_not_all_listed(ctx, gh):
     gh.view = {**gh.view, "changedFiles": 101}
 
@@ -146,7 +154,8 @@ def _github_refuses(ctx, gh):
 
 @pytest.mark.parametrize("block", [_failing_check, _pending_check, _no_checks, _judge_failed, _judge_never_ran,
                                    _protection_blocks, _protection_blocks_once_ready, _not_in_merge_list,
-                                   _no_write_access, _workflow_diff, _files_not_all_listed, _github_refuses])
+                                   _no_write_access, _workflow_diff, _other_github_file, _someone_else_pushed,
+                                   _files_not_all_listed, _github_refuses])
 def test_each_condition_blocks_when_green_on_its_own_and_falls_back_to_ask(ctx, gh, block):
     t = block(ctx, gh) or gtask(ctx)
     out = merge.after_checks(ctx, t.id, gh)
@@ -155,7 +164,7 @@ def test_each_condition_blocks_when_green_on_its_own_and_falls_back_to_ask(ctx, 
         assert gh.merged == []
     rows = asked(ctx, t.id)
     assert [(r[0], r[1]) for r in rows] == [("pr_merge", "harness")]
-    assert json.loads(rows[0][2]) == {"url": URL, "head": HEAD}
+    assert json.loads(rows[0][2]) == {"url": URL, "head": gh.view["headRefOid"]}
 
 
 def test_a_human_not_in_merge_gets_ask_even_with_write_access(ctx, gh):

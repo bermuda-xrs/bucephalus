@@ -18,8 +18,10 @@ the user's decision). It runs when the checks watcher finishes (`src/agent/githu
 - `ask`: a `pr_merge` approval on the task, answered in the console, desktop or editor through the one approvals
   path; `bucephalus github run` or `poll` merges it after approval.
 - `when-green` merges by itself only when every required check passed (all checks if none are required; none counts
-  as not passed), the judge's last verdict on the task is pass, branch protection allows the merge, the diff leaves
-  `.github/workflows/` alone (and GitHub listed every changed file), and the human who started the task is on the
+  as not passed), the judge's last verdict on the task is pass, branch protection allows the merge, the PR head is
+  the commit Bucephalus pushed (recorded as `head` in `pr.opened` and `pr.pushed`), the diff leaves all of `.github/`
+  alone (stricter than the spec's `.github/workflows/`: actions and CODEOWNERS also steer CI and review; GitHub must
+  list every changed file), and the human who started the task is on the
   `merge` list and has write access, read from GitHub at merge time. Any failure falls back to `ask`, with the
   reasons in the approval.
 - Every merge is `gh pr merge --squash --match-head-commit <head>`: never `--admin`, and an approved merge is refused

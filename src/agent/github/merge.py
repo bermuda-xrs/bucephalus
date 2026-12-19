@@ -9,7 +9,7 @@ from .pr import pr_state
 
 PASSED = frozenset({"pass", "skipping"})
 MERGEABLE = frozenset({"CLEAN", "HAS_HOOKS"})
-WORKFLOWS = ".github/workflows/"
+GUARDED = ".github/"
 VIEW = "headRefOid,isDraft,mergeStateStatus,changedFiles,files"
 
 
@@ -46,6 +46,9 @@ def judged(conn, task_id: str) -> bool:
 
 def gate(ctx, task_id: str, gh, url: str) -> Gate:
     view, blocks = _view(gh, url), []
+    pushed = pr_state(ctx.conn, task_id).head
+    if not pushed or view.get("headRefOid") != pushed:
+        blocks.append("the PR head is not the commit Bucephalus pushed")
     runs = _json(gh, "pr", "checks", url, "--required", "--json", "name,bucket") or _json(
         gh, "pr", "checks", url, "--json", "name,bucket")
     if not isinstance(runs, list) or not runs or any(c.get("bucket") not in PASSED for c in runs):
@@ -55,8 +58,8 @@ def gate(ctx, task_id: str, gh, url: str) -> Gate:
     files = [str(f.get("path", "")) for f in view.get("files") or []]
     if not view or view.get("changedFiles") != len(files):
         blocks.append("GitHub did not list every changed file")
-    if any(p.replace("\\", "/").lower().startswith(WORKFLOWS) for p in files):
-        blocks.append(f"the diff touches {WORKFLOWS}")
+    if any(p.replace("\\", "/").lower().startswith(GUARDED) for p in files):
+        blocks.append(f"the diff touches {GUARDED}")
     state = view.get("mergeStateStatus")
     if state not in MERGEABLE and state != "DRAFT":
         blocks.append(f"branch protection does not allow the merge ({state or 'unknown'})")
