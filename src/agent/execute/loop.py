@@ -258,6 +258,7 @@ def _run_task(ctx, task_id: str) -> TaskResult:
 
     try:
         from .mcp import attach
+        from ..plan.board import LeaseLost, keep_lease
 
         attach(ctx, task)
         if plan is not None:
@@ -281,6 +282,7 @@ def _run_task(ctx, task_id: str) -> TaskResult:
                                     best_answer, step)
             if load_task(ctx.conn, task.id).status == TaskStatus.PAUSED:
                 raise TaskPaused(None, "human requested")
+            keep_lease(ctx, task)
 
             if plan is not None:
                 from ..plan.planner import verify_plan_pin
@@ -529,6 +531,11 @@ def _run_task(ctx, task_id: str) -> TaskResult:
 
     except TaskPaused as p:
         return _park(ctx, task, entries, started, p)
+
+    except LeaseLost as e:
+        spend(ctx.conn, ctx.log, task, seconds=time.time() - started - charged_s)
+        set_status(ctx.conn, ctx.log, task, TaskStatus.HALTED, "lease_lost")
+        return TaskResult(task.id, "lease_lost", reason=str(e))
 
     except PlanLimit as e:
         return _park(ctx, task, entries, started,

@@ -101,7 +101,7 @@ def test_two_claimers_on_one_board_never_take_the_same_item(ctx, task, tmp_path)
 
     def claimer(c, key):
         start.wait()
-        while (item := board.claim(c, task.id, plan)) is not None:
+        while (item := board.claim(c, task.id, plan, worker=key)) is not None:
             got[key].append(item.id)
 
     try:

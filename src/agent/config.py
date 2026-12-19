@@ -173,6 +173,7 @@ class Limits(_Section):
     max_steps: int = 24
     delegation_min_isolated_tokens: int = 1000
     max_parallel_tools: int = 4
+    board_lease_seconds: int = 900
 
 
 class GateConfig(_Section):
