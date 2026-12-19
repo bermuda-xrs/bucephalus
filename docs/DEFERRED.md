@@ -44,6 +44,11 @@ and .../features/usage-and-billing. What the sources leave open, and the code gu
   access", 402, 429, quota, credits or premium-request text `PlanLimit`. `send_and_wait` raises a bare `Exception`,
   so the backend reads the `session.error` event itself;
 - `session_limits_exhausted.requested` (AI credits) waits for an answer; the backend stops the turn instead;
+- whether an empty `available_tools` means "no tool" or "every tool" is not documented. The runtime is held down
+  anyway: `mode="empty"` (no built-in tools), a permission handler that rejects every request (harness tools skip
+  permission and only record the call), config discovery off, no MCP, a fresh temp working directory removed after
+  the call, and an env without `GH_`, `GITHUB_`, `COPILOT_`, provider, `_TOKEN`, `_API_KEY` or secret-like names;
+  `copilot.session.PermissionDecisionReject` is read from the docs, not run;
 - `RuntimeConnection.for_spawned_stdio(env=...)`, `copilot.tools.Tool(..., is_terminal=True, skip_permission=True)`
   and `copilot.rpc.AccountGetQuotaRequest` (for `bucephalus status`) are read from source but never run; if the
   import path is wrong, status reports "not signed in";

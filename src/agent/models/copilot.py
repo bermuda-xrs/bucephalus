@@ -3,6 +3,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
+import shutil
+import tempfile
 import threading
 import time
 
@@ -14,7 +17,8 @@ from .stall import ModelStall, StallWatch, injected_stall, next_call_index
 
 TOKEN_ENV = "COPILOT_GITHUB_TOKEN"
 ACCEPTED = ("gho_", "ghu_", "github_pat_")
-HIDDEN = {"GH_TOKEN", "GITHUB_TOKEN", TOKEN_ENV, "GITHUB_COPILOT_API_TOKEN", "COPILOT_API_URL"}
+HIDDEN = re.compile(r"^(GH_|GITHUB_|COPILOT_|GITHUB_COPILOT_|ANTHROPIC_|OPENAI_|CLAUDE_CODE_)"
+                    r"|_API_KEY$|_TOKEN$|SECRET|PASSWORD|CREDENTIAL", re.I)
 IDLE_S = 180.0
 USAGE_URL = "https://github.com/settings/copilot/features"
 INSTALL = ("the GitHub Copilot SDK is not installed: pip install 'bucephalus[copilot]' "
@@ -28,13 +32,19 @@ NO_ACCESS = "this GitHub account has no Copilot access: it needs a Copilot subsc
 
 
 class RealSdk:
-    def client(self, token: str | None, env: dict[str, str]):
+    def client(self, token: str | None, env: dict[str, str], working_directory: str):
         try:
             from copilot import CopilotClient, RuntimeConnection
         except ImportError as e:
             raise BackendError(INSTALL) from e
         github = {"token": token} if token else {"use_logged_in_user": True}
-        return CopilotClient(mode="empty", runtime=RuntimeConnection.for_spawned_stdio(env=env), github=github)
+        runtime = RuntimeConnection.for_spawned_stdio(env=env, working_directory=working_directory)
+        return CopilotClient(mode="empty", runtime=runtime, github=github)
+
+    def deny(self):
+        from copilot.session import PermissionDecisionReject
+
+        return lambda request, invocation: PermissionDecisionReject(feedback="Bucephalus allows no Copilot tool")
 
     def tool(self, name: str, description: str, parameters: dict, handler):
         from copilot.tools import Tool
@@ -57,7 +67,7 @@ def token() -> str | None:
 
 
 def runtime_env() -> dict[str, str]:
-    return {k: v for k, v in keystore.scrubbed(dict(os.environ)).items() if k.upper() not in HIDDEN}
+    return {k: v for k, v in keystore.scrubbed(dict(os.environ)).items() if not HIDDEN.search(k)}
 
 
 def _kind(e) -> str:
@@ -165,14 +175,13 @@ class CopilotBackend(BackendBase):
         self.sdk = sdk or RealSdk()
 
     def login_status(self) -> dict:
+        d = tempfile.mkdtemp(prefix="bucephalus-copilot-")
         try:
-            client = self.sdk.client(token(), runtime_env())
-        except BackendError:
-            return {"logged_in": False, "plan": None}
-        try:
-            q = _run(self._quota(client))
+            q = _run(self._quota(self.sdk.client(token(), runtime_env(), d)))
         except Exception:  # noqa: BLE001
             return {"logged_in": False, "plan": None}
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
         snap = (getattr(q, "quota_snapshots", None) or {}).get("premium_interactions")
         if snap is None:
             return {"logged_in": True, "plan": None}
@@ -193,10 +202,11 @@ class CopilotBackend(BackendBase):
         injected = injected_stall(next_call_index(), watch.baseline)
         if injected is not None:
             raise injected
-        client = self.sdk.client(token(), runtime_env())
+        tok = token()
+        d = tempfile.mkdtemp(prefix="bucephalus-copilot-")
         turn = _Turn(self.name, watch, on_chunk)
         try:
-            _run(self._turn(client, turn, prefix, tail, tools or []))
+            _run(self._turn(self.sdk.client(tok, runtime_env(), d), turn, d, prefix, tail, tools or []))
         except (BackendError, ModelStall):
             raise
         except TimeoutError as e:
@@ -205,6 +215,8 @@ class CopilotBackend(BackendBase):
             if turn.failure is not None:
                 raise turn.failure from None
             raise typed("", getattr(e, "code", None), str(e), self.name) from e
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
         if turn.failure is not None:
             raise turn.failure
         watch.finish(turn.usage.output_tokens)
@@ -217,7 +229,7 @@ class CopilotBackend(BackendBase):
                "billing": "plan", "premium_requests": turn.premium}
         return self._response(text, turn.usage, t0, raw)
 
-    async def _turn(self, client, turn: _Turn, prefix: str, tail: str, tools: list[dict]) -> None:
+    async def _turn(self, client, turn: _Turn, d: str, prefix: str, tail: str, tools: list[dict]) -> None:
         defs = [self.sdk.tool(t["name"], t.get("description", ""),
                               t.get("input_schema") or t.get("parameters") or {"type": "object"}, turn.record)
                 for t in tools]
@@ -226,7 +238,8 @@ class CopilotBackend(BackendBase):
         try:
             session = await client.create_session(
                 model=self.cfg.model, system_message={"mode": "replace", "content": prefix},
-                events={"streaming": True},
+                events={"streaming": True}, working_directory=d, enable_config_discovery=False,
+                permissions={"on_request": self.sdk.deny()},
                 tools={"definitions": defs, "available_tools": [t["name"] for t in tools]})
             session.on(turn)
             stop, loop = asyncio.Event(), asyncio.get_running_loop()

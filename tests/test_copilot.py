@@ -94,14 +94,17 @@ class FakeSdk:
         self.session_kw = None
         self.session = None
 
-    def client(self, token, env):
+    def client(self, token, env, working_directory):
         c = FakeClient(self)
-        c.token, c.env = token, env
+        c.token, c.env, c.working_directory = token, env, working_directory
         self.clients.append(c)
         return c
 
     def tool(self, name, description, parameters, handler):
         return {"name": name, "description": description, "parameters": parameters, "handler": handler}
+
+    def deny(self):
+        return lambda request, invocation: "denied"
 
     async def quota(self, client):
         await client.start()
@@ -132,7 +135,7 @@ def test_a_streamed_reply_maps_to_the_normal_backend_stream():
     kw = sdk.session_kw
     assert kw["model"] == "gpt-5" and kw["system_message"] == {"mode": "replace", "content": "SYSTEM"}
     assert kw["events"] == {"streaming": True} and kw["tools"]["available_tools"] == []
-    assert "permissions" not in kw
+    assert kw["permissions"]["on_request"](object(), {}) == "denied"
     assert sdk.session.disconnected and sdk.clients[0].stopped
 
 
@@ -326,3 +329,25 @@ def test_a_copilot_backend_always_counts_as_remote_even_marked_local():
     from agent.profiles import reaches_a_remote_provider
 
     assert reaches_a_remote_provider(BackendConfig(kind="copilot", model="gpt-5", trust_tier="local"))
+
+
+def test_the_runtime_is_locked_down_like_claude_cli(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-x")
+    monkeypatch.setenv("SOME_SECRET", "x")
+    monkeypatch.setenv("COPILOT_CLI_PATH", "C:/elsewhere/copilot.exe")
+    sdk = FakeSdk(ev("assistant.message", content="ok"))
+    backend(sdk).complete("s", "t")
+    kw, env = sdk.session_kw, sdk.clients[0].env
+    assert kw["enable_config_discovery"] is False and not kw.get("mcp")
+    wd = Path(kw["working_directory"])
+    assert wd.name.startswith("bucephalus-copilot-") and not wd.exists()
+    assert sdk.clients[0].working_directory == str(wd)
+    assert not {"OPENAI_API_KEY", "SOME_SECRET", "COPILOT_CLI_PATH"} & {k.upper() for k in env}
+    assert "PATH" in {k.upper() for k in env}
+
+
+def test_with_no_harness_tools_no_tool_is_offered():
+    sdk = FakeSdk(ev("assistant.message", content="ok"))
+    backend(sdk).complete("s", "t")
+    t = sdk.session_kw["tools"]
+    assert t["available_tools"] == [] and t["definitions"] == []

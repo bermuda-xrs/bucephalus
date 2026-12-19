@@ -21,6 +21,8 @@ what still stands between here and a first iteration.
 - A streamed reply goes through `on_chunk` and the stall watch like the other backends; usage sums over the turn's
   model calls and `raw.premium_requests` holds the summed multiplier.
 - No raw HTTP to Copilot: tests assert the module imports no HTTP library and no source names a Copilot host.
+- The SDK runtime gets no built-in tools (`mode="empty"`), a reject-all permission handler, no config discovery or
+  MCP, a fresh temp working directory, and an env without tokens, keys or `GH_`/`GITHUB_`/`COPILOT_` names.
 - `copilot` joins the test sandbox's real-program denylist; `COPILOT_*` and `GITHUB_COPILOT_*` are sealed.
 - No live call yet (D97).
 
