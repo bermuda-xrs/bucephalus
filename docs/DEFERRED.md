@@ -433,8 +433,6 @@ share after call 1 is above 80% and no call shows extra turns, the admission rel
   over; the old child halts at its next step, so up to one step's work is done twice.
 - A worker id stands for one live worker: `run_board` resumes its own `doing` items at once. Two processes started
   with the same id (the default is `main`) on one board would both work them; Wave C must pass distinct ids.
-- Parallel workers share the parent's budget through `spend`, which writes the worker's in-memory copy, so two
-  workers' charges overwrite each other. Wave C needs `spend` to add in the database before it shares a budget.
 - A worker with nothing to claim while others hold live items returns `running` and does not wait; an item whose
   holder dies is taken over only by the next `run_board` call after its lease runs out (the supervisor's `run_due`).
 - A paused item keeps its lease running; once it expires another worker takes it over with a fresh child.

@@ -250,11 +250,10 @@ def run_board(ctx, task_id: str, worker: str = "main"):
             _shown(ctx, task.id, plan)
             child = _child(ctx, task, item, spec)
             if child.status not in (TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.HALTED):
-                before = child.budget
+                before = child.budget.spent_seconds
                 r = _work(ctx, child.id)
                 child = load_task(ctx.conn, child.id)
-                spend(ctx.conn, ctx.log, task, usd=child.budget.spent_usd - before.spent_usd,
-                      seconds=child.budget.spent_seconds - before.spent_seconds)
+                spend(ctx.conn, ctx.log, task, seconds=child.budget.spent_seconds - before)
                 if r.status == "lease_lost":
                     continue
                 if r.status == "paused":

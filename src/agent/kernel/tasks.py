@@ -108,33 +108,16 @@ def set_status(
     )
 
 
-def save_budget(conn: sqlite3.Connection, task: Task) -> None:
+def spend(conn: sqlite3.Connection, log: EventLog, task: Task, seconds: float) -> None:
     conn.execute(
-        "UPDATE tasks SET budget_json=?, updated_at=? WHERE id=?",
-        (task.budget.model_dump_json(), time.time(), task.id),
+        "UPDATE tasks SET budget_json=json_set(json_remove(budget_json, '$.spent_usd'), '$.spent_seconds', "
+        "COALESCE(json_extract(budget_json, '$.spent_seconds'), 0) + ?), updated_at=? WHERE id=?",
+        (seconds, time.time(), task.id),
     )
     conn.commit()
-
-
-def spend(
-    conn: sqlite3.Connection,
-    log: EventLog,
-    task: Task,
-    usd: float = 0.0,
-    seconds: float = 0.0,
-) -> None:
-    task.budget.spent_usd += usd
-    task.budget.spent_seconds += seconds
-    save_budget(conn, task)
-    log.append(
-        task.id,
-        "task.budget_spent",
-        {
-            "usd": round(usd, 8),
-            "seconds": round(seconds, 3),
-            "total_usd": round(task.budget.spent_usd, 8),
-        },
-    )
+    row = conn.execute("SELECT budget_json FROM tasks WHERE id=?", (task.id,)).fetchone()
+    task.budget = Budget.model_validate_json(row[0])
+    log.append(task.id, "task.budget_spent", {"seconds": round(seconds, 3)})
 
 
 def steer(conn: sqlite3.Connection, log: EventLog, task_id: str, correction: str) -> Task:

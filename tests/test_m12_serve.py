@@ -96,7 +96,7 @@ def test_task_lifecycle_over_http(server):
 
     got = _get(f"{server}/tasks/{tid}", timeout=10).json()
     assert got["task_id"] == tid and got["goal"] == "say hello"
-    assert got["budget"]["spent_usd"] == 0.0
+    assert got["spent_usd"] == 0.0 and got["task_usd"] == 0.0
 
     m = _get(f"{server}/metrics/{tid}", timeout=10).json()
     assert m["task_id"] == tid and m["n_calls"] == 0

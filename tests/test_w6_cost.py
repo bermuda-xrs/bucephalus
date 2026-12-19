@@ -3,9 +3,9 @@ from __future__ import annotations
 import pytest
 
 from agent.config import BackendConfig
-from agent.cost import Price, price, run_ledger
+from agent.cost import Price, price, run_ledger, spent_usd
 from agent.execute.loop import run_task
-from agent.kernel.tasks import create_task, load_task
+from agent.kernel.tasks import create_task
 from agent.kernel.types import Budget, TaskContract, TokenUsage
 from conftest import record_call
 
@@ -115,7 +115,7 @@ def test_plan_billing_is_recorded_but_not_counted(ctx, workspace):
     assert {r[0] for r in ctx.conn.execute("SELECT billing FROM calls")} == {"plan"}
     led = run_ledger(ctx.conn, t.id)
     assert led["plan_usd"] > 0 and led["api_usd"] == 0
-    assert load_task(ctx.conn, t.id).budget.spent_usd == 0
+    assert spent_usd(ctx.conn, t.id) == 0
 
 
 def test_analytics_and_metrics_show_cache_hit_and_keep_plan_out_of_spend(ctx, workspace):

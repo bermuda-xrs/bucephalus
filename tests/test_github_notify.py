@@ -52,14 +52,35 @@ def test_the_hourly_cap_produces_one_summary(gh_ctx, monkeypatch):
     monkeypatch.setattr(sched.time, "time", lambda: t0 + 3600)
     more = notes(gh_ctx, "github.more")
     assert len(more) == 1 and more[0]["detail"]["more"] == 5 and more[0]["detail"]["repo"] == "o/r"
+    assert more[0]["created_at"] <= t0, "the summary is stored at the real time, never in the future"
+
+
+def test_a_notification_reaches_the_allowed_senders_over_telegram(gh_ctx, monkeypatch):
+    from agent.channel import telegram
+
+    tx, tokens = FakeTransport(), []
+    monkeypatch.setattr(telegram, "HttpTransport", lambda token: tokens.append(token) or tx)
+    monkeypatch.setenv(gh_ctx.config.channels.telegram.token_env, "t0ken")
+    gh_ctx.config.channels.telegram.enabled = True
+    gh_ctx.config.channels.telegram.allowed_senders = ["42", "43"]
+    intake.handle(gh_ctx, FakeGh(), "issues", "d1", issue(action="opened", actor="mallory"))
+    assert tokens == ["t0ken"] and [m["chat_id"] for m in tx.sent] == ["42", "43"]
+    assert tx.sent[0]["text"].startswith("o/r ") and "mallory" in tx.sent[0]["text"]
+    gh_ctx.config.channels.telegram.enabled = False
+    intake.handle(gh_ctx, FakeGh(), "issues", "d2", issue(action="opened", actor="mallory"))
+    assert len(tx.sent) == 2, "a disabled channel sends nothing"
 
 
 def test_the_text_is_truncated_plain_and_never_reaches_a_model(gh_ctx, monkeypatch):
     import agent.execute.loop as loop
 
     monkeypatch.setattr(loop, "run_task", lambda *a, **k: pytest.fail("a notification ran a model"))
+    from agent.channel import telegram
+
     tx = FakeTransport()
-    monkeypatch.setattr(notify, "_telegram", lambda ctx: tx)
+    monkeypatch.setattr(telegram, "HttpTransport", lambda token: tx)
+    monkeypatch.setenv(gh_ctx.config.channels.telegram.token_env, "t0ken")
+    gh_ctx.config.channels.telegram.enabled = True
     gh_ctx.config.channels.telegram.allowed_senders = ["42"]
     body = "**bold** [red]x[/red] \x1b[31m\u202e" + "y" * 400
     intake.handle(gh_ctx, FakeGh(), "issue_comment", "d1", comment(body, actor="mallory"))

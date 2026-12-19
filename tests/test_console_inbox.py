@@ -37,13 +37,13 @@ def api(ctx, workspace):
 
 
 def test_the_run_list_carries_what_the_rail_shows(ctx, api):
-    from agent.kernel.types import Budget
+    from agent.kernel.types import TokenUsage
+    from conftest import record_call
 
     c = api.post("/conversations", json={}).json()
     a = api.post(f"/conversations/{c['id']}/messages", json={"text": "list the files"}).json()
     loose = api.post("/tasks", json={"goal": "from a schedule", "artifact_scope": ["work"]}).json()
-    ctx.conn.execute("UPDATE tasks SET budget_json=? WHERE id=?",
-                     (Budget(usd=1.0, seconds=60, spent_usd=0.25).model_dump_json(), a["task_id"]))
+    record_call(ctx.conn, a["task_id"], "cloud", "step", TokenUsage(), 0.25, 1)
     ctx.conn.execute("INSERT INTO approvals(id, task_id, step_id, tool, args_json, preview, reason, status, created_at)"
                      " VALUES ('a_1', ?, '2', 'run_command', '{}', 'cmd=ls', 'r', 'pending', 1)", (a["task_id"],))
     ctx.conn.commit()

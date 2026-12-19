@@ -4,7 +4,9 @@ import json
 import time
 import uuid
 
+from ..cost import spend_view, spent_usd
 from ..kernel.db import transaction
+from ..kernel.scope import run_root
 from ..kernel.tasks import create_task, load_task
 from ..kernel.types import Budget, TaskContract
 from ..who import who
@@ -164,14 +166,15 @@ def thread(ctx, cid: str) -> dict:
         items.append({
             "task_id": tid, "goal": json.loads(contract).get("goal", ""),
             "scope": json.loads(contract).get("artifact_scope", []),
-            "status": status, "created_at": created, "budget": json.loads(budget),
+            "status": status, "created_at": created, "budget": json.loads(budget), **spend_view(ctx.conn, tid),
             "plan": ({"plan_id": plan.id, "status": pstatus[0] if pstatus else None,
                       "body": plan.body()} if plan else None),
             "approvals": ctx.pending_approvals(tid),
             "answer": shown_answer(answer[0]) if answer else None,
             "who": who(ctx, load_task(ctx.conn, tid)),
         })
-    spent = {"usd": round(sum(i["budget"].get("spent_usd", 0) for i in items), 6),
+    runs = {run_root(ctx.conn, i["task_id"]) for i in items}
+    spent = {"usd": round(sum(spent_usd(ctx.conn, r) for r in runs), 6),
              "seconds": round(sum(i["budget"].get("spent_seconds", 0) for i in items), 1)}
     return {"conversation": conv, "items": items, "spent": spent}
 

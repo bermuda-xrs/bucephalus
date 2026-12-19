@@ -21,6 +21,29 @@ what still stands between here and a first iteration.
   that kind; on any other kind they are reported as ignored keys, and a `claude_cli:` section is refused.
 - `execute/loop.py`: `_session_boundary` returns only the new entries.
 
+## Spend has one record: the `calls` table - 2026-12-19 (no HARNESS_VERSION change: no prompt bytes)
+
+- `Budget.spent_usd` is gone, with the read-modify-write in `kernel.tasks.spend` and the board's copy of each child's
+  dollars into its parent. `cost.spent_usd(conn, task_id)` sums the `calls` of a task and its children; at
+  `run_root` it is the run total, which `cost.check_before` already gated on. Old task JSON holding `spent_usd` loads.
+- `spend(conn, log, task, seconds)` now charges seconds only, added in SQL, so two board workers sharing a parent
+  never lose each other's charges (dollars or seconds).
+- The console's task view (`GET /tasks/{id}`), conversation items and the live `step` event carry `spent_usd` (the
+  run total) and `task_usd` (the task's own share); the run card and the TUI show the run total, the card adds the
+  task's share when it is smaller. The run list's `spent_usd` is the run total from `calls`.
+- Removes D84's shared-budget limit.
+
+## Refactor: webhook dispatch, Telegram sends and the GitHub roll-up - 2026-12-19 (no HARNESS_VERSION change: prompt bytes identical)
+
+- `POST /hooks/{name}` no longer asks a hook's kind. `control/webhooks.py` keeps one table, `RECEIVERS`, from kind to a
+  `Receiver`: what it checks before the body is read (a plain hook's `X-Hook-Secret`; nothing for GitHub, whose HMAC
+  needs the body) and how it receives. The 64 KB cap and its 413s are unchanged for both kinds.
+- `channel/telegram.py` gains `send_to_allowed(ctx, text)`; GitHub notifications call it and no longer build an
+  `HttpTransport` themselves.
+- The hourly `github.more` roll-up is stored at the real time. It stays hidden until its hour ends because
+  `schedule.notifications` reads the `hour` in its detail, not because `created_at` lies in the future. Older rows
+  written with a future time still show at the same moment.
+
 ## Run board leases: more than one worker per board - 2026-12-19 (no HARNESS_VERSION change: no prompt bytes)
 
 - `board.item_taken` now records the claiming `worker` and a lease expiry `until`; the new `board.item_renewed`
