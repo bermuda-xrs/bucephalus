@@ -24,6 +24,15 @@ class Refused(Exception):
     pass
 
 
+USER_OWN = f"the Ollama on {USER_PORT} is the user's own; it is never started, loaded or called from here"
+
+
+def mine(endpoint: str) -> str:
+    if (urlparse(endpoint).port or USER_PORT) == USER_PORT:
+        raise Refused(USER_OWN)
+    return endpoint
+
+
 def server_of(cfg) -> str | None:
     if cfg.model_server != "ollama":
         return None
@@ -36,15 +45,14 @@ def endpoints(backend_cfgs) -> list[str]:
 
 
 def guard(endpoint: str, backend_cfgs) -> str:
-    endpoint = endpoint.rstrip("/")
-    if (urlparse(endpoint).port or USER_PORT) == USER_PORT:
-        raise Refused(f"the Ollama on {USER_PORT} is the user's own; it is never started or loaded from here")
+    endpoint = mine(endpoint.rstrip("/"))
     if endpoint not in endpoints(backend_cfgs):
         raise Refused(f"{endpoint} is not a model server in this config")
     return endpoint
 
 
 def is_up(endpoint: str) -> bool:
+    mine(endpoint)
     try:
         return httpx.get(f"{endpoint}/api/tags", timeout=2.0).status_code == 200
     except httpx.HTTPError:
@@ -83,9 +91,7 @@ def installed(endpoint: str) -> list[str]:
 
 
 def start_server(endpoint: str, root: Path, wait_s: float = 30.0) -> None:
-    u = urlparse(endpoint)
-    if (u.port or USER_PORT) == USER_PORT:
-        raise Refused(f"the Ollama on {USER_PORT} is the user's own; it is never started or loaded from here")
+    u = urlparse(mine(endpoint))
     if is_up(endpoint):
         return
     if u.hostname not in ("127.0.0.1", "localhost"):
@@ -130,6 +136,7 @@ def run(endpoint: str, model: str, root: Path, num_ctx: int | None = None) -> di
 
 
 def unload(endpoint: str, model: str) -> dict:
+    mine(endpoint)
     httpx.post(f"{endpoint}/api/generate", json={"model": model, "keep_alive": 0},
                timeout=60.0).raise_for_status()
     return {"model": model, "loaded": False}

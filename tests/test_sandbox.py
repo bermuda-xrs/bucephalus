@@ -207,6 +207,16 @@ def test_an_env_change_does_not_leak_into_the_next_test_part_two():
     assert "BUCEPHALUS_SANDBOX_LEAK" not in os.environ
 
 
+def test_relabelling_a_mock_never_reaches_the_config(ctx):
+    ctx.backends["cloud"].cfg.kind = "claude_cli"
+    assert ctx.config.backends["cloud"].kind == "mock"
+    assert ctx.backends["cloud"].cfg is not ctx.config.backends["cloud"]
+
+
+def test_find_claude_never_falls_back_in_tests():
+    assert os.environ["BUCEPHALUS_NO_CLI_FALLBACK"] == "1"
+
+
 def test_live_tests_are_skipped_without_live(pytester):
     pytester.makepyfile("""
         import pytest

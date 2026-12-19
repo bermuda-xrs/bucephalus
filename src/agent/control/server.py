@@ -370,11 +370,12 @@ def create_app(ctx: AgentContext) -> FastAPI:
 
     @app.post("/tasks/{task_id}/pr")
     def post_pr(task_id: str) -> dict:
+        from ..github.client import Gh
         from ..github.pr import pr_open
         from ..gitmode import GitModeError
 
         try:
-            return pr_open(ctx, _task(task_id))
+            return pr_open(ctx, _task(task_id), Gh(cwd=ctx.config.root))
         except GitModeError as e:
             raise HTTPException(409, str(e)) from e
 
@@ -715,6 +716,8 @@ def create_app(ctx: AgentContext) -> FastAPI:
         local, _, endpoint = _local(body)
         try:
             return local.unload(endpoint, body.model)
+        except local.Refused as e:
+            raise HTTPException(503, str(e)) from None
         except Exception as e:  # noqa: BLE001
             raise HTTPException(502, f"the model server failed: {e}") from None
 

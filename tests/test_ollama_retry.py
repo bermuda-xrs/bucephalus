@@ -46,7 +46,7 @@ class Client:
 
 
 def _b(client):
-    return OllamaBackend("t", BackendConfig(kind="ollama", model="m", endpoint="http://localhost:11435"), client=client)
+    return OllamaBackend("t", BackendConfig(kind="ollama", model="m", endpoint="http://127.0.0.1:9"), client=client)
 
 
 def test_a_connection_dropped_before_any_token_is_tried_once_more(monkeypatch):

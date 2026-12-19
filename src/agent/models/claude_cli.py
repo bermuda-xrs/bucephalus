@@ -46,6 +46,8 @@ def find_claude(cfg: BackendConfig) -> list[str]:
     cmd = cfg.claude_cli.command
     if cmd:
         return [cmd] if isinstance(cmd, str) else list(cmd)
+    if os.environ.get("BUCEPHALUS_NO_CLI_FALLBACK") == "1":
+        raise BackendError(INSTALL)
     usual = [Path.home() / ".local" / "bin" / "claude.exe", Path.home() / ".local" / "bin" / "claude",
              Path(os.environ.get("APPDATA", "~")) / "npm" / "claude.cmd",
              Path("/usr/local/bin/claude"), Path("/opt/homebrew/bin/claude")]

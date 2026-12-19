@@ -17,15 +17,23 @@ class Resp:
 
 
 class Gh:
-    def __init__(self, cwd: str | None = None):
+    def __init__(self, cwd: str | None = None, exe: tuple[str, ...] | None = None):
         self.cwd = cwd
+        self.exe = exe
+
+    def at(self, cwd: str) -> Gh:
+        return Gh(cwd, self.exe)
+
+    @property
+    def argv(self) -> tuple[str, ...]:
+        return self.exe or GH
 
     def run(self, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
-        return subprocess.run([*GH, *args], cwd=self.cwd, input=stdin, capture_output=True, text=True,  # noqa: S603
+        return subprocess.run([*self.argv, *args], cwd=self.cwd, input=stdin, capture_output=True, text=True,  # noqa: S603
                               encoding="utf-8", errors="replace", timeout=120)
 
     def api(self, path: str, headers: dict | None = None) -> Resp:
-        argv = [*GH, "api", "--include", path]
+        argv = [*self.argv, "api", "--include", path]
         for k, v in (headers or {}).items():
             argv += ["-H", f"{k}: {v}"]
         try:

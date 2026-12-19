@@ -50,6 +50,12 @@ class OllamaBackend(BackendBase):
         schema: dict | None = None,
         on_chunk=None,
     ) -> ModelResponse:
+        from .local import Refused, mine
+
+        try:
+            mine(self.endpoint)
+        except Refused as e:
+            raise BackendError(str(e)) from None
         t0 = time.time()
         options: dict = {
             "temperature": temperature,
@@ -151,6 +157,10 @@ class OllamaBackend(BackendBase):
     def available(self) -> bool:
         try:
             import httpx
+
+            from .local import mine
+
+            mine(self.endpoint)
 
             client = self._client or httpx
             r = client.get(f"{self.endpoint}/api/tags", timeout=2.0)
