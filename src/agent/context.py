@@ -13,7 +13,6 @@ from .instrument.telemetry import Telemetry
 from .kernel.db import open_db
 from .kernel.events import EventLog, sha256_hex
 from .kernel.integrity import Anchor
-from .kernel.tasks import spend
 from .kernel.types import ModelResponse, Taint
 from .ledger.entries import LedgerEntry
 from .models.registry import (build_backends, cache_reporting_backend_names,
@@ -134,8 +133,7 @@ class AgentContext:
         cost = b.price.of(resp.usage)
         complete_call(self.conn, cid, resp.usage, cost, resp.wall_ms)
         if b.cfg.billing == "api":
-            if not isinstance(task, str):
-                spend(self.conn, self.log, task, usd=cost)
+            self.log.append(task_id, "task.budget_spent", {"usd": round(cost, 8)})
             ledger.check_after(self, task_id, cost)
         return resp
 

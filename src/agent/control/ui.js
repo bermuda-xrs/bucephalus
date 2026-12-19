@@ -421,12 +421,12 @@ function planCard(it) {
   </section>`;
 }
 function runCard(it) {
-  const b = it.budget || {}, live = ["running", "pending"].includes(it.status);
-  const pct = b.usd ? Math.min(100, Math.round(100 * (b.spent_usd || 0) / b.usd)) : 0;
+  const b = it.budget || {}, live = ["running", "pending"].includes(it.status), run = Number(it.spent_usd || 0);
+  const own = Number(it.task_usd || 0), pct = b.usd ? Math.min(100, Math.round(100 * run / b.usd)) : 0;
   const cls = it.status.startsWith("done") ? "st-done" : it.status === "paused" ? "st-needs" : "";
   return `<section class="card run" aria-label="Run">
     <div class="status"><span><b class="${cls}">${esc(statusWord(it.status))}</b></span>
-      <span>$${Number(b.spent_usd || 0).toFixed(4)} of $${Number(b.usd || 0).toFixed(2)}</span>
+      <span>$${run.toFixed(4)} of $${Number(b.usd || 0).toFixed(2)}${own < run ? `, this task $${own.toFixed(4)}` : ""}</span>
       <span>${secs(b.spent_seconds || 0)} of ${secs(b.seconds || 0)}</span>
       <span id="steps-${esc(it.task_id)}">${trail(it.task_id).step ? `step ${trail(it.task_id).step}` : ""}</span>
       <button class="link trace-link" data-action="traceTask" ${args(it.task_id)}>Trace</button></div>
@@ -678,7 +678,7 @@ async function looseItem(taskId) {
   try { const p = await api(`/tasks/${taskId}/plan`); plan = {plan_id: p.plan_id, status: p.status, body: p.plan}; }
   catch (e) { if (e.status !== 404) toast(e.message, true); }
   return {task_id: taskId, goal: t.goal, scope: [], status: t.status, created_at: Date.now() / 1000,
-          budget: t.budget, plan, approvals: gates.pending, answer: t.answer_shown, who: t.who, pr: t.pr};
+          budget: t.budget, spent_usd: t.spent_usd, task_usd: t.task_usd, plan, approvals: gates.pending, answer: t.answer_shown, who: t.who, pr: t.pr};
 }
 async function openTaskAlone(taskId) {
   showPage(false); closeStreams(); S.conv = null; S.thread = null; S.loose = taskId;

@@ -53,9 +53,20 @@ def price(cfg) -> Price:
     return Price(i, o, r, i * 1.25, *LONG.get(key, (None, 1.0)))
 
 
+_DOWN = "WITH RECURSIVE run(id) AS (SELECT ? UNION ALL SELECT t.id FROM tasks t JOIN run ON t.parent_id = run.id) "
+
+
+def spent_usd(conn, task_id: str) -> float:
+    return conn.execute(_DOWN + f"SELECT COALESCE(SUM({API_USD}),0) FROM calls c JOIN run ON c.task_id = run.id",
+                        (task_id,)).fetchone()[0]
+
+
+def spend_view(conn, task_id: str) -> dict:
+    return {"spent_usd": spent_usd(conn, run_root(conn, task_id)), "task_usd": spent_usd(conn, task_id)}
+
+
 def _tree(root: str) -> str:
-    return ("WITH RECURSIVE run(id) AS (SELECT ? UNION ALL SELECT t.id FROM tasks t JOIN run ON t.parent_id = run.id) "
-            "SELECT c.task_id, COUNT(*), COALESCE(SUM(c.input_tokens),0), COALESCE(SUM(c.output_tokens),0), "
+    return (_DOWN + "SELECT c.task_id, COUNT(*), COALESCE(SUM(c.input_tokens),0), COALESCE(SUM(c.output_tokens),0), "
             "COALESCE(SUM(c.cache_read_tokens),0), COALESCE(SUM(c.cache_write_tokens),0), "
             f"COALESCE(SUM({API_USD}),0), COALESCE(SUM({PLAN_USD}),0) "
             "FROM calls c JOIN run ON c.task_id = run.id GROUP BY c.task_id")
@@ -74,11 +85,11 @@ def run_ledger(conn, task_id: str) -> dict:
 
 
 def _spent(ctx, task_id: str) -> tuple[float, float, bool]:
-    led = run_ledger(ctx.conn, task_id)
-    row = ctx.conn.execute("SELECT budget_json FROM tasks WHERE id=?", (led["run_id"],)).fetchone()
+    root = run_root(ctx.conn, task_id)
+    row = ctx.conn.execute("SELECT budget_json FROM tasks WHERE id=?", (root,)).fetchone()
     usd = Budget.model_validate_json(row[0]).usd if row else 0.0
     cap = ctx.config.cost.run_budget_usd
-    return led["api_usd"], min(cap, usd) if usd > 0 else cap, usd > 0 or row is None
+    return spent_usd(ctx.conn, root), min(cap, usd) if usd > 0 else cap, usd > 0 or row is None
 
 
 def check_before(ctx, task_id: str) -> None:

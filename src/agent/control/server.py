@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..assure.monitor import flags as monitor_flags
 from ..context import AgentContext
+from ..cost import spend_view, spent_usd
 from ..execute.loop import run_task
 from ..github.pr import pr_state
 from ..instrument.report import run_report
@@ -278,6 +279,7 @@ def create_app(ctx: AgentContext) -> FastAPI:
             "status": task.status.value,
             "goal": task.contract.goal,
             "budget": json.loads(task.budget.model_dump_json()),
+            **spend_view(ctx.conn, task.id),
             "current_step": step,
             "plan_id": plan.id if plan else None,
             "answer": answer[0] if answer else None,
@@ -497,7 +499,7 @@ def create_app(ctx: AgentContext) -> FastAPI:
             """SELECT t.id, t.contract_json, t.status, t.created_at,
                       (SELECT p.status FROM plans p WHERE p.task_id = t.id
                        ORDER BY p.created_at DESC, p.rowid DESC LIMIT 1),
-                      t.updated_at, t.budget_json, x.conversation_id, c.title, c.archived, c.pinned,
+                      t.updated_at, x.conversation_id, c.title, c.archived, c.pinned,
                       (SELECT COUNT(*) FROM approvals a WHERE a.task_id = t.id AND a.status = 'pending')
                FROM tasks t LEFT JOIN conversation_tasks x ON x.task_id = t.id
                             LEFT JOIN conversations c ON c.id = x.conversation_id
@@ -510,8 +512,8 @@ def create_app(ctx: AgentContext) -> FastAPI:
         ).fetchall()
         return {"tasks": [{"task_id": r[0], "goal": json.loads(r[1]).get("goal", ""),
                            "status": r[2], "created_at": r[3], "plan_status": r[4], "updated_at": r[5],
-                           "spent_usd": json.loads(r[6]).get("spent_usd", 0.0), "conversation_id": r[7],
-                           "conversation": r[8], "archived": bool(r[9]), "pinned": bool(r[10]), "pending": r[11]}
+                           "spent_usd": spent_usd(ctx.conn, r[0]), "conversation_id": r[6],
+                           "conversation": r[7], "archived": bool(r[8]), "pinned": bool(r[9]), "pending": r[10]}
                           for r in rows]}
 
     @app.get("/tasks/{task_id}/plan")

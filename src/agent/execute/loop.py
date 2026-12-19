@@ -9,7 +9,7 @@ from typing import Any
 
 from ..config import fill_ratio
 from .. import plan_limit
-from ..cost import BudgetStop
+from ..cost import BudgetStop, spend_view
 from ..kernel.asks import answers, consume
 from ..models.base import PlanLimit
 from ..kernel.events import canonical, sha256_hex
@@ -367,7 +367,7 @@ def _run_task(ctx, task_id: str) -> TaskResult:
             stream.publish(task.id, "step", {
                 "step": step, "backend": backend.name,
                 "output_tokens": resp.usage.output_tokens,
-                "spent_usd": round(task.budget.spent_usd, 6),
+                **spend_view(ctx.conn, task.id),
                 "spent_seconds": round(task.budget.spent_seconds, 1),
                 "budget_usd": task.budget.usd,
                 "budget_seconds": task.budget.seconds,
