@@ -419,6 +419,8 @@ G-C is built and tested against a fake transport and a test RSA key; nothing has
   push.
 - The token cache is per process. A checks watcher thread re-mints through the same cache; a second process mints
   its own.
+- A refused re-mint inside the checks watcher thread (a watch longer than the token) ends that thread without a
+  `github.checks` report.
 - Cache entries are dropped only by `bucephalus github app-forget`; a long-lived poller keeps one expired entry per
   finished task and repo (small, in memory, never reused).
 
