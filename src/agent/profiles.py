@@ -11,7 +11,7 @@ PROVIDER_CREDENTIALS = (
     "OPENAI_API_KEY",
 )
 
-CLOUD_ONLY_KINDS = ("anthropic", "claude_cli")
+CLOUD_ONLY_KINDS = ("anthropic", "claude_cli", "copilot")
 
 LOCAL = "local"
 MIXED = "mixed"

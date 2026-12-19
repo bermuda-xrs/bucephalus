@@ -37,6 +37,7 @@ dev = ["pytest>=8.0,<9.2",  # 9.2 keeps node ids where pytest-xdist 3.8 cannot
        "ruff>=0.6"]     # CI lint, bug rules only (tool.ruff below)
 desktop = ["pywebview>=5.0"]   # src/agent/desktop.py; the frozen app bundles it
 ide = ["agent-client-protocol>=1.1,<2"]   # src/agent/channel/acp.py: `bucephalus acp` for Zed and JetBrains
+copilot = ["microsoft-copilot-sdk>=2,<3"]   # src/agent/models/copilot.py: kind: copilot, imported only when used
 
 [project.scripts]
 bucephalus = "agent.cli:main"

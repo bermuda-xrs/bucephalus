@@ -25,8 +25,36 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D92 | known: the arsenal's limits (items cannot import items; fixed decay floor) |
 | D94 | known: editors get no diffs over ACP; review in the editor's source control |
 | D95 | known: the test sandbox's limits (children that do not import `agent`; programs not on the denylist) |
+| D97 | open: the Copilot backend (S4) is built against a fake SDK client; no live call yet |
 
 ---
+
+## D97 - Copilot (S4) has made no live call (2026-12-20)
+
+`kind: copilot` is tested only with a fake SDK client. It targets `microsoft-copilot-sdk` 2.x (MIT, "Copyright
+GitHub, Inc."; PyPI 2.0.16, 2026-12-18), the successor GitHub's deprecated `github-copilot-sdk` 1.0.35 points to.
+Read 2026-12-20 from pypi.org/project/microsoft-copilot-sdk, github.com/microsoft/copilot-sdk (python/README.md,
+python/copilot/*.py), docs.github.com/en/copilot/how-tos/copilot-sdk/auth/authenticate, .../features/streaming-events
+and .../features/usage-and-billing. What the sources leave open, and the code guesses:
+- the Python attribute names of `session.error` and `assistant.usage` data (`error_type`, `status_code`,
+  `input_tokens`, `cache_read_tokens`, `cost`): the generated file maps camelCase to snake_case, but the classes were
+  not read; the code tries both spellings;
+- which `errorType` or status means which sign-in state: the docs give only the examples `authentication`, `quota`
+  and `rate_limit`; 401 or authentication text is "not signed in" ("expired" in the text says so), 403 "no Copilot
+  access", 402, 429, quota, credits or premium-request text `PlanLimit`. `send_and_wait` raises a bare `Exception`,
+  so the backend reads the `session.error` event itself;
+- `session_limits_exhausted.requested` (AI credits) waits for an answer; the backend stops the turn instead;
+- `RuntimeConnection.for_spawned_stdio(env=...)`, `copilot.tools.Tool(..., is_terminal=True, skip_permission=True)`
+  and `copilot.rpc.AccountGetQuotaRequest` (for `bucephalus status`) are read from source but never run; if the
+  import path is wrong, status reports "not signed in";
+- the runtime may still fall back to the `gh` CLI's stored sign-in (last in the SDK's documented order); Bucephalus
+  itself reads no other program's login, and keeps `GH_TOKEN`, `GITHUB_TOKEN`, `GITHUB_COPILOT_API_TOKEN` and
+  `COPILOT_API_URL` out of the runtime's env;
+- billing: each prompt counts as premium requests at the model's multiplier (`assistant.usage.cost`, summed into
+  the call's `premium_requests`); which models are 0x is not documented; rate limits are unpublished. No dollar
+  price is recorded for Copilot calls.
+Closing D97 needs someone with a Copilot plan to `pip install 'bucephalus[copilot]'`, run `copilot login`, and run
+one task on a `kind: copilot` backend, fixing any name above that differs.
 
 ## D96 - the merge setting: what waits for G-C or a live run (2026-12-19, G-M)
 

@@ -10,6 +10,20 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## S4 Copilot backend - 2026-12-20 (no HARNESS_VERSION change: no prompt bytes)
+
+`kind: copilot` uses GitHub Copilot through GitHub's official Python SDK (`microsoft-copilot-sdk`, the new optional
+`copilot` extra; `setup.ps1` installs it), with the signed-in user's subscription (`src/agent/models/copilot.py`).
+- Sign-in: `copilot login` (GitHub Copilot CLI), or `COPILOT_GITHUB_TOKEN` holding a gho_, ghu_ or fine-grained
+  github_pat_ token. A classic ghp_ (or any other prefix) is refused before the SDK starts, with the fix.
+- Billing is `plan`, derived from the kind. Premium-request, AI-credit or rate exhaustion is `PlanLimit`, so the
+  plan-limit ask runs; not signed in, expired or no Copilot access is `NotLoggedIn` with the fix.
+- A streamed reply goes through `on_chunk` and the stall watch like the other backends; usage sums over the turn's
+  model calls and `raw.premium_requests` holds the summed multiplier.
+- No raw HTTP to Copilot: tests assert the module imports no HTTP library and no source names a Copilot host.
+- `copilot` joins the test sandbox's real-program denylist; `COPILOT_*` and `GITHUB_COPILOT_*` are sealed.
+- No live call yet (D97).
+
 ## G-M merge setting - 2026-12-19 (no HARNESS_VERSION change: no prompt bytes)
 
 `github.merge` decides whether Bucephalus merges its own pull requests: `never`, `ask` or `when-green` (the default,
