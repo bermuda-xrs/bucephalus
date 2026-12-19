@@ -7,10 +7,14 @@ from pathlib import Path
 
 import pytest
 
+import sandbox
+
 ROOT = Path(__file__).resolve().parents[1]
 TOOL_DIRS = ("bench", "packaging", "scripts")
 ENTRY_POINTS = sorted(p for d in TOOL_DIRS for p in (ROOT / d).rglob("*.py") if "__pycache__" not in p.parts)
 SCRATCH = ("BUCEPHALUS_DATA_DIR", "BUCEPHALUS_CONFIG_DIR", "BUCEPHALUS_SCRATCH_ONLY")
+SEALED = ("HOME", "USERPROFILE", "WIN_PD_OVERRIDE_LOCAL_APPDATA", "WIN_PD_OVERRIDE_APPDATA", "LOCALAPPDATA", "APPDATA",
+          "XDG_DATA_HOME", "XDG_CONFIG_HOME")
 
 BOOT = """
 import sys, types
@@ -37,6 +41,7 @@ def _env(**extra):
     _require_guard()
     env = {k: v for k, v in os.environ.items() if k not in SCRATCH}
     env.update(PYTHONPATH=str(ROOT / "src"), PYTHONUTF8="1", **extra)
+    env.update({k: str(sandbox.SEALED[k]) for k in SEALED})
     return env
 
 

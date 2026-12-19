@@ -56,17 +56,17 @@ def pr_body(ctx, task, w: dict) -> str:
     return body.replace("@", "\uff20")
 
 
-def pr_open(ctx, task, remote: str = "origin", branch: str | None = None) -> dict:
+def pr_open(ctx, task, gh: Gh, remote: str = "origin", branch: str | None = None) -> dict:
     from ..security.origin import is_unattended
     from ..who import local_user
 
     if is_unattended(task.origin):
         raise GitModeError(f"a {task.origin} task cannot open a pull request; only an attended task can")
-    top, default, branch, w = _checked_push(ctx, task, remote, branch, local_user(ctx.config))
-    return _draft(ctx, task, Gh(cwd=str(top)), default, branch, w)
+    top, default, branch, w = _checked_push(ctx, task, gh, remote, branch, local_user(ctx.config))
+    return _draft(ctx, task, gh.at(str(top)), default, branch, w)
 
 
-def pr_push(ctx, task, remote: str = "origin", branch: str | None = None, force: bool = False,
+def pr_push(ctx, task, gh: Gh, remote: str = "origin", branch: str | None = None, force: bool = False,
             approved_by: str | None = None) -> dict:
     from ..security.origin import GITHUB
     from ..who import local_user
@@ -78,8 +78,8 @@ def pr_push(ctx, task, remote: str = "origin", branch: str | None = None, force:
     if remote != "origin":
         raise GitModeError(f"pr_push pushes only to origin, not {remote!r}")
     by = approved_by or ctx.config.github.policy.auto_push_by(local_user(ctx.config))
-    top, default, branch, w = _checked_push(ctx, task, remote, branch, by)
-    gh = Gh(cwd=str(top))
+    top, default, branch, w = _checked_push(ctx, task, gh, remote, branch, by)
+    gh = gh.at(str(top))
     if url := gh.open_pr(branch):
         ctx.log.append(task.id, "pr.pushed", {"url": url, "branch": branch, "who": w})
         out = {"url": url, "branch": branch, "who": w}
@@ -89,7 +89,7 @@ def pr_push(ctx, task, remote: str = "origin", branch: str | None = None, force:
     return out
 
 
-def _checked_push(ctx, task, remote: str, branch: str | None, approved_by: str) -> tuple[Path, str, str, dict]:
+def _checked_push(ctx, task, gh: Gh, remote: str, branch: str | None, approved_by: str) -> tuple[Path, str, str, dict]:
     from ..who import who
 
     git = gitmode.git
@@ -111,7 +111,7 @@ def _checked_push(ctx, task, remote: str, branch: str | None, approved_by: str) 
     default = next((ln.split()[1].removeprefix("refs/heads/") for ln in head.splitlines() if ln.startswith("ref:")), "")
     if not branch.startswith("bucephalus/") or branch == default:
         raise GitModeError(f"{branch} is the default branch or is not a bucephalus/ branch; refusing to push to it")
-    if Gh(cwd=str(top)).protected(branch):
+    if gh.at(str(top)).protected(branch):
         raise GitModeError(f"{branch} is protected on the remote; refusing to push to it")
     touched = git(top, "log", "--format=", "--name-only", branch, "--not", f"--exclude={branch}",
                   "--branches", "--remotes").stdout.splitlines()

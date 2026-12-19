@@ -68,7 +68,7 @@ TEXT_STREAM = sse(
 
 def cfg(**kw) -> BackendConfig:
     base = dict(kind="openai", model="granite4.1:3b",
-                base_url="http://localhost:11435/v1", trust_tier="local")
+                base_url="http://127.0.0.1:9/v1", trust_tier="local")
     base.update(kw)
     return BackendConfig(**base)
 
@@ -178,7 +178,23 @@ def test_profile_local_refuses_a_cloud_backend():
         enforce(c, "local", env={})
 
 
-def test_profile_local_refuses_a_remote_openai_endpoint_labelled_local():
+@pytest.fixture
+def dns(monkeypatch):
+    import socket
+
+    from agent import profiles
+
+    table = {"api.openai.com": "162.159.140.245"}
+
+    def lookup(host, *a, **k):
+        addr = host if host[0].isdigit() else table.get(host)
+        if addr is None:
+            raise socket.gaierror(f"fake DNS: no such host {host}")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (addr, 0))]
+    monkeypatch.setattr(profiles.socket, "getaddrinfo", lookup)
+
+
+def test_profile_local_refuses_a_remote_openai_endpoint_labelled_local(dns):
     c = _Cfg({"exec": BackendConfig(kind="openai", model="gpt-4o",
                                     base_url="https://api.openai.com/v1",
                                     trust_tier="local")})
@@ -201,7 +217,7 @@ def test_a_genuinely_local_openai_endpoint_is_allowed_under_profile_local():
     ("https://api.openai.com/v1", True),
     ("https://oai.example.invalid/v1", True),
 ])
-def test_locality_is_decided_by_the_host(url, remote):
+def test_locality_is_decided_by_the_host(url, remote, dns):
     assert reaches_a_remote_provider(cfg(base_url=url)) is remote
 
 
@@ -222,7 +238,7 @@ def test_the_stall_switch_is_shared_so_an_injected_index_survives_the_switch():
     stall_mod.reset_injection_counter()
     b1, _ = backend()
     b2 = build_backend("o", BackendConfig(kind="ollama", model="m",
-                                          endpoint="http://localhost:11435",
+                                          endpoint="http://127.0.0.1:9",
                                           trust_tier="local"))
     b1.complete("s", "u", None, 8, 0.0)
     assert stall_mod._CALLS["n"] == 1  # noqa: SLF001

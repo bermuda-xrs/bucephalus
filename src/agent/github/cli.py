@@ -14,7 +14,7 @@ from .runner import Poller, run_pending
 
 def cmd_pr(ctx, args, console) -> int:
     try:
-        out = pr_open(ctx, load_task(ctx.conn, args.task_id), remote=args.remote)
+        out = pr_open(ctx, load_task(ctx.conn, args.task_id), Gh(cwd=ctx.config.root), remote=args.remote)
     except GitModeError as e:
         console.print(f"[red]refused: {e}[/red]")
         return 1
@@ -59,7 +59,7 @@ def cmd_github(ctx, args, console) -> int:
                            f"secret: {out['secret']}\nThe secret is shown once and kept in the keystore."))
         return 0
     if args.action == "run":
-        for r in run_pending(ctx):
+        for r in run_pending(ctx, Gh(cwd=ctx.config.root)):
             console.print(Text(json.dumps(r, default=str)))
         return 0
     if not intake.listed(ctx.conn, "repo"):

@@ -215,17 +215,24 @@ def test_server_error_twice_gives_up(fake):
     assert fake.calls() == 2
 
 
-def test_a_missing_claude_is_a_clear_error(tmp_path, monkeypatch):
-    monkeypatch.setattr(claude_cli.shutil, "which", lambda _: None)
-    monkeypatch.setattr(claude_cli.Path, "home", lambda: tmp_path)
-    monkeypatch.setenv("APPDATA", str(tmp_path))
-    cfg = BackendConfig(kind="claude_cli", model="sonnet")
-    if Path("/usr/local/bin/claude").exists() or Path("/opt/homebrew/bin/claude").exists():
-        pytest.skip("a real claude is installed in a usual folder")
-    with pytest.raises(BackendError, match="auth login"):
-        ClaudeCliBackend("plan", cfg).complete("P", "t")
+def test_a_missing_claude_is_a_clear_error(tmp_path):
+    cfg = BackendConfig(kind="claude_cli", model="sonnet", command=str(tmp_path / "nope"))
     with pytest.raises(BackendError, match="install"):
-        ClaudeCliBackend("plan", cfg.model_copy(update={"command": str(tmp_path / "nope")})).complete("P", "t")
+        ClaudeCliBackend("plan", cfg).complete("P", "t")
+
+
+def test_no_command_never_searches_path_or_home_when_fallback_is_off(tmp_path, monkeypatch):
+    real = tmp_path / ".local" / "bin" / "claude.exe"
+    real.parent.mkdir(parents=True)
+    real.write_text("", encoding="utf-8")
+    monkeypatch.setattr(claude_cli.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(claude_cli.shutil, "which", lambda _: str(real))
+    monkeypatch.setenv("BUCEPHALUS_NO_CLI_FALLBACK", "1")
+    cfg = BackendConfig(kind="claude_cli", model="sonnet")
+    with pytest.raises(BackendError, match="auth login"):
+        claude_cli.find_claude(cfg)
+    monkeypatch.delenv("BUCEPHALUS_NO_CLI_FALLBACK")
+    assert claude_cli.find_claude(cfg) == [str(real)]
 
 
 class Cancelled(Exception):

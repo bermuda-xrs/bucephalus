@@ -173,7 +173,7 @@ def test_b4_ollama_tool_calls_become_actions():
     lines = [json.dumps({"message": {"content": "", "tool_calls": [
         {"function": {"name": "read_file", "arguments": {"path": "work/a.txt"}}}]}}),
         json.dumps({"done": True, "eval_count": 3, "prompt_eval_count": 9})]
-    b = OllamaBackend("t", BackendConfig(kind="ollama", model="m", endpoint="http://localhost:11435"),
+    b = OllamaBackend("t", BackendConfig(kind="ollama", model="m", endpoint="http://127.0.0.1:9"),
                       client=Client([Stream(lines)]))
     got = json.loads(b.complete("p", "t", tools=[{"type": "function", "function": {"name": "read_file"}}]).text)
     assert got == {"kind": "action", "tool": "read_file", "args": {"path": "work/a.txt"}}

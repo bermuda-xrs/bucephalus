@@ -42,10 +42,10 @@ def gh(tmp_path, monkeypatch):
     log = tmp_path / "gh.log"
     monkeypatch.setenv("FAKE_GH_LOG", str(log))
     monkeypatch.delenv("FAKE_GH_PROTECTED", raising=False)
-    monkeypatch.setattr(client, "GH", (sys.executable, str(fake)))
 
     def calls():
         return [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+    calls.client = client.Gh(exe=(sys.executable, str(fake)))
     return calls
 
 
@@ -78,7 +78,7 @@ def _committed(ctx, task, root, name="work/a.txt"):
 def test_a_finished_task_opens_a_draft_pr_and_records_its_url(ctx, task, repo, gh):
     root, remote = repo
     branch = _committed(ctx, task, root)
-    out = pr_open(ctx, task)
+    out = pr_open(ctx, task, gh.client)
     assert out["url"] == "https://github.example/o/r/pull/7"
     assert _git(remote, "rev-parse", branch) == _git(root, "rev-parse", branch)
     create = [c for c in gh() if c["argv"][:2] == ["pr", "create"]]
@@ -101,7 +101,7 @@ def test_the_push_has_no_force_and_exactly_one_refspec(ctx, task, repo, gh, monk
         seen.append(args)
         return real(where, *args, **kw)
     monkeypatch.setattr(gitmode, "git", spy)
-    pr_open(ctx, task)
+    pr_open(ctx, task, gh.client)
     pushes = [a[a.index("push"):] for a in seen if "push" in a]
     assert len(pushes) == 1
     rest = pushes[0][1:]
@@ -117,7 +117,7 @@ def test_a_channel_or_schedule_task_is_refused(ctx, repo, gh, origin):
                     origin=origin)
     _committed(ctx, t, root)
     with pytest.raises(GitModeError, match=origin):
-        pr_open(ctx, t)
+        pr_open(ctx, t, gh.client)
     assert gh() == []
 
 
@@ -126,7 +126,7 @@ def test_a_dirty_worktree_is_refused(ctx, task, repo, gh):
     _committed(ctx, task, root)
     (root / "work" / "a.txt").write_text("changed after the commit\n", encoding="utf-8")
     with pytest.raises(GitModeError, match="not committed"):
-        pr_open(ctx, task)
+        pr_open(ctx, task, gh.client)
 
 
 def test_a_branch_other_than_the_tasks_is_refused(ctx, task, repo, gh):
@@ -134,12 +134,12 @@ def test_a_branch_other_than_the_tasks_is_refused(ctx, task, repo, gh):
     _committed(ctx, task, root)
     for other in ("feature/x", "main", "bucephalus/t_other"):
         with pytest.raises(GitModeError, match="not this task's branch"):
-            pr_open(ctx, task, branch=other)
+            pr_open(ctx, task, gh.client, branch=other)
 
 
 def test_no_commit_means_nothing_to_push(ctx, task, repo, gh):
     with pytest.raises(GitModeError, match="no commit"):
-        pr_open(ctx, task)
+        pr_open(ctx, task, gh.client)
 
 
 def test_the_default_branch_as_target_is_refused(ctx, task, repo, gh):
@@ -148,7 +148,7 @@ def test_the_default_branch_as_target_is_refused(ctx, task, repo, gh):
     _git(root, "push", "-q", "origin", f"{branch}:{branch}")
     _git(remote, "symbolic-ref", "HEAD", f"refs/heads/{branch}")
     with pytest.raises(GitModeError, match="default branch"):
-        pr_open(ctx, task)
+        pr_open(ctx, task, gh.client)
 
 
 def test_a_protected_branch_is_refused(ctx, task, repo, gh, monkeypatch):
@@ -156,7 +156,7 @@ def test_a_protected_branch_is_refused(ctx, task, repo, gh, monkeypatch):
     _committed(ctx, task, root)
     monkeypatch.setenv("FAKE_GH_PROTECTED", "1")
     with pytest.raises(GitModeError, match="protected"):
-        pr_open(ctx, task)
+        pr_open(ctx, task, gh.client)
     assert not any(c["argv"][:2] == ["pr", "create"] for c in gh())
 
 
@@ -166,7 +166,7 @@ def test_a_diff_touching_workflows_is_refused_with_the_reason(ctx, repo, gh):
                     Budget(usd=1, seconds=60))
     branch = _committed(ctx, t, root, ".github/workflows/ci.yml")
     with pytest.raises(GitModeError, match=r"\.github/workflows/ci\.yml"):
-        pr_open(ctx, t)
+        pr_open(ctx, t, gh.client)
     assert subprocess.run(["git", "-C", str(remote), "rev-parse", "--verify", "-q", branch],
                           capture_output=True).returncode != 0
 
@@ -183,7 +183,7 @@ def test_the_body_has_progress_and_verdict_when_present(ctx, task, repo, gh):
     (d / "progress.md").write_text("- [x] item one\n", encoding="utf-8")
     (d / "verdict.md").write_text("pass: all checks hold\n", encoding="utf-8")
     ctx.log.append(task.id, "verify.passed", {"verifier": "pytest", "score": 1.0, "detail": ""})
-    pr_open(ctx, task)
+    pr_open(ctx, task, gh.client)
     body = _body(gh)
     for want in ("test goal", "## Progress", "item one", "## Verdict", "all checks hold", "## Checks", "pytest: passed",
                  "## Who", "Requested-by: alice", "Agent: Bucephalus", "Bucephalus"):
@@ -193,7 +193,7 @@ def test_the_body_has_progress_and_verdict_when_present(ctx, task, repo, gh):
 def test_the_body_omits_progress_and_verdict_cleanly_when_absent(ctx, task, repo, gh):
     root, _ = repo
     _committed(ctx, task, root)
-    pr_open(ctx, task)
+    pr_open(ctx, task, gh.client)
     body = _body(gh)
     assert "## Progress" not in body and "## Verdict" not in body and "None" not in body
     assert "## Goal" in body and "## Who" in body
@@ -206,7 +206,7 @@ def test_no_at_sign_reaches_the_body_or_the_trailers(ctx, repo, gh):
                     Budget(usd=1, seconds=60))
     branch = _committed(ctx, t, root)
     assert "@" not in _git(root, "log", "-1", "--format=%B", branch)
-    pr_open(ctx, t)
+    pr_open(ctx, t, gh.client)
     assert "@" not in _body(gh) and "alice" in _body(gh)
 
 
@@ -228,7 +228,8 @@ def _api(ctx):
     return c
 
 
-def test_the_console_offers_and_opens_the_draft_pr(ctx, task, repo, gh):
+def test_the_console_offers_and_opens_the_draft_pr(ctx, task, repo, gh, monkeypatch):
+    monkeypatch.setattr(client, "GH", gh.client.exe)
     api = _api(ctx)
     assert api.get(f"/tasks/{task.id}").json()["pr"] == {"url": None, "committed": False, "offerable": False}
     assert api.post(f"/tasks/{task.id}/pr").status_code == 409

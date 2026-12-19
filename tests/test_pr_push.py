@@ -41,7 +41,11 @@ def gh(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_GH_LOG", str(log))
     monkeypatch.delenv("FAKE_GH_EXISTING", raising=False)
     monkeypatch.setattr(client, "GH", (sys.executable, str(fake)))
-    return lambda: [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+    def calls():
+        return [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+    calls.client = client.Gh(exe=(sys.executable, str(fake)))
+    return calls
 
 
 @pytest.fixture
@@ -73,7 +77,7 @@ def test_pr_push_refuses_any_other_ref_force_or_remote(ctx, kw):
 
 def test_pr_push_refuses_a_task_not_started_from_github(ctx, task):
     with pytest.raises(GitModeError, match="github"):
-        pr_push(ctx, task)
+        pr_push(ctx, task, client.Gh())
     assert tool_pr_push(ctx, task)["ok"] is False
 
 
@@ -81,7 +85,7 @@ def test_auto_pushes_only_its_branch_opens_a_draft_and_starts_the_watcher(ctx, r
     root, remote = repo
     t = gtask(ctx)
     branch = _committed(ctx, t, root)
-    out = pr_push(ctx, t)
+    out = pr_push(ctx, t, gh.client)
     assert out["url"] == "https://github.example/o/r/pull/8"
     assert f"refs/heads/{branch}" in pushes(root, remote) and "refs/heads/main" in pushes(root, remote)
     create = next(c for c in gh() if c[:2] == ["pr", "create"])
@@ -96,7 +100,7 @@ def test_an_existing_pr_is_updated_not_opened_again(ctx, repo, gh, watchers, mon
     monkeypatch.setenv("FAKE_GH_EXISTING", "https://github.example/o/r/pull/3")
     t = gtask(ctx)
     _committed(ctx, t, root)
-    assert pr_push(ctx, t)["url"] == "https://github.example/o/r/pull/3"
+    assert pr_push(ctx, t, gh.client)["url"] == "https://github.example/o/r/pull/3"
     assert not any(c[:2] == ["pr", "create"] for c in gh())
 
 
@@ -108,7 +112,7 @@ def test_a_workflow_diff_is_refused(ctx, repo, gh, watchers):
     ctx.conn.execute("UPDATE tasks SET contract_json=? WHERE id=?", (t.contract.model_dump_json(), t.id))
     _committed(ctx, t, root, ".github/workflows/ci.yml")
     with pytest.raises(GitModeError, match="workflows"):
-        pr_push(ctx, t)
+        pr_push(ctx, t, gh.client)
 
 
 def test_auto_mode_run_pushes_after_a_finished_task(ctx, repo, gh, watchers, monkeypatch):
@@ -123,7 +127,7 @@ def test_auto_mode_run_pushes_after_a_finished_task(ctx, repo, gh, watchers, mon
         return loop.TaskResult(task_id=tid, status="done")
 
     monkeypatch.setattr(loop, "run_task", fake_run)
-    out = runner.run_pending(ctx)
+    out = runner.run_pending(ctx, gh.client)
     assert out[0]["pushed"] == "https://github.example/o/r/pull/8" and watchers
 
 
@@ -140,7 +144,7 @@ def test_manual_mode_asks_before_the_push_and_takes_no_telegram_approval(ctx, re
         return loop.TaskResult(task_id=tid, status="done")
 
     monkeypatch.setattr(loop, "run_task", fake_run)
-    out = runner.run_pending(ctx)
+    out = runner.run_pending(ctx, gh.client)
     aid = out[0]["approval_id"]
     assert not any(c[:2] == ["pr", "create"] for c in gh()) and not watchers
     tx = FakeTransport()
@@ -153,10 +157,10 @@ def test_manual_mode_asks_before_the_push_and_takes_no_telegram_approval(ctx, re
     assert ctx.conn.execute("SELECT status FROM approvals WHERE id=?", (aid,)).fetchone()[0] == "pending"
     ctx.config.display_name = "carol"
     ctx.resolve_approval(aid, True)
-    out = runner.run_pending(ctx)
+    out = runner.run_pending(ctx, gh.client)
     assert out[0]["pushed"].startswith("https://") and watchers
     assert out[0]["who"]["push_approved_by"] == "carol"
-    assert runner.run_pending(ctx) == []
+    assert runner.run_pending(ctx, gh.client) == []
 
 
 def test_manual_mode_gates_every_side_effecting_step_and_auto_does_not(ctx):
@@ -182,9 +186,9 @@ def test_plan_mode_drafts_a_plan_and_waits(ctx, monkeypatch):
     drafted = []
     monkeypatch.setattr(planner, "draft_plan", lambda c, task, *a, **k: drafted.append(task.id))
     monkeypatch.setattr(loop, "run_task", lambda *a, **k: pytest.fail("ran before the plan was approved"))
-    out = runner.run_pending(ctx)
+    out = runner.run_pending(ctx, client.Gh())
     assert drafted == [t.id] and out[0]["status"] == "plan_waiting"
-    runner.run_pending(ctx)
+    runner.run_pending(ctx, client.Gh())
     assert drafted == [t.id], "the plan is drafted once"
 
 

@@ -96,9 +96,9 @@ def test_the_capability_is_declared_never_inferred_from_the_adapter():
         profile="local",
         backends={
             "native": BackendConfig(kind="ollama", model="m", trust_tier="local",
-                                    endpoint="http://localhost:11435"),
+                                    endpoint="http://127.0.0.1:9"),
             "compat": BackendConfig(kind="openai", model="m", trust_tier="local",
-                                    base_url="http://localhost:11435/v1",
+                                    base_url="http://127.0.0.1:9/v1",
                                     reports_prompt_cache=True),
         },
         autonomy={"auto_review": False},

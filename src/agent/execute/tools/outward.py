@@ -74,11 +74,12 @@ GIT_PUSH = ToolSpec(
 
 
 def tool_pr_push(ctx, task, branch: str | None = None, remote: str = "origin", force: bool = False) -> dict:
+    from ...github.client import Gh
     from ...github.pr import pr_push
     from ...gitmode import GitModeError
 
     try:
-        out = pr_push(ctx, task, remote=remote, branch=branch, force=force)
+        out = pr_push(ctx, task, Gh(cwd=ctx.config.root), remote=remote, branch=branch, force=force)
     except (GitModeError, OSError, subprocess.SubprocessError) as e:
         return {"ok": False, "error": str(e)[:400]}
     return {"ok": True, "url": out["url"], "branch": out["branch"]}

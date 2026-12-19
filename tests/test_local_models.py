@@ -304,3 +304,27 @@ def test_the_models_page_offers_the_reviewer_pick_with_its_slot_on_its_own_line(
     block = block[:block.index("\n  async ")]
     assert "useReviewer" in block and "Reviewer" in block
     assert "slot: MODELS.reviewer.slot" in UI
+
+
+class _NoCalls:
+    def __getattr__(self, name):
+        pytest.fail(f"the fake client was used: {name}")
+
+
+@pytest.mark.parametrize("endpoint", [None, "http://localhost:11434", "http://127.0.0.1:11434/"])
+def test_the_ollama_backend_never_calls_the_users_port(endpoint):
+    from agent.models.base import BackendError
+    from agent.models.ollama import OllamaBackend
+
+    b = OllamaBackend("local", BackendConfig(kind="ollama", model="m", endpoint=endpoint), client=_NoCalls())
+    with pytest.raises(BackendError, match="user's own"):
+        b.complete("P", "t")
+    assert b.available() is False
+
+
+@pytest.mark.parametrize("call", [lambda e: local.is_up(e), lambda e: local.unload(e, "m")], ids=["is_up", "unload"])
+def test_is_up_and_unload_never_touch_the_users_port(call, monkeypatch):
+    monkeypatch.setattr(local.httpx, "get", lambda *a, **k: pytest.fail("asked the user's Ollama"))
+    monkeypatch.setattr(local.httpx, "post", lambda *a, **k: pytest.fail("asked the user's Ollama"))
+    with pytest.raises(local.Refused, match="user's own"):
+        call("http://localhost:11434")

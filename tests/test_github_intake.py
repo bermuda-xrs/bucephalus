@@ -35,10 +35,14 @@ class FakeGh:
 
 
 @pytest.fixture
-def gh_ctx(ctx, workspace):
+def gh_ctx(ctx, workspace, tmp_path_factory):
     root = workspace.parent
+    remotes = tmp_path_factory.mktemp("remotes")
+    subprocess.run(["git", "init", "-q", "--bare", str(remotes / "o" / "r.git")], check=True)
     subprocess.run(["git", "init", "-q", str(root)], check=True)
     subprocess.run(["git", "-C", str(root), "remote", "add", "origin", "https://github.com/o/r.git"], check=True)
+    subprocess.run(["git", "-C", str(root), "config", f"url.{remotes.as_uri()}/.insteadOf", "https://github.com/"],
+                   check=True)
     ctx.config.github.bot = "bucephalus-bot"
     ctx.config.github.me = "owner"
     ctx.config.github.scope = "work"

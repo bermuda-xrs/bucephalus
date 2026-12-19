@@ -19,7 +19,7 @@ class MockBackend(BackendBase):
         script: Iterable[str] | None = None,
         responder: Responder | None = None,
     ):
-        super().__init__(name, cfg)
+        super().__init__(name, cfg.model_copy(deep=True))
         self._script = list(script or [])
         self._i = 0
         self._responder = responder

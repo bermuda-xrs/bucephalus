@@ -6,7 +6,7 @@ from ..gitmode import GitModeError
 from ..security.origin import GITHUB
 from ..kernel.asks import answers, ask, consume
 from ..security.capabilities import render_preview
-from .client import Resp
+from .client import Gh, Resp
 from .intake import handle, listed
 from .pr import pr_push, pr_state
 
@@ -54,11 +54,11 @@ class Poller:
 
     def run(self, sleep=time.sleep) -> None:  # pragma: no cover - a loop around once()
         while True:
-            run_pending(self.ctx)
+            run_pending(self.ctx, self.client)
             sleep(self.once())
 
 
-def run_pending(ctx) -> list[dict]:
+def run_pending(ctx, gh: Gh) -> list[dict]:
     from .. import schedule as sched
     from ..execute import loop
     from ..execute.tools import default_registry
@@ -82,7 +82,7 @@ def run_pending(ctx) -> list[dict]:
             entry["notification"] = sched.notify_parked(ctx, tid, r.approval_id)
         elif r.status == "done" and pr_state(ctx.conn, tid).committed:
             if not policy.push_asks:
-                entry.update(_push(ctx, task))
+                entry.update(_push(ctx, gh, task))
             else:
                 aid = ask(ctx.conn, tid, "pr_push", {}, render_preview(default_registry().get("pr_push"), {}),
                           f"push bucephalus/{tid} and open a draft PR (github.mode is {policy.mode})", asker="harness")
@@ -92,14 +92,14 @@ def run_pending(ctx) -> list[dict]:
         consume(ctx.conn, ctx.log, a, "approved" if a.approved else "denied")
         entry = {"task_id": a.task_id, "status": "approved" if a.approved else "denied"}
         if a.approved:
-            entry.update(_push(ctx, load_task(ctx.conn, a.task_id), a.by or local_user(ctx.config)))
+            entry.update(_push(ctx, gh, load_task(ctx.conn, a.task_id), a.by or local_user(ctx.config)))
         out.append(entry)
     return out
 
 
-def _push(ctx, task, by: str | None = None) -> dict:
+def _push(ctx, gh: Gh, task, by: str | None = None) -> dict:
     try:
-        r = pr_push(ctx, task, approved_by=by)
+        r = pr_push(ctx, task, gh, approved_by=by)
     except GitModeError as e:
         return {"push_refused": str(e)}
     return {"pushed": r["url"], "who": r["who"]}

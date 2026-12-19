@@ -15,8 +15,6 @@ from agent.config import BackendConfig
 from agent.models.anthropic import AnthropicBackend
 
 ROOT = Path(__file__).resolve().parents[1]
-TELEGRAM_TOKEN = os.environ.get("BUCEPHALUS_TELEGRAM_TOKEN")
-ANTHROPIC_KEY = os.environ.get("ANTHROPIC_API_KEY")
 
 
 def anthropic_backends() -> dict[str, BackendConfig]:
@@ -47,17 +45,25 @@ def exercise_anthropic(backend) -> None:
     assert str(resp.raw.get("model", "")).startswith(backend.cfg.model), resp.raw
 
 
-@pytest.mark.skipif(not TELEGRAM_TOKEN, reason="BUCEPHALUS_TELEGRAM_TOKEN is not set: "
-                    "the live Telegram path stays UNVERIFIED (D26)")
+def need(var: str, what: str) -> str:
+    value = os.environ.get(var)
+    if not value:
+        pytest.skip(f"{var} is not set: {what} stays UNVERIFIED (D26)")
+    return value
+
+
+@pytest.mark.live
+@pytest.mark.network
 def test_telegram_transport_live():
-    exercise_telegram(HttpTransport(
-        TELEGRAM_TOKEN, base=os.environ.get("BUCEPHALUS_TELEGRAM_API_BASE", API)))
+    exercise_telegram(HttpTransport(need("BUCEPHALUS_TELEGRAM_TOKEN", "the live Telegram path"),
+                                    base=os.environ.get("BUCEPHALUS_TELEGRAM_API_BASE", API)))
 
 
-@pytest.mark.skipif(not ANTHROPIC_KEY, reason="ANTHROPIC_API_KEY is not set: "
-                    "the Anthropic adapter stays UNVERIFIED (D26)")
+@pytest.mark.live
+@pytest.mark.network
 @pytest.mark.parametrize("name", sorted(anthropic_backends()))
 def test_anthropic_streaming_live(name):
+    need("ANTHROPIC_API_KEY", "the Anthropic adapter")
     exercise_anthropic(AnthropicBackend(name, anthropic_backends()[name]))
 
 

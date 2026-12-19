@@ -46,7 +46,8 @@ def test_the_cli_starts():
     assert "usage" in r.stdout.lower()
 
 
-def test_the_demo_runs_end_to_end():
+def test_the_demo_runs_end_to_end(tmp_path, monkeypatch):
+    monkeypatch.setitem(ENV, "BUCEPHALUS_DEMO_DIR", str(tmp_path / "demo"))
     r = _run([sys.executable, str(ROOT / "demo.py")], timeout=600)
     assert r.returncode == 0, f"demo.py failed:\n{r.stderr[-600:]}"
     out = r.stdout.replace("\n", "")
@@ -56,6 +57,8 @@ def test_the_demo_runs_end_to_end():
 
 @pytest.mark.skipif(sys.platform != "win32" or not shutil.which("powershell"), reason="Windows PowerShell")
 def test_the_powershell_launcher_passes_the_exit_code_on():
+    env = {**os.environ, "PATH": os.path.dirname(sys.executable) + os.pathsep + os.environ["PATH"]}
     r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / "bucephalus.ps1"),
-                        "no-such-command"], capture_output=True, text=True, timeout=120)
+                        "no-such-command"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       env=env, timeout=120)
     assert r.returncode == 2, (r.returncode, r.stderr[-400:])

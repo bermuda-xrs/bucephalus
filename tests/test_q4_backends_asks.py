@@ -70,7 +70,7 @@ def test_a_plan_limit_question_is_a_harness_ask_and_keeps_who_answered(ctx, work
 
 
 def test_the_github_runner_leaves_a_models_own_push_approval_to_the_run_loop(ctx, monkeypatch):
-    from agent.github import runner, pr
+    from agent.github import client, pr, runner
 
     pushed = []
     monkeypatch.setattr(runner, "pr_push", lambda *a, **k: pushed.append(k) or {"url": "u", "who": {}})
@@ -81,7 +81,7 @@ def test_the_github_runner_leaves_a_models_own_push_approval_to_the_run_loop(ctx
     ctx.conn.execute("UPDATE tasks SET status='paused' WHERE id=?", (t.id,))
     aid = ctx.request_approval(load_task(ctx.conn, t.id), ctx.tools.get("pr_push"), {}, "the model asked", step=3)
     ctx.resolve_approval(aid, True)
-    assert runner.run_pending(ctx) == [] and pushed == []
+    assert runner.run_pending(ctx, client.Gh()) == [] and pushed == []
     assert ctx.conn.execute("SELECT consumed_at, asker FROM approvals WHERE id=?", (aid,)).fetchone() == (None, "model")
 
 
