@@ -10,6 +10,25 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## G-C GitHub App credentials - 2026-12-20 (no HARNESS_VERSION change: no prompt bytes)
+
+Unattended GitHub work can run on the user's own GitHub App instead of their `gh` login (`docs/GITHUB_APP.md` has
+the exact App settings and setup steps).
+- `src/agent/github/app.py` signs an RS256 App JWT and mints an installation token through
+  `POST /app/installations/{id}/access_tokens`, asking for exactly one repository; a reply covering any other is
+  refused. Tokens are cached in memory per task and repo and re-minted 5 minutes before expiry.
+- `GithubPolicy.client(gh, repo, task_id)` is the one switch: with the App configured it returns a `Gh` that gives
+  `gh` the token as `GH_TOKEN` and `git push` an `x-access-token` credential helper reading it from the environment;
+  with no App configured it returns the `gh` login unchanged. Callers: the poller (per repo), webhook and poll intake
+  (`has_write`), `pr_push` (so the checks watcher and the when-green merge too), and approved merges in
+  `run_pending`. `pr_open` (attended) is untouched.
+- A missing key, `app_id` or `installation_id`, or a refused mint, is an `AppSetupError` naming the part and the doc:
+  `github poll` and `run` print it and exit 2, a push is refused with it, a webhook is dropped with it.
+- The key goes in with `bucephalus github app-key <file.pem>` (keystore name `BUCEPHALUS_GITHUB_APP_KEY`, one line,
+  PKCS#8 DER in base64) and out with `bucephalus github app-forget`; `keystore.scrubbed` always drops that name.
+  `github list` shows which credential unattended work uses.
+- New dependency `cryptography>=42` for RS256 (pyproject and setup.ps1). D91 updated, D98 added.
+
 ## G-M merge setting - 2026-12-19 (no HARNESS_VERSION change: no prompt bytes)
 
 `github.merge` decides whether Bucephalus merges its own pull requests: `never`, `ask` or `when-green` (the default,

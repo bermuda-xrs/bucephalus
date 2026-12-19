@@ -14,6 +14,7 @@ from .. import gitmode
 from ..channel.telegram import record_drop
 from ..kernel.types import Budget, Taint, TaskContract
 from ..security.origin import GITHUB, clamp_budget
+from .app import AppSetupError
 from .checks import FAILED
 from .notify import notify
 
@@ -162,7 +163,11 @@ def handle(ctx, client, event: str, delivery: str, payload: dict) -> dict:
     if actor in listed(ctx.conn, "trigger"):
         if not starts:
             return _drop(ctx, actor, f"{kind} starts no task", payload)
-        if not has_write(client, repo, actor):
+        try:
+            writes = has_write(cfg.policy.client(client, repo), repo, actor)
+        except AppSetupError as e:
+            return _drop(ctx, actor, str(e), payload)
+        if not writes:
             return _drop(ctx, actor, "the actor has no write access", payload)
         return _start(ctx, event, delivery, payload, repo, actor, kind)
     if cfg.me and actor == cfg.me.lower():

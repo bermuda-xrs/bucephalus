@@ -32,7 +32,7 @@ if (-not (Test-Path "$venv\Scripts\python.exe")) {
 }
 & "$venv\Scripts\python.exe" -m pip install --quiet --upgrade pip
 & "$venv\Scripts\python.exe" -m pip install --quiet `
-    pydantic httpx httpx2 anthropic pyyaml fastapi uvicorn scipy rich textual "platformdirs>=4.8" "pytest<9.2" pytest-asyncio "pytest-xdist<3.9" pytest-timeout pytest-cov ruff pywebview "agent-client-protocol<2" `
+    pydantic httpx httpx2 anthropic pyyaml fastapi uvicorn scipy rich textual "platformdirs>=4.8" "cryptography>=42" "pytest<9.2" pytest-asyncio "pytest-xdist<3.9" pytest-timeout pytest-cov ruff pywebview "agent-client-protocol<2" `
     "sympy==1.13.3"
 
 Write-Host "`nverifying..." -ForegroundColor Cyan

@@ -8,6 +8,7 @@ from pathlib import Path
 from .paths import sync_root, user_config_dir
 
 MAX_LEN = 512
+GITHUB_APP_KEY = "BUCEPHALUS_GITHUB_APP_KEY"
 
 
 class SyncedFolder(Exception):
@@ -56,7 +57,7 @@ def watch(cfg) -> None:
 
 
 def scrubbed(env: dict[str, str]) -> dict[str, str]:
-    drop = {k.upper() for k in (*_read(), *_retired, *(declared(_live) if _live is not None else ()))}
+    drop = {k.upper() for k in (GITHUB_APP_KEY, *_read(), *_retired, *(declared(_live) if _live is not None else ()))}
     return {k: v for k, v in env.items() if k.upper() not in drop and not k.upper().startswith("ANTHROPIC_")}
 
 
