@@ -10,6 +10,18 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Spend has one record: the `calls` table - 2026-12-19 (no HARNESS_VERSION change: no prompt bytes)
+
+- `Budget.spent_usd` is gone, with the read-modify-write in `kernel.tasks.spend` and the board's copy of each child's
+  dollars into its parent. `cost.spent_usd(conn, task_id)` sums the `calls` of a task and its children; at
+  `run_root` it is the run total, which `cost.check_before` already gated on. Old task JSON holding `spent_usd` loads.
+- `spend(conn, log, task, seconds)` now charges seconds only, added in SQL, so two board workers sharing a parent
+  never lose each other's charges (dollars or seconds).
+- The console's task view (`GET /tasks/{id}`), conversation items and the live `step` event carry `spent_usd` (the
+  run total) and `task_usd` (the task's own share); the run card and the TUI show the run total, the card adds the
+  task's share when it is smaller. The run list's `spent_usd` is the run total from `calls`.
+- Removes D84's shared-budget limit.
+
 ## Refactor: webhook dispatch, Telegram sends and the GitHub roll-up - 2026-12-19 (no HARNESS_VERSION change: prompt bytes identical)
 
 - `POST /hooks/{name}` no longer asks a hook's kind. `control/webhooks.py` keeps one table, `RECEIVERS`, from kind to a

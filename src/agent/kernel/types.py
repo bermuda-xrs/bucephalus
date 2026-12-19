@@ -32,7 +32,6 @@ class TaskStatus(str, Enum):
 class Budget(BaseModel):
     usd: float
     seconds: int
-    spent_usd: float = 0.0
     spent_seconds: float = 0.0
 
     def remaining_seconds(self) -> float:
