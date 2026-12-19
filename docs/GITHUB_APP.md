@@ -69,7 +69,7 @@ Until the App is set up, unattended work also uses your `gh` login.
   that covers any other repository is refused.
 - Tokens are cached in memory only, per task and repo, and minted again 5 minutes before they expire.
 - The token goes only to the `gh` and `git` processes Bucephalus runs for that GitHub call (`GH_TOKEN` for `gh`, a
-  credential helper reading an environment variable for `git push`). It never enters the sandbox, model processes,
+  credential helper bound to `https://github.com` that reads an environment variable for `git push`). It never enters the sandbox, model processes,
   events, or logs. The App key is removed from every child environment like any keystore key.
 - If something is missing (the key, `app_id` or `installation_id`) or GitHub refuses the token, Bucephalus says
   which part and points here. `bucephalus github poll` stops with that message; a push is refused with it.

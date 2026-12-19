@@ -14,7 +14,7 @@ GH = ("gh",)
 SAFE = ("-c", "core.sshCommand=ssh", "-c", "protocol.ext.allow=never")
 NET = ("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", *SAFE)
 APP_TOKEN_ENV = "BUCEPHALUS_GH_APP_TOKEN"
-APP_NET = ("-c", "credential.helper=", "-c", "credential.helper=!f() { test \"$1\" = get && printf "
+APP_NET = ("-c", "credential.helper=", "-c", "credential.https://github.com.helper=!f() { test \"$1\" = get && printf "
            f"'username=x-access-token\\npassword=%s\\n' \"${APP_TOKEN_ENV}\"; }}; f", *SAFE)
 
 

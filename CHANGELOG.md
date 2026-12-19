@@ -18,7 +18,7 @@ the exact App settings and setup steps).
   `POST /app/installations/{id}/access_tokens`, asking for exactly one repository; a reply covering any other is
   refused. Tokens are cached in memory per task and repo and re-minted 5 minutes before expiry.
 - `GithubPolicy.client(gh, repo, task_id)` is the one switch: with the App configured it returns a `Gh` that gives
-  `gh` the token as `GH_TOKEN` and `git push` an `x-access-token` credential helper reading it from the environment;
+  `gh` the token as `GH_TOKEN` and `git push` an `x-access-token` credential helper, bound to `https://github.com`, reading it from the environment;
   with no App configured it returns the `gh` login unchanged. Callers: the poller (per repo), webhook and poll intake
   (`has_write`), `pr_push` (so the checks watcher and the when-green merge too), and approved merges in
   `run_pending`. `pr_open` (attended) is untouched.

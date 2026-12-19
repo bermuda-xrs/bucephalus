@@ -222,3 +222,14 @@ def test_app_key_stores_the_pem_and_app_forget_removes_it(ctx, rsa_key, tmp_path
                       console) == 1
     assert cmd_github(ctx, type("A", (), {"action": "app-forget", "name": "", "list": None})(), console) == 0
     assert keystore.get(app.KEY) is None
+
+
+@pytest.mark.parametrize(("host", "gets"), [("github.com", True), ("evil.example", False),
+                                            ("github.com.evil.example", False)])
+def test_the_push_credential_helper_gives_the_token_only_to_github(tmp_path, host, gets):
+    import subprocess
+
+    env = {**os.environ, client.APP_TOKEN_ENV: "ghs_probe", "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+    r = subprocess.run(["git", "-c", "credential.interactive=false", *client.APP_NET, "credential", "fill"],
+                       input=f"protocol=https\nhost={host}\n\n", capture_output=True, text=True, env=env, cwd=tmp_path)
+    assert ("password=ghs_probe" in r.stdout) is gets
