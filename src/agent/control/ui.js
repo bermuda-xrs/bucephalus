@@ -2099,7 +2099,21 @@ const PANES = {
       ${d.drops.map(x => `<tr><td>${ago(x.created_at)}</td><td><code>${esc(x.sender)}</code></td><td>${esc(x.reason)}</td>
         <td><code>${esc(String(x.body_sha256).slice(0, 12))}</code></td><td class="r">${x.body_len}</td>
         <td class="r"><button class="quiet" data-action="fillSender" ${args(x.sender)}>Allow this sender</button></td></tr>`).join("")
-        || '<tr><td colspan="6" class="empty">None.</td></tr>'}</table>`;
+        || '<tr><td colspan="6" class="empty">None.</td></tr>'}</table>
+      <h3>GitHub</h3><p class="lede">Merge setting: <code>github.merge</code> is ${esc(d.github.merge)}. With
+        when-green, a pull request merges by itself only when its required checks and the judge passed, branch protection
+        allows it, the diff leaves <code>.github/workflows/</code> alone, and the human who started the task is on the merge
+        list and has write access. Otherwise it asks here first.</p>
+      <table><tr><th>List</th><th>Login</th><th></th></tr>
+      ${["trigger", "merge"].flatMap(l => d.github.lists[l].map(n => `<tr><td>${l}</td><td><code>${esc(n)}</code></td>
+        <td class="r"><button class="quiet" data-action="denyGithub" ${args(l, n)}>Remove</button></td></tr>`)).join("")
+        || '<tr><td colspan="3" class="empty">Nobody.</td></tr>'}</table>
+      <h4>Add a login</h4><p class="note">Trigger: who may start tasks. Merge: whose tasks may merge without asking.
+        GitHub only supplies facts: who acted, and whether they can write now. Type the login twice to confirm.</p>
+      <div class="page-tools"><label class="field">List<select id="ghList"><option>trigger</option><option>merge</option></select></label>
+        <label class="field">GitHub login<input id="ghLogin" autocomplete="off"></label>
+        <label class="field">Type it again<input id="ghLogin2" autocomplete="off"></label>
+        <button class="btn" data-action="allowGithub">Add</button></div>`;
   },
   async skills() {
     const d = await api("/skills");
@@ -2341,6 +2355,22 @@ async function allowSender() {
     await post("/channels/telegram/allow", {sender, confirm});
     toast(`Allowed ${sender}. The bot hears them from the next message.`);
   } catch (e) { return toast(e.message, true); }
+  openPane("channels");
+}
+async function allowGithub() {
+  const list = $("#ghList").value, login = $("#ghLogin").value.trim(), confirm = $("#ghLogin2").value.trim();
+  try {
+    await post("/channels/github/allow", {login, list, confirm});
+    toast(`Added ${login} to ${list}.`);
+  } catch (e) { return toast(e.message, true); }
+  openPane("channels");
+}
+async function denyGithub(list, login) {
+  if (!confirm(`Remove ${login} from ${list}?`)) return;
+  try {
+    await api(`/channels/github/allow/${encodeURIComponent(list)}/${encodeURIComponent(login)}`, {method: "DELETE"});
+    toast(`Removed ${login} from ${list}.`);
+  } catch (e) { toast(e.message, true); }
   openPane("channels");
 }
 async function revokeSender(sender) {
@@ -2671,7 +2701,7 @@ const ACTIONS = {openPr, ideDir, ideFile, ideTab, ideClose, ideNew, ideCopy, ide
   openSuite, delSuite, delTask, checkGate, pinConversation, exportConversation, enableNotifications,
   runModel, stopTask, resumeTask, toggleTool, setView, closeTrace, traceTask, traceNode, closeTraceDetail, showRewind, showChanges, doRewind, askAgain, editAsk, copyAnswer, copyCode, forgetMemory, addSchedule, removeSchedule, viewSkill,
   patchConversation, exportOne, sessArchived, filesBench, pickWorkspace, useModel, useReviewer, loadModel, unloadModel, anDays, readDoc,
-  editSchedule, cancelScheduleEdit, pauseSchedule, resumeSchedule, runSchedule, archiveOlder, newFolder, removeFile, makeBackup, getBackup, testMcp, saveKey, clearKey, fillSender, allowSender, revokeSender, closeMapInfo, reviewConfig, applyConfig, addHook, toggleHook, deleteHook};
+  editSchedule, cancelScheduleEdit, pauseSchedule, resumeSchedule, runSchedule, archiveOlder, newFolder, removeFile, makeBackup, getBackup, testMcp, saveKey, clearKey, fillSender, allowSender, revokeSender, allowGithub, denyGithub, closeMapInfo, reviewConfig, applyConfig, addHook, toggleHook, deleteHook};
 document.addEventListener("click", e => {
   $$("details.more[open], .pages details[open]").forEach(d => { if (!d.contains(e.target)) d.open = false; });
   const el = e.target.closest("[data-action]");

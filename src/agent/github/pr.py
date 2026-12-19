@@ -52,7 +52,7 @@ def pr_body(ctx, task, w: dict) -> str:
     body = (_section("Goal", task.contract.goal) + _section("Progress", read["progress"])
             + _section("Verdict", read["verdict"]) + _section("Checks", "\n".join(checks_run) or "none recorded")
             + _section("Cost", cost) + _section("Who", "\n".join(f"- {x}" for x in whos))
-            + "---\nOpened as a draft by Bucephalus. Bucephalus never merges.\n")
+            + f"---\nOpened as a draft by Bucephalus. Merge setting: github.merge is {ctx.config.github.policy.merge}.\n")
     return body.replace("@", "\uff20")
 
 

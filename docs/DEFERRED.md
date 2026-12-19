@@ -28,6 +28,22 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 
 ---
 
+## D96 - the merge setting: what waits for G-C or a live run (2026-12-19, G-M)
+
+`github.merge` (`never`, `ask`, `when-green`; default `when-green`) is built and tested against a fake `Gh` only.
+- No live merge has run. The `gh pr checks --required`, `gh pr view --json` and `gh pr merge --match-head-commit`
+  shapes follow gh's documented JSON fields; the first real PR checks them.
+- Merges use the `Gh` the caller passes in, which is the user's `gh` login. Unattended merges move to the App token
+  with G-C, which also needs Pull requests write; nothing else changes.
+- The merge step runs after the checks watcher, a daemon thread of the process that pushed (D91): if that process
+  exits first, nothing is merged or asked. An `ask` waits in the approvals list; `bucephalus github run` or `poll`
+  merges it once approved.
+- GitHub tasks run with `always_pass`, so `when-green` merges only where the judge (W5) actually ran and passed;
+  otherwise it asks.
+- `when-green` marks the draft ready before the final branch-protection read. If protection then blocks it (for
+  example, a required review), the PR stays ready-for-review and the merge is asked for.
+- The merge commit carries no Requested-by or Approved-by trailers yet (D86); the `pr.merged` event records who.
+
 ## D95 - the test sandbox's limits (2026-12-19, R7)
 
 `tests/sandbox.py` fences the test process and every child that imports `agent`. Known gaps:
@@ -403,8 +419,8 @@ G-B and G-N are built and tested against a fake client; nothing has called GitHu
   exist. W1 and W5 are written against a run id, so the two paths must be checked when those land.
 - A protected branch is found with `gh api repos/{owner}/{repo}/branches/<branch>`; a 404 (a new branch) counts as
   unprotected, and rulesets are not read. GitHub still enforces them at push time.
-- `github_actor` is filled for GitHub-started tasks (G-B) and is the requester there; the merge commit's names come
-  with G-M.
+- `github_actor` is filled for GitHub-started tasks (G-B) and is the requester there; the merge commit's names
+  are still open (D96).
 
 ## D93 - ChatGPT (S3) has made no live call (2026-12-15)
 

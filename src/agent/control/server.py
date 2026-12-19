@@ -136,6 +136,12 @@ class AllowIn(BaseModel):
     confirm: str
 
 
+class GithubAllowIn(BaseModel):
+    login: str
+    list: str
+    confirm: str
+
+
 class KeyIn(BaseModel):
     value: str
 
@@ -998,6 +1004,33 @@ def create_app(ctx: AgentContext) -> FastAPI:
         if sender in {str(x) for x in ctx.config.channels.telegram.allowed_senders}:
             raise HTTPException(409, "this sender is in your config; edit the config to remove it")
         raise HTTPException(404, "no such sender")
+
+    @app.post("/channels/github/allow")
+    def post_github_allow(body: GithubAllowIn) -> dict:
+        from ..github import intake
+
+        if body.list not in ("trigger", "merge"):
+            raise HTTPException(400, "the list is trigger or merge")
+        if body.confirm.strip().lower() != body.login.strip().lower():
+            raise HTTPException(400, "type the login again to confirm")
+        try:
+            return {"login": intake.allow(ctx.conn, body.login, body.list), "list": body.list}
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+
+    @app.delete("/channels/github/allow/{lst}/{login}")
+    def delete_github_allow(lst: str, login: str) -> dict:
+        from ..github import intake
+
+        if lst not in ("trigger", "merge"):
+            raise HTTPException(400, "the list is trigger or merge")
+        try:
+            gone = intake.deny(ctx.conn, login, lst)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
+        if not gone:
+            raise HTTPException(404, f"{login} is not on {lst}")
+        return {"login": login, "list": lst, "removed": True}
 
     @app.get("/keys")
     def get_keys() -> dict:
