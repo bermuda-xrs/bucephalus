@@ -9,6 +9,10 @@ from ..kernel.types import Budget, TaskContract
 from ..security.exposure import child_policy
 
 
+class DelegationRefused(ValueError):
+    pass
+
+
 @dataclass
 class SubtaskPlan:
     goal: str
@@ -18,6 +22,7 @@ class SubtaskPlan:
     budget: Budget | None = None
     is_tightly_coupled: bool = False
     artifact_scope: list[str] = field(default_factory=list)
+    planned: bool = False
 
 
 def scope_widens(parent_scope: list[str], child_scope: list[str]) -> list[str]:
@@ -43,14 +48,16 @@ def may_delegate(ctx, task, subtask_plan: SubtaskPlan) -> tuple[bool, str]:
         return False, (f"child asked for artifact_scope {widened} which the "
                        f"parent's {task.contract.artifact_scope} does not "
                        "cover; a child may narrow its scope, never widen it")
-    if subtask_plan.estimated_irrelevant_tokens < ctx.config.limits.delegation_min_isolated_tokens:
-        return False, "insufficient isolation benefit"
-    if subtask_plan.output_schema is None:
-        return False, "no typed output schema"
     if subtask_plan.success_criterion not in ctx.mesh.registry:
         return False, "no checkable success criterion"
     if subtask_plan.budget is None:
         return False, "no budget"
+    if subtask_plan.planned:
+        return True, "ok"
+    if subtask_plan.estimated_irrelevant_tokens < ctx.config.limits.delegation_min_isolated_tokens:
+        return False, "insufficient isolation benefit"
+    if subtask_plan.output_schema is None:
+        return False, "no typed output schema"
     if subtask_plan.is_tightly_coupled:
         return False, "tightly coupled — never delegate"
     return True, "ok"
@@ -63,6 +70,7 @@ class DelegationResult:
     verified: bool
     tokens_used: int
     child_task_id: str = ""
+    status: str = ""
 
     def render(self) -> str:
         status = "verified" if self.verified else "UNVERIFIED"
@@ -75,20 +83,34 @@ class DelegationResult:
 SUMMARY_TOKEN_CAP = 200
 
 
-def run_delegated(ctx, parent_task, subtask_plan: SubtaskPlan) -> DelegationResult:
+def run_delegated(ctx, parent_task, subtask_plan: SubtaskPlan, child_id: str | None = None,
+                  start: str = "HEAD", run=None) -> DelegationResult:
     from ..execute.loop import run_task
-    from ..kernel.tasks import create_task
-    from ..kernel.types import Taint
-    from ..ledger.artifacts import write_artifact
+    from ..kernel.tasks import load_task, new_task_id
 
     ok, why = may_delegate(ctx, parent_task, subtask_plan)
     if not ok:
-        raise ValueError(f"delegation refused: {why}")
+        raise DelegationRefused(f"delegation refused: {why}")
+    try:
+        child = load_task(ctx.conn, child_id) if child_id else None
+    except KeyError:
+        child = None
+    if child is None:
+        child = _open_child(ctx, parent_task, subtask_plan, child_id or new_task_id(), start)
+    else:
+        ctx.restrict_tools(child.id, child_policy(ctx.tool_policy(parent_task.id)))
 
-    from ..kernel.tasks import new_task_id
+    result = (run or run_task)(ctx, child.id)
+    if result.status in ("paused", "lease_lost"):
+        return DelegationResult("", "", False, 0, child.id, result.status)
+    return _close_child(ctx, parent_task, child, result)
+
+
+def _open_child(ctx, parent_task, subtask_plan: SubtaskPlan, child_id: str, start: str):
+    from ..kernel.tasks import create_task
 
     scope = subtask_plan.artifact_scope or parent_task.contract.artifact_scope
-    child_id, worktree = new_task_id(), None
+    worktree = None
     if ctx.config.git_mode:
         from ..gitmode import WORKTREES, GitModeError, add_worktree, toplevel
 
@@ -98,7 +120,7 @@ def run_delegated(ctx, parent_task, subtask_plan: SubtaskPlan) -> DelegationResu
             top = None
             ctx.log.append(parent_task.id, "git.skipped", {"why": str(e)[:300]})
         if top is not None:
-            path, rel, ident = add_worktree(ctx.config.root, child_id, f"bucephalus/{child_id}")
+            path, rel, ident = add_worktree(ctx.config.root, child_id, f"bucephalus/{child_id}", start)
             inner = [os.path.normpath(os.path.join(rel, s)) for s in scope]
             worktree = {"path": str(path), "scopes": inner, "branch": f"bucephalus/{child_id}", "identity": ident}
             scope = [os.path.join(WORKTREES, child_id, s).replace(os.sep, "/") for s in inner]
@@ -123,8 +145,12 @@ def run_delegated(ctx, parent_task, subtask_plan: SubtaskPlan) -> DelegationResu
         {"child_task_id": child.id, "goal": subtask_plan.goal[:200],
          "child_policy": policy.describe()},
     )
+    return child
 
-    result = run_task(ctx, child.id)
+
+def _close_child(ctx, parent_task, child, result) -> DelegationResult:
+    from ..kernel.types import Taint
+    from ..ledger.artifacts import write_artifact
 
     answer_text = (
         result.answer
@@ -154,6 +180,7 @@ def run_delegated(ctx, parent_task, subtask_plan: SubtaskPlan) -> DelegationResu
         verified=result.status == "done",
         tokens_used=metrics.paid_tokens + metrics.free_tokens,
         child_task_id=child.id,
+        status=result.status,
     )
 
 
