@@ -9,6 +9,8 @@ import secrets
 import sqlite3
 import threading
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 
 from .. import keystore
 from ..kernel.tasks import create_task, load_task, set_status
@@ -98,11 +100,6 @@ def authenticate(ctx, name: str, secret: str) -> None:
         raise Refused(401, "refused")
 
 
-def kind_of(ctx, name: str) -> str | None:
-    row = ctx.conn.execute("SELECT kind FROM webhooks WHERE name=?", (name,)).fetchone()
-    return row[0] if row else None
-
-
 def receive_github(ctx, name: str, headers: dict, body: bytes, gh=None) -> dict:
     from ..github import client, intake
 
@@ -130,6 +127,25 @@ def receive_github(ctx, name: str, headers: dict, body: bytes, gh=None) -> dict:
 def receive(ctx, name: str, secret: str, delivery: str, body: bytes) -> dict:
     with _LOCK:
         return _receive(ctx, name, secret, delivery, body)
+
+
+@dataclass(frozen=True)
+class Receiver:
+    before_body: Callable[[object, str, dict], None]
+    receive: Callable[[object, str, dict, bytes], dict]
+
+
+RECEIVERS = {
+    "plain": Receiver(lambda ctx, name, h: authenticate(ctx, name, h.get("x-hook-secret", "")),
+                      lambda ctx, name, h, body: receive(ctx, name, h.get("x-hook-secret", ""),
+                                                         h.get("x-delivery-id", ""), body)),
+    "github": Receiver(lambda ctx, name, h: None, receive_github),
+}
+
+
+def receiver(ctx, name: str) -> Receiver:
+    row = ctx.conn.execute("SELECT kind FROM webhooks WHERE name=?", (name,)).fetchone()
+    return RECEIVERS[row[0] if row else "plain"]
 
 
 def _receive(ctx, name: str, secret: str, delivery: str, body: bytes) -> dict:
