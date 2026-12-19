@@ -10,6 +10,28 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## S6 Grok backend - 2026-12-20 (no HARNESS_VERSION change: no prompt bytes)
+
+`kind: grok_cli` drives xAI's Grok Build CLI (`grok`) headless per call, so a SuperGrok or X Premium+ subscriber can
+use Grok on the plan (`src/agent/models/grok_cli.py`).
+- Only the documented headless interface: `grok --prompt-file ... --verbatim --output-format streaming-json`;
+  `text` events stream through `on_chunk` and the stall watch, `end` gives usage, cost and model. No private API,
+  `~/.grok/auth.json` is never read, no retry.
+- Child held down: temp working directory, `--max-turns 1`, no built-in tools (`--tools ""` and `--deny` on every
+  tool family), no subagents, plan mode, web search or auto-update; memory, Claude/Cursor compat scanning, feedback and
+  (unless `grok_telemetry: true`) telemetry off by env. `XAI_API_KEY`, every `XAI_*`, `GROK_CONFIG*`,
+  `GROK_CLI_CHAT_PROXY_BASE_URL`, provider names and secret-like names are kept from its env. Harness tools and a
+  schema are described in the prompt; the reply's JSON action is parsed by the loop as for other backends.
+- Billing is `plan` from the kind; `model` defaults to `auto` (grok's Auto, no `-m`). An `error` event naming a
+  usage or rate limit is `PlanLimit`; sign-in trouble is `NotLoggedIn` ("run `grok login`"); anything else a
+  backend error. `bucephalus status` shows no Grok sign-in line: the CLI has no documented status command.
+- `config`: `grok_cli:` options (`command`, `grok_home`, `grok_telemetry`, `read_idle_s`) fold from flat keys like
+  `claude_cli:`; each section belongs to its own kind (`CLI_OPTIONS`). `grok_cli` always counts as remote.
+- `grok` joins the test sandbox's denylist; `GROK_HOME` is sealed to the scratch home; `XAI_*`, `GROK_AUTH_*`,
+  `GROK_OIDC_*` and `GROK_CLI_CHAT_PROXY_BASE_URL` are sealed secrets. Tests use `tests/fixtures/fake_grok.py`.
+- README documents the API-key route (`kind: openai`, `https://api.grok.com/v1`, `XAI_API_KEY`).
+- No live call yet (D99).
+
 ## S4 Copilot backend - 2026-12-20 (no HARNESS_VERSION change: no prompt bytes)
 
 `kind: copilot` uses GitHub Copilot through GitHub's official Python SDK (`microsoft-copilot-sdk`, the new optional

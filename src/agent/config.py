@@ -12,8 +12,7 @@ from .github.policy import GithubPolicy
 
 
 SMALL_FILL_RATIO = 0.5
-PLAN_KINDS = frozenset({"claude_cli", "copilot"})
-CLI_KINDS = frozenset({"claude_cli"})
+PLAN_KINDS = frozenset({"claude_cli", "copilot", "grok_cli"})
 MECHANISMS = ("compact_prompt", "evidence_pins", "stuck_patterns", "escape_check",
             "code_out_of_json", "progress_file", "evaluator_pass", "send_tool_list", "edit_first", "compute_first",
             "write_diff", "repeat_note", "calc_tool")
@@ -55,8 +54,19 @@ class ClaudeCliOptions(_Section):
     read_idle_s: float = 180.0
 
 
+class GrokCliOptions(_Section):
+    command: str | list[str] | None = None
+    grok_home: str | None = None
+    grok_telemetry: bool = False
+    read_idle_s: float = 180.0
+
+
+CLI_OPTIONS: dict[str, type[_Section]] = {"claude_cli": ClaudeCliOptions, "grok_cli": GrokCliOptions}
+CLI_KINDS = frozenset(CLI_OPTIONS)
+
+
 class BackendConfig(_Section):
-    kind: Literal["anthropic", "ollama", "openai", "mock", "claude_cli", "copilot"]
+    kind: Literal["anthropic", "ollama", "openai", "mock", "claude_cli", "copilot", "grok_cli"]
     model: str
     endpoint: str | None = None
     base_url: str | None = None
@@ -104,23 +114,28 @@ class BackendConfig(_Section):
     observation_tokens: int | None = None
     assumed_tokens_per_sec: float = 5.0
     claude_cli: ClaudeCliOptions | None = None
+    grok_cli: GrokCliOptions | None = None
 
     @classmethod
     def _fold(cls, data):
-        if not (isinstance(data, dict) and data.get("kind") in CLI_KINDS):
+        kind = data.get("kind") if isinstance(data, dict) else None
+        if kind not in CLI_KINDS:
             return data
-        flat = {k: data[k] for k in ClaudeCliOptions.model_fields if k in data}
-        nested = data.get("claude_cli") or {}
+        if kind == "grok_cli":
+            data = {"model": "auto", **data}
+        flat = {k: data[k] for k in CLI_OPTIONS[kind].model_fields if k in data}
+        nested = data.get(kind) or {}
         if isinstance(nested, BaseModel):
             nested = nested.model_dump(exclude_unset=True)
-        return {**{k: v for k, v in data.items() if k not in flat}, "claude_cli": {**flat, **nested}}
+        return {**{k: v for k, v in data.items() if k not in flat}, kind: {**flat, **nested}}
 
     @model_validator(mode="after")
     def _coherent(self):
         if self.auth == "siwc" and (self.api_mode != "responses" or self.api_key_env):
             raise ValueError("auth: siwc needs api_mode: responses and no api_key_env")
-        if self.claude_cli is not None and self.kind not in CLI_KINDS:
-            raise ValueError(f"claude_cli: settings belong to kind: claude_cli, not kind: {self.kind}")
+        for k in CLI_OPTIONS:
+            if getattr(self, k) is not None and self.kind != k:
+                raise ValueError(f"{k}: settings belong to kind: {k}, not kind: {self.kind}")
         return self
 
     @property
