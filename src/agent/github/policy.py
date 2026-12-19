@@ -7,7 +7,7 @@ from typing import Literal
 @dataclass(frozen=True)
 class GithubPolicy:
     mode: Literal["auto", "manual", "plan"] = "auto"
-    merge: Literal["off"] = "off"
+    merge: Literal["never", "ask", "when-green"] = "when-green"
 
     @property
     def plan_first(self) -> bool:

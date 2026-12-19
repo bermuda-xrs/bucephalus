@@ -26,8 +26,15 @@ def watch(ctx, task_id: str, branch: str, client, sleep=time.sleep, clock=time.m
         sleep(cfg.check_interval_s)
 
 
+def _watch_then_merge(ctx, task_id: str, branch: str, client, sleep) -> None:
+    from . import merge
+
+    watch(ctx, task_id, branch, client, sleep)
+    merge.after_checks(ctx, task_id, client)
+
+
 def start_watcher(ctx, task_id: str, branch: str, client, sleep=time.sleep) -> threading.Thread:
-    t = threading.Thread(target=watch, args=(ctx, task_id, branch, client, sleep), daemon=True,
+    t = threading.Thread(target=_watch_then_merge, args=(ctx, task_id, branch, client, sleep), daemon=True,
                          name=f"bucephalus-checks-{task_id}")
     t.start()
     return t

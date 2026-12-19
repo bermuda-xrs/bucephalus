@@ -46,11 +46,14 @@ def schedules(ctx) -> dict:
 
 def channels(ctx) -> dict:
     from ..channel.telegram import allowed_senders, recent_drops
+    from ..github.intake import listed
 
     tg = ctx.config.channels.telegram
     return {"telegram": {"enabled": tg.enabled, "allowed_senders": list(tg.allowed_senders)},
             "allowed": allowed_senders(ctx.conn, tg),
-            "drops": recent_drops(ctx.conn, limit=50)}
+            "drops": recent_drops(ctx.conn, limit=50),
+            "github": {"merge": ctx.config.github.policy.merge,
+                       "lists": {lst: listed(ctx.conn, lst) for lst in ("trigger", "merge")}}}
 
 
 SWEEP_MAX_AGE_S = 30.0

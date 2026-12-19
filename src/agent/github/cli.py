@@ -45,7 +45,7 @@ def cmd_github(ctx, args, console) -> int:
     if args.action == "list":
         for lst in intake.LISTS:
             console.print(Text(f"{lst}: {', '.join(intake.listed(ctx.conn, lst)) or 'nobody'}"))
-        console.print(Text(f"mode: {ctx.config.github.mode}; strangers notified: {ctx.config.github.notify.strangers}"))
+        console.print(Text(f"mode: {ctx.config.github.mode}; merge: {ctx.config.github.merge}; strangers notified: {ctx.config.github.notify.strangers}"))
         return 0
     if args.action == "hook":
         from ..control import webhooks

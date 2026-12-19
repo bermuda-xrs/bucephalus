@@ -274,6 +274,7 @@ class GithubNotifyConfig(_Section):
 
 class GithubConfig(_Section):
     mode: Literal["auto", "manual", "plan"] = "auto"
+    merge: Literal["never", "ask", "when-green"] = "when-green"
     bot: str = ""
     me: str = ""
     label: str = "bucephalus"
@@ -285,7 +286,7 @@ class GithubConfig(_Section):
 
     @property
     def policy(self) -> GithubPolicy:
-        return GithubPolicy(mode=self.mode)
+        return GithubPolicy(mode=self.mode, merge=self.merge)
 
 
 class UIConfig(_Section):

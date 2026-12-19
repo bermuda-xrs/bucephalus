@@ -32,6 +32,26 @@ X2 Wave C, W7. A run board can now work several items at once without two worker
 - A paused item holds no lease (`board.item_paused`); the next run puts it back with the same child (D84).
 - Board children now get the delegated child's tool policy (no memory writes).
 
+## G-M merge setting - 2026-12-19 (no HARNESS_VERSION change: no prompt bytes)
+
+`github.merge` decides whether Bucephalus merges its own pull requests: `never`, `ask` or `when-green` (the default,
+the user's decision). It runs when the checks watcher finishes (`src/agent/github/merge.py`).
+- `never`: draft PRs only; nothing is merged or asked.
+- `ask`: a `pr_merge` approval on the task, answered in the console, desktop or editor through the one approvals
+  path; `bucephalus github run` or `poll` merges it after approval.
+- `when-green` merges by itself only when every required check passed (all checks if none are required; none counts
+  as not passed), the judge's last verdict on the task is pass, branch protection allows the merge, the PR head is
+  the commit Bucephalus pushed (recorded as `head` in `pr.opened` and `pr.pushed`), the diff leaves all of `.github/`
+  alone (stricter than the spec's `.github/workflows/`: actions and CODEOWNERS also steer CI and review; GitHub must
+  list every changed file), and the human who started the task is on the
+  `merge` list and has write access, read from GitHub at merge time. Any failure falls back to `ask`, with the
+  reasons in the approval.
+- Every merge is `gh pr merge --squash --match-head-commit <head>`: never `--admin`, and an approved merge is refused
+  if the head moved since it was checked.
+- The console's Channels pane (and so the desktop app) lists, adds and removes `trigger` and `merge` logins;
+  `bucephalus github list` shows the setting. Events `pr.merged`, `pr.merge_asked`, `pr.merge_refused`.
+- The PR body's footer names the merge setting instead of "Bucephalus never merges". Open items: D96.
+
 ## Test sandbox: the suite cannot reach anything real - 2026-12-19 (no HARNESS_VERSION change: no prompt bytes)
 
 While building #85 a half-finished config change let tests start the real `claude` CLI (about four model calls went

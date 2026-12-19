@@ -8,6 +8,7 @@ from ..kernel.asks import answers, ask, consume
 from ..security.capabilities import render_preview
 from .client import Gh, Resp
 from .intake import handle, listed
+from .merge import merge
 from .pr import pr_push, pr_state
 
 POLL_EVENTS = {"IssuesEvent": "issues", "IssueCommentEvent": "issue_comment",
@@ -93,6 +94,13 @@ def run_pending(ctx, gh: Gh) -> list[dict]:
         entry = {"task_id": a.task_id, "status": "approved" if a.approved else "denied"}
         if a.approved:
             entry.update(_push(ctx, gh, load_task(ctx.conn, a.task_id), a.by or local_user(ctx.config)))
+        out.append(entry)
+    for a in answers(ctx.conn, asker="harness", question="pr_merge", origin=GITHUB):
+        consume(ctx.conn, ctx.log, a, "approved" if a.approved else "denied")
+        entry = {"task_id": a.task_id, "status": "approved" if a.approved else "denied"}
+        if a.approved:
+            entry.update(merge(ctx, a.task_id, gh, a.args.get("url", ""), a.args.get("head", ""),
+                               a.by or local_user(ctx.config), auto=False))
         out.append(entry)
     return out
 
