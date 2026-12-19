@@ -6,7 +6,7 @@ import os
 import threading
 import time
 from dataclasses import asdict, dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from ..kernel.db import chain_lock, transaction
 from ..kernel.events import EventLog
@@ -14,7 +14,9 @@ from ..kernel.integrity import IntegrityError
 
 MAX_RETURNS = 1
 _PIN = "board.spec_pinned"
-_MOVES = ("board.item_taken", "board.item_renewed", "board.item_returned", "board.item_done", "board.item_blocked")
+_MOVES = ("board.item_taken", "board.item_renewed", "board.item_returned", "board.item_done", "board.item_blocked",
+          "board.item_paused", "board.item_unpaused")
+_FINISHED = ("done", "blocked")
 
 
 class LeaseLost(RuntimeError):
@@ -55,9 +57,10 @@ def _progress(items: list[Item]) -> str:
     return "# Progress\n\n" + part("Done", ("done",)) + "\n" + part("Next", ("doing", "todo")) + "\n" + part("Blocked", ("blocked",))
 
 
-def _render(ctx, task_id: str, items: list[Item]) -> None:
+def _render(ctx, task_id: str, items: list[Item], marks: dict[str, set[str]]) -> None:
     d = run_dir(ctx, task_id)
-    rows = [{k: v for k, v in asdict(i).items() if v and k not in ("check", "worker", "until")} for i in items]
+    rows = [{k: v for k, v in {**asdict(i), "coupled": sorted(marks.get(i.id, ()))}.items()
+             if v and k not in ("check", "worker", "until")} for i in items]
     _write(d / "features.json", json.dumps(rows, indent=2))
     _write(d / "progress.md", _progress(items))
 
@@ -72,7 +75,9 @@ def _replay(conn, task_id: str, state: dict[str, Item]) -> list[Item]:
                                    "ORDER BY seq", (task_id, *_MOVES)):
         p = json.loads(raw)
         i = state.setdefault(p["item"], Item(p["item"], "", ""))
-        if etype == "board.item_taken":
+        if etype in ("board.item_paused", "board.item_unpaused"):
+            i.status = "paused" if etype == "board.item_paused" else "todo"
+        elif etype == "board.item_taken":
             i.status, i.child = "doing", p["child"]
             i.worker, i.until = p.get("worker", "main"), p.get("until", 0.0)
         elif etype == "board.item_renewed":
@@ -90,15 +95,45 @@ def _lease(ctx) -> float:
     return now() + ctx.config.limits.board_lease_seconds
 
 
+def _overlap(a: str, b: str) -> bool:
+    x, y = (PurePosixPath(os.path.normpath(p).replace(os.sep, "/")) for p in (a, b))
+    return x == y or x in y.parents or y in x.parents
+
+
+def coupling(plan) -> dict[str, set[str]]:
+    marks: dict[str, set[str]] = {s.id: set() for s in plan.steps}
+    for n, a in enumerate(plan.steps):
+        for b in plan.steps[n + 1:]:
+            if (not a.artifact_scope or not b.artifact_scope or a.id in b.depends_on or b.id in a.depends_on
+                    or any(_overlap(x, y) for x in a.artifact_scope for y in b.artifact_scope)):
+                marks[a.id].add(b.id)
+                marks[b.id].add(a.id)
+    return marks
+
+
+def _ready(its: list[Item], marks: dict[str, set[str]]) -> Item | None:
+    state = {i.id: i for i in its}
+    for n, i in enumerate(its):
+        if i.status != "todo":
+            continue
+        ties = marks.get(i.id, set())
+        earlier = {j.id for j in its[:n]} & ties
+        if all(state[j].status in _FINISHED for j in earlier) and all(
+                state[j].status not in ("doing", "paused") for j in ties if j in state):
+            return i
+    return None
+
+
 def claim(ctx, task_id: str, plan, worker: str = "main") -> Item | None:
     from ..kernel.tasks import new_task_id
 
+    marks = coupling(plan)
     with chain_lock(), transaction(ctx.conn) as w:
         its = items(w, task_id, plan)
-        free = next((i for i in its if i.status == "todo"), None) or next(
-            (i for i in its if i.status == "doing" and i.until <= now()), None)
+        free = _ready(its, marks) or next((i for i in its if i.status == "doing" and i.until <= now()), None)
         if free is not None:
-            free.status, free.child, free.worker, free.until = "doing", new_task_id(), worker, _lease(ctx)
+            child = free.child if free.status == "todo" and free.child else new_task_id()
+            free.status, free.child, free.worker, free.until = "doing", child, worker, _lease(ctx)
             log = EventLog(w)
             log.append(task_id, "board.item_taken", {"item": free.id, "child": free.child, "worker": worker, "until": free.until})
     return free
@@ -112,6 +147,14 @@ def _resume(ctx, task_id: str, plan, worker: str) -> list[Item]:
             i.until = _lease(ctx)
             log.append(task_id, "board.item_renewed", {"item": i.id, "child": i.child, "until": i.until})
     return mine
+
+
+def _unpause(ctx, task_id: str, plan) -> None:
+    with chain_lock(), transaction(ctx.conn) as w:
+        log = EventLog(w)
+        for i in items(w, task_id, plan):
+            if i.status == "paused":
+                log.append(task_id, "board.item_unpaused", {"item": i.id, "child": i.child})
 
 
 def _held(its: list[Item], child_id: str) -> Item | None:
@@ -137,13 +180,13 @@ def _settle(ctx, task_id: str, plan, item: Item, outcome: str, payload: dict) ->
         if _held(items(w, task_id, plan), item.child) is not None:
             log = EventLog(w)
             log.append(task_id, {"done": "board.item_done", "blocked": "board.item_blocked",
-                                 "returned": "board.item_returned"}[outcome],
+                                 "returned": "board.item_returned", "paused": "board.item_paused"}[outcome],
                        {"item": item.id, "child": item.child, **payload})
 
 
 def _shown(ctx, task_id: str, plan) -> list[Item]:
     its = items(ctx.conn, task_id, plan)
-    _render(ctx, task_id, its)
+    _render(ctx, task_id, its, coupling(plan))
     return its
 
 
@@ -152,8 +195,10 @@ def write_board(ctx, task, plan) -> Path:
     d.mkdir(parents=True, exist_ok=True)
     checks = "\n".join(f"- {s.id}: {s.success_criterion} — {s.intent}" for s in plan.steps)
     _write(d / "spec.md", f"# {plan.objective}\n\n## Done checks\n{checks}\n")
-    _render(ctx, task.id, [Item(s.id, s.intent, s.success_criterion) for s in plan.steps])
-    ctx.log.append(task.id, "board.written", {"run": str(d), "items": len(plan.steps)})
+    marks = coupling(plan)
+    _render(ctx, task.id, [Item(s.id, s.intent, s.success_criterion) for s in plan.steps], marks)
+    ctx.log.append(task.id, "board.written", {"run": str(d), "items": len(plan.steps),
+                                              "independent": sorted(k for k, v in marks.items() if not v)})
     return d
 
 
@@ -207,76 +252,233 @@ def _work(ctx, child_id: str):
     return run_task(ctx, child_id)
 
 
-def _child(ctx, task, item: Item, spec: str):
-    from ..kernel.tasks import create_task, load_task
-    from ..kernel.types import Budget, TaskContract
+def _existing(ctx, child_id: str | None):
+    from ..kernel.tasks import load_task
 
     try:
-        return load_task(ctx.conn, item.child)
+        return load_task(ctx.conn, child_id) if child_id else None
     except KeyError:
-        pass
+        return None
+
+
+def _delegate(ctx, task, plan, item: Item, spec: str, branch: str | None):
+    from ..delegate.contracts import SubtaskPlan, run_delegated
+    from ..kernel.types import Budget
+
+    step = plan.step(item.id)
     goal = (f"{spec}\nWork only this item of the run board, then give your final answer.\n"
             f"Item {item.id}: {item.title}\nIts done check: {item.check}")
-    budget = Budget(usd=task.budget.usd, seconds=int(task.budget.remaining_seconds()))
-    return create_task(ctx.conn, ctx.log, TaskContract(goal=goal, success_criterion=item.check,
-                                                       artifact_scope=task.contract.artifact_scope),
-                       budget, parent_id=task.id, task_id=item.child)
+    sub = SubtaskPlan(goal=goal, success_criterion=item.check, planned=True,
+                      budget=Budget(usd=task.budget.usd, seconds=int(task.budget.remaining_seconds())),
+                      artifact_scope=list(step.artifact_scope) if step else [])
+    ran = {}
+
+    def run(c, cid):
+        ran["r"] = _work(c, cid)
+        return ran["r"]
+
+    run_delegated(ctx, task, sub, child_id=item.child, start=branch or "HEAD", run=run)
+    return ran["r"]
 
 
-# ponytail: one fresh child session per item; a session spanning N items (to share the prompt cache) is the upgrade
-def run_board(ctx, task_id: str, worker: str = "main"):
-    from ..execute.loop import TaskResult, open_run
-    from ..kernel.tasks import load_task, set_status, spend
+def _merge(ctx, task, item: Item, child, branch: str) -> None:
+    from ..gitmode import merge_into
+
+    row = ctx.conn.execute("SELECT json_extract(payload_json, '$.sha') FROM events WHERE task_id=? AND "
+                           "type='git.committed' ORDER BY seq DESC LIMIT 1", (child.id,)).fetchone()
+    if row is None:
+        return
+    sha = merge_into(ctx.config.root, branch, row[0], f"bucephalus {task.id}: item {item.id}")
+    ctx.log.append(task.id, "board.item_merged", {"item": item.id, "child": child.id, "sha": sha})
+
+
+def _cycle(ctx, task, plan, item: Item, spec: str, branch: str | None):
+    from ..delegate.contracts import DelegationRefused
+    from ..gitmode import GitModeError
+    from ..kernel.tasks import spend
     from ..kernel.types import TaskStatus
-    from .planner import verify_plan_pin
 
-    task = load_task(ctx.conn, task_id)
-    open_run(ctx, task)
-    n = 0
-    try:
-        plan = verify_plan_pin(ctx, task)
-        orphans = _resume(ctx, task.id, plan, worker)
-        while True:
-            spec = verify_spec_pin(ctx, task)
-            its = items(ctx.conn, task.id, plan)
-            if not any(i.status in ("todo", "doing") for i in its):
-                break
-            if task.budget.exhausted():
-                set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "budget_exhausted")
-                return TaskResult(task.id, "budget_exhausted", _progress(its), n)
-            item = orphans.pop(0) if orphans else claim(ctx, task.id, plan, worker)
-            if item is None:
-                return TaskResult(task.id, "running", _progress(its), n, "other workers hold the rest of the board")
-            _shown(ctx, task.id, plan)
-            child = _child(ctx, task, item, spec)
-            if child.status not in (TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.HALTED):
-                before = child.budget.spent_seconds
-                r = _work(ctx, child.id)
-                child = load_task(ctx.conn, child.id)
-                spend(ctx.conn, ctx.log, task, seconds=child.budget.spent_seconds - before)
-                if r.status == "lease_lost":
-                    continue
-                if r.status == "paused":
-                    set_status(ctx.conn, ctx.log, task, TaskStatus.PAUSED, r.reason)
-                    return TaskResult(task.id, "paused", None, n, r.reason, r.approval_id)
-            ok = child.status == TaskStatus.DONE
-            why = None if ok else _judged_out(ctx, child.id)
+    child = _existing(ctx, item.child)
+    if child is None or child.status not in (TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.HALTED):
+        before = child.budget.spent_seconds if child else 0.0
+        try:
+            r = _delegate(ctx, task, plan, item, spec, branch)
+        except DelegationRefused as e:
+            _settle(ctx, task.id, plan, item, "blocked", {"note": str(e)[:500]})
+            return "settled", None
+        child = _existing(ctx, item.child)
+        spend(ctx.conn, ctx.log, task, seconds=child.budget.spent_seconds - before)
+        if r.status == "lease_lost":
+            return "lost", None
+        if r.status == "paused":
+            _settle(ctx, task.id, plan, item, "paused", {"reason": str(r.reason)[:300]})
+            return "paused", r
+    ok = child.status == TaskStatus.DONE
+    why = None if ok else _judged_out(ctx, child.id)
+    if ok and branch and _held(items(ctx.conn, task.id, plan), item.child) is not None:
+        try:
+            _merge(ctx, task, item, child, branch)
+        except (GitModeError, OSError) as e:
+            ok, why = False, str(e)[:500]
+    if why and item.returns < MAX_RETURNS:
+        _settle(ctx, task.id, plan, item, "returned", {"reasons": why})
+    elif ok:
+        _settle(ctx, task.id, plan, item, "done", {})
+    else:
+        _settle(ctx, task.id, plan, item, "blocked", {"note": why or f"task {child.id} {child.status.value}"})
+    return "settled", None
+
+
+def _work_items(ctx, task_id: str, plan, worker: str, branch: str | None, idle=None, settled=None):
+    from ..kernel.tasks import load_task
+
+    held, n, paused = _resume(ctx, task_id, plan, worker), 0, None
+    while True:
+        task = load_task(ctx.conn, task_id)
+        spec = verify_spec_pin(ctx, task)
+        if not any(i.status in ("todo", "doing") for i in items(ctx.conn, task_id, plan)):
+            return "drained", n, paused
+        if task.budget.exhausted():
+            return "budget", n, paused
+        item = held.pop(0) if held else claim(ctx, task_id, plan, worker)
+        if item is None:
+            if idle is not None and idle():
+                continue
+            return "running", n, paused
+        _shown(ctx, task_id, plan)
+        how, r = _cycle(ctx, task, plan, item, spec, branch)
+        if how == "lost":
+            continue
+        if how == "paused":
+            paused = r
+            if idle is None:
+                return "paused", n, paused
+        else:
             n += 1
-            if why and item.returns < MAX_RETURNS:
-                _settle(ctx, task.id, plan, item, "returned", {"reasons": why})
-            elif ok:
-                _settle(ctx, task.id, plan, item, "done", {})
-            else:
-                _settle(ctx, task.id, plan, item, "blocked",
-                        {"note": why or f"task {child.id} {child.status.value}"})
-            _shown(ctx, task.id, plan)
-    except IntegrityError:
-        set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "integrity_halt")
-        raise
+        _shown(ctx, task_id, plan)
+        if settled is not None:
+            settled()
+
+
+def _worker_lock(ctx, task_id: str, worker: str):
+    from ..runlock import RunLock
+
+    name = hashlib.sha256(worker.encode()).hexdigest()[:16]
+    return RunLock(ctx.config.resolve_state("boardworkers") / f"{task_id}.{name}.lock", label=f"board worker {worker!r}")
+
+
+def _worker_ctx(ctx, task_id: str):
+    from ..context import AgentContext
+
+    c = AgentContext(ctx.config, backends=ctx.backends)
+    for name, verifier in ctx.mesh.registry.items():
+        c.mesh.registry.setdefault(name, verifier)
+    if (policy := ctx._tool_policy.get(task_id)) is not None:
+        c.restrict_tools(task_id, policy)
+    return c
+
+
+def _fan_out(ctx, task_id: str, plan, worker: str, branch: str | None, cap: int) -> list[tuple]:
+    ids = [f"{worker}/{k}" for k in range(1, cap + 1)]
+    wake, stop, outs, errors = threading.Condition(), threading.Event(), [], []
+
+    def settled():
+        with wake:
+            wake.notify_all()
+
+    def idle(c) -> bool:
+        if stop.is_set() or not any(i.status == "doing" and i.worker in ids for i in items(c.conn, task_id, plan)):
+            return False
+        with wake:
+            wake.wait(0.5)
+        return True
+
+    def run(wid):
+        try:
+            c = _worker_ctx(ctx, task_id)
+        except BaseException as e:  # noqa: BLE001
+            errors.append(e)
+            stop.set()
+            return
+        try:
+            with _worker_lock(c, task_id, wid):
+                outs.append(_work_items(c, task_id, plan, wid, branch, lambda: idle(c), settled))
+        except BaseException as e:  # noqa: BLE001
+            errors.append(e)
+            stop.set()
+        finally:
+            c.close()
+            settled()
+
+    phase, ctx.phase = ctx.phase, "plan"
+    try:
+        threads = [threading.Thread(target=run, args=(wid,), name=f"board-{wid}") for wid in ids]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        ctx.phase = phase
+    if errors:
+        raise errors[0]
+    return outs
+
+
+def _run_branch(ctx, task) -> str | None:
+    if not ctx.config.git_mode:
+        return None
+    from ..gitmode import GitModeError, open_branch
+
+    try:
+        return open_branch(ctx.config.root, f"bucephalus/{task.id}")
+    except (GitModeError, OSError) as e:
+        ctx.log.append(task.id, "git.skipped", {"why": str(e)[:300]})
+        return None
+
+
+def _finish(ctx, task_id: str, plan, outs: list[tuple]):
+    from ..execute.loop import TaskResult
+    from ..kernel.tasks import load_task, set_status
+    from ..kernel.types import TaskStatus
+
+    task, its = load_task(ctx.conn, task_id), _shown(ctx, task_id, plan)
+    n = sum(o[1] for o in outs)
+    paused = next((o[2] for o in outs if o[2] is not None), None)
+    if paused is not None:
+        set_status(ctx.conn, ctx.log, task, TaskStatus.PAUSED, paused.reason)
+        return TaskResult(task.id, "paused", None, n, paused.reason, paused.approval_id)
+    if any(o[0] == "budget" for o in outs):
+        set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "budget_exhausted")
+        return TaskResult(task.id, "budget_exhausted", _progress(its), n)
+    if any(i.status in ("todo", "doing", "paused") for i in its):
+        return TaskResult(task.id, "running", _progress(its), n, "other workers hold the rest of the board")
     blocked = any(i.status == "blocked" for i in its)
     set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED if blocked else TaskStatus.DONE,
                "blocked items" if blocked else "")
     return TaskResult(task.id, "failed" if blocked else "done", _progress(its), n)
+
+
+# ponytail: one fresh child session per item; a session spanning N items (to share the prompt cache) is the upgrade
+def run_board(ctx, task_id: str, worker: str = "main"):
+    from ..execute.loop import open_run
+    from ..kernel.tasks import load_task, set_status
+    from ..kernel.types import TaskStatus
+    from .planner import verify_plan_pin
+
+    with _worker_lock(ctx, task_id, worker):
+        task = load_task(ctx.conn, task_id)
+        open_run(ctx, task)
+        try:
+            plan = verify_plan_pin(ctx, task)
+            _unpause(ctx, task.id, plan)
+            branch = _run_branch(ctx, task)
+            cap = max(1, ctx.config.limits.board_workers)
+            outs = ([_work_items(ctx, task.id, plan, worker, branch)] if cap == 1
+                    else _fan_out(ctx, task.id, plan, worker, branch, cap))
+        except IntegrityError:
+            set_status(ctx.conn, ctx.log, load_task(ctx.conn, task_id), TaskStatus.FAILED, "integrity_halt")
+            raise
+        return _finish(ctx, task.id, plan, outs)
 
 
 def unfinished(conn) -> list[str]:

@@ -118,6 +118,36 @@ def add_worktree(root, name: str, branch: str, start: str = "HEAD") -> tuple[Pat
     return path, os.path.relpath(Path(root).resolve(), top), identity(path)
 
 
+def open_branch(root, branch: str) -> str | None:
+    top = toplevel(root)
+    if top is None or not git(top, "rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip():
+        return None
+    git(top, "update-ref", f"refs/heads/{branch}", "HEAD", "", check=False)
+    return branch
+
+
+class MergeConflict(GitModeError):
+    pass
+
+
+def merge_into(root, branch: str, source: str, message: str) -> str:
+    top = toplevel(root)
+    if top is None:
+        raise GitModeError(f"{root} is not inside a git repository")
+    for _ in range(5):
+        tip = git(top, "rev-parse", "--verify", f"refs/heads/{branch}").stdout.strip()
+        r = git(top, "merge-tree", "--write-tree", "--name-only", "--no-messages", tip, source, check=False)
+        if r.returncode == 1:
+            files = [f for f in r.stdout.splitlines()[1:] if f.strip()]
+            raise MergeConflict("conflict with the run branch in " + (", ".join(files[:10]) or "unknown files"))
+        if r.returncode != 0:
+            raise GitModeError(f"git merge-tree failed: {(r.stderr or r.stdout).strip()[:300]}")
+        sha = git(top, "commit-tree", r.stdout.split()[0], "-p", tip, "-p", source, "-m", message).stdout.strip()
+        if git(top, "update-ref", f"refs/heads/{branch}", sha, tip, check=False).returncode == 0:
+            return sha
+    raise GitModeError(f"{branch} kept moving during the merge")
+
+
 def task_branch_where(ctx, task) -> tuple[dict | None, str, list[str]]:
     row = ctx.conn.execute("SELECT payload_json FROM events WHERE task_id=? AND type='git.worktree'", (task.id,)).fetchone()
     wt = json.loads(row[0]) if row else None

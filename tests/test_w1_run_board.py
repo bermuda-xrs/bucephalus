@@ -17,7 +17,8 @@ from conftest import make_config
 
 def _board(ctx, task, n=3):
     plan = Plan(objective="build three things", steps=[
-        PlanStep(id=str(i), intent=f"item {i}", success_criterion="always_pass") for i in range(1, n + 1)
+        PlanStep(id=str(i), intent=f"item {i}", success_criterion="always_pass", artifact_scope=[f"work/{i}"])
+        for i in range(1, n + 1)
     ]).seal()
     board.write_board(ctx, task, plan)
     approve_plan(ctx, task, plan)
@@ -59,10 +60,10 @@ def test_kill_mid_cycle_and_resume_loses_and_duplicates_nothing(ctx, task, monke
     _finals(ctx, 3)
     real_render, calls = board._render, {"n": 0}
 
-    def killed_after_commit(c, tid, its):
+    def killed_after_commit(c, tid, its, *marks):
         if [i.status for i in its] == ["done", "done", "todo"]:
             raise KeyboardInterrupt("killed")
-        real_render(c, tid, its)
+        real_render(c, tid, its, *marks)
 
     monkeypatch.setattr(board, "_render", killed_after_commit)
     with pytest.raises(KeyboardInterrupt):
@@ -120,15 +121,15 @@ def test_two_claimers_on_one_board_never_take_the_same_item(ctx, task, tmp_path)
 def test_a_crash_between_claim_and_child_start_resumes_the_claimed_item(ctx, task, monkeypatch):
     _board(ctx, task)
     _finals(ctx, 3)
-    real_child = board._child
+    real_delegate = board._delegate
 
     def die(*a):
         raise KeyboardInterrupt("killed")
 
-    monkeypatch.setattr(board, "_child", die)
+    monkeypatch.setattr(board, "_delegate", die)
     with pytest.raises(KeyboardInterrupt):
         run_task(ctx, task.id)
-    monkeypatch.setattr(board, "_child", real_child)
+    monkeypatch.setattr(board, "_delegate", real_delegate)
     assert _state(ctx, task) == ["doing", "todo", "todo"] and _children(ctx, task) == []
     assert run_task(ctx, task.id).status == "done"
     taken = [json.loads(p) for (p,) in ctx.conn.execute(
