@@ -405,7 +405,8 @@ src/agent/
   kernel/      M1  event log, hash chain, anchor, receipts, task graph
   instrument/  M2  cost math, per-call telemetry, reports
   ledger/      M3  artifacts by reference, cache-stable prefix, compaction
-  models/      M4  anthropic + ollama + openai-compatible + mock backends; local server control
+  models/      M4  anthropic, ollama, openai-compatible (API key or ChatGPT plan), claude_cli (Claude plan),
+                   copilot (GitHub Copilot plan, official SDK) and mock backends; local server control
   execute/     M4/M5 the loop, tools, sandbox, code-as-action + tool bridge
   router/      M6  allowlist routing
   assure/      M7/M8.3 verifiers, ratchet, out-of-band monitor

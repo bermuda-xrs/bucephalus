@@ -5,6 +5,7 @@ from .anthropic import AnthropicBackend
 from .base import Backend
 from .chatgpt import ChatGPTBackend
 from .claude_cli import ClaudeCliBackend
+from .copilot import CopilotBackend
 from .mock import MockBackend
 from .ollama import OllamaBackend
 from .openai_compat import OpenAICompatibleBackend
@@ -19,6 +20,8 @@ def build_backend(name: str, cfg: BackendConfig) -> Backend:
         return (ChatGPTBackend if cfg.auth == "siwc" else OpenAICompatibleBackend)(name, cfg)  # type: ignore[return-value]
     if cfg.kind == "claude_cli":
         return ClaudeCliBackend(name, cfg)  # type: ignore[return-value]
+    if cfg.kind == "copilot":
+        return CopilotBackend(name, cfg)  # type: ignore[return-value]
     if cfg.kind == "mock":
         return MockBackend(name, cfg)  # type: ignore[return-value]
     raise ValueError(f"unknown backend kind {cfg.kind!r}")
