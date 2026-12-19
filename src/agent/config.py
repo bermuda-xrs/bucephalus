@@ -13,6 +13,7 @@ from .github.policy import GithubPolicy
 
 SMALL_FILL_RATIO = 0.5
 PLAN_KINDS = frozenset({"claude_cli"})
+CLI_KINDS = frozenset({"claude_cli"})
 MECHANISMS = ("compact_prompt", "evidence_pins", "stuck_patterns", "escape_check",
             "code_out_of_json", "progress_file", "evaluator_pass", "send_tool_list", "edit_first", "compute_first",
             "write_diff", "repeat_note", "calc_tool")
@@ -106,7 +107,7 @@ class BackendConfig(_Section):
 
     @classmethod
     def _fold(cls, data):
-        if not (isinstance(data, dict) and data.get("kind") == "claude_cli"):
+        if not (isinstance(data, dict) and data.get("kind") in CLI_KINDS):
             return data
         flat = {k: data[k] for k in ClaudeCliOptions.model_fields if k in data}
         nested = data.get("claude_cli") or {}
@@ -118,7 +119,7 @@ class BackendConfig(_Section):
     def _coherent(self):
         if self.auth == "siwc" and (self.api_mode != "responses" or self.api_key_env):
             raise ValueError("auth: siwc needs api_mode: responses and no api_key_env")
-        if self.claude_cli is not None and self.kind != "claude_cli":
+        if self.claude_cli is not None and self.kind not in CLI_KINDS:
             raise ValueError(f"claude_cli: settings belong to kind: claude_cli, not kind: {self.kind}")
         return self
 
