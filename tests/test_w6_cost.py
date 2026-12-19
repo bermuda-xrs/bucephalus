@@ -163,11 +163,13 @@ def test_two_board_children_together_cannot_spend_past_the_run_cap(ctx, workspac
     cap = each * 2.5
     root = _task(ctx, usd=cap)
     plan = Plan(objective="two things", steps=[
-        PlanStep(id=str(i), intent=f"item {i}", success_criterion="always_pass") for i in (1, 2)]).seal()
+        PlanStep(id=str(i), intent=f"item {i}", success_criterion="always_pass", artifact_scope=[f"work/{i}"])
+        for i in (1, 2)]).seal()
     board.write_board(ctx, root, plan)
     approve_plan(ctx, root, plan)
-    spec = board.verify_spec_pin(ctx, root)
-    children = [board._child(ctx, root, board.claim(ctx, root.id, plan), spec) for _ in range(2)]  # noqa: SLF001
+    children = [create_task(ctx.conn, ctx.log, TaskContract(goal=f"item {i.id}", artifact_scope=["work"]),
+                            Budget(usd=cap, seconds=600), parent_id=root.id, task_id=i.child)
+                for i in (board.claim(ctx, root.id, plan), board.claim(ctx, root.id, plan))]
     for c in children:
         run_task(ctx, c.id)
     assert run_ledger(ctx.conn, root.id)["api_usd"] <= cap + each

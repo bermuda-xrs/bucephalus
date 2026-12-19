@@ -20,7 +20,7 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D89 | open: W2 recall is built; its needle and cache-hit measurement waits for the user |
 | D86 | open: G-A and G-H local part built; the desktop does not offer the PR, and the progress and verdict paths wait on W1 and W5 |
 | D85 | known: a plan-limit switch lasts for the process; a subscription run has no token cap yet |
-| D84 | known: the run board's limits (one session per item; statuses unpinned) |
+| D84 | known: the run board's limits (one session per item; parallel workers are threads in one process) |
 | D91 | open: G-B and G-N built against fakes; no live GitHub call yet, and the tunnel is the user's |
 | D92 | known: the arsenal's limits (items cannot import items; fixed decay floor) |
 | D94 | known: editors get no diffs over ACP; review in the editor's source control |
@@ -495,11 +495,24 @@ share after call 1 is above 80% and no call shows extra turns, the admission rel
 - Claims carry a worker id and a lease (`limits.board_lease_seconds`, default 900). The holder renews at each child
   step, so one step longer than the lease (a slow local model, a long command) lets another worker take the item
   over; the old child halts at its next step, so up to one step's work is done twice.
-- A worker id stands for one live worker: `run_board` resumes its own `doing` items at once. Two processes started
-  with the same id (the default is `main`) on one board would both work them; Wave C must pass distinct ids.
+- A worker id stands for one live worker: `run_board` holds a lock file per board and id (released when the process
+  dies), so a second live worker with the same id is refused (`RunLockBusy`), and resumes its own `doing` items at
+  once (W7). Parallel workers are `<id>/1` .. `<id>/<board_workers>`.
 - A worker with nothing to claim while others hold live items returns `running` and does not wait; an item whose
   holder dies is taken over only by the next `run_board` call after its lease runs out (the supervisor's `run_due`).
-- A paused item keeps its lease running; once it expires another worker takes it over with a fresh child.
+- A paused item holds no lease (`board.item_paused`); the next `run_board` puts it back to `todo` with the same child,
+  so the approval still applies (W7).
+- W7 parallel workers are threads in the planner's process, each with its own `AgentContext` but sharing the backend
+  objects; workers in other processes are not started. A worker with nothing claimable waits while a sibling holds an
+  item; it does not wait for workers in other processes.
+- Coupling comes from the plan: steps whose `artifact_scope` overlap, a step with no scope of its own, or a
+  `depends_on` pair. A step that writes outside its declared scope is refused by the gate, so the planner's scopes are
+  the contract; a plan with no per-step scopes runs fully in turn.
+- The merge into the run branch is `git merge-tree --write-tree` (git 2.38 or later) and a compare-and-swap
+  `update-ref`; worker worktrees are not removed after the merge, and the run branch is not checked out anywhere.
+- Seconds spent by parallel workers add up in the run's `spent_seconds`, so a run budget in seconds is work time, not
+  wall time. The run's money total still comes from `calls` only.
+- Board children get the delegated child's tool policy (no `memory_write`, `memory_consolidate`).
 - A kill between a child's spend and its board update under-charges the parent's budget by that child's last stretch.
 - `progress.md` is not yet mirrored into a draft PR (G-A).
 

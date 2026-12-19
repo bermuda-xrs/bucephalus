@@ -16,7 +16,8 @@ from conftest import make_config
 
 def _board(ctx, task, n=3):
     plan = Plan(objective="build things", steps=[
-        PlanStep(id=str(i), intent=f"item {i}", success_criterion="always_pass") for i in range(1, n + 1)
+        PlanStep(id=str(i), intent=f"item {i}", success_criterion="always_pass", artifact_scope=[f"work/{i}"])
+        for i in range(1, n + 1)
     ]).seal()
     board.write_board(ctx, task, plan)
     approve_plan(ctx, task, plan)

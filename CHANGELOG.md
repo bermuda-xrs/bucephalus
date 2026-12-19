@@ -26,6 +26,28 @@ what still stands between here and a first iteration.
 - `copilot` joins the test sandbox's real-program denylist; `COPILOT_*` and `GITHUB_COPILOT_*` are sealed.
 - No live call yet (D97).
 
+## W7 planner and workers: independent board items run in parallel - 2026-12-19 (no HARNESS_VERSION change: no prompt bytes)
+
+X2 Wave C, W7. A run board can now work several items at once without two workers touching the same files.
+
+- The planner marks each pair of items coupled when their step scopes overlap, either step has no scope of its own, or
+  one `depends_on` the other (`board.coupling`); features.json shows `coupled` and `board.written` lists the
+  independent items. A coupled item is claimed only after the coupled items before it are finished and while none is
+  being worked, so coupled items run in plan order; independent items run side by side.
+- `limits.board_workers` caps the workers (code default 1; config.yaml 3). Above 1 the planner starts that many worker
+  threads, each with its own id (`<id>/1` ..), its own `AgentContext` and a lock file per board and id; a second live
+  worker with one id is refused. While they run, the planner's own context is in the read-only plan phase, so it
+  cannot edit code. The run total from `calls` stays the only money cap.
+- Each item goes through `run_delegated` (`SubtaskPlan.planned`: the approved plan replaces the isolation and schema
+  tests; depth, scope, check and budget are still checked) with the step's own scope, which may narrow but never widen
+  the run's: a wider step is blocked. In git mode the worker's worktree starts from the run branch
+  `bucephalus/<run>`.
+- A child that passed its checks, the judge included, is merged into the run branch (`gitmode.merge_into`:
+  `git merge-tree`, then a compare-and-swap `update-ref`; `board.item_merged`). A judge fail never merges; a conflict
+  sends the item back like a judge fail.
+- A paused item holds no lease (`board.item_paused`); the next run puts it back with the same child (D84).
+- Board children now get the delegated child's tool policy (no memory writes).
+
 ## G-M merge setting - 2026-12-19 (no HARNESS_VERSION change: no prompt bytes)
 
 `github.merge` decides whether Bucephalus merges its own pull requests: `never`, `ask` or `when-green` (the default,
