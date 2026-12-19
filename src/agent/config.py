@@ -13,6 +13,7 @@ from .github.policy import GithubPolicy
 
 SMALL_FILL_RATIO = 0.5
 PLAN_KINDS = frozenset({"claude_cli"})
+CLI_KINDS = frozenset({"claude_cli"})
 MECHANISMS = ("compact_prompt", "evidence_pins", "stuck_patterns", "escape_check",
             "code_out_of_json", "progress_file", "evaluator_pass", "send_tool_list", "edit_first", "compute_first",
             "write_diff", "repeat_note", "calc_tool")
@@ -25,10 +26,15 @@ class _Section(BaseModel):
     @model_validator(mode="wrap")
     @classmethod
     def _note_unknown(cls, data, handler):
+        data = cls._fold(data)
         unknown = [k for k in data if k not in cls.model_fields] if isinstance(data, dict) else []
         m = handler({k: v for k, v in data.items() if k not in unknown} if unknown else data)
         m._unknown = [str(k) for k in unknown]
         return m
+
+    @classmethod
+    def _fold(cls, data):
+        return data
 
 
 def ignored_keys(m: BaseModel, path: str = "") -> list[str]:
@@ -40,6 +46,13 @@ def ignored_keys(m: BaseModel, path: str = "") -> list[str]:
             if isinstance(x, BaseModel):
                 out += ignored_keys(x, f"{path}{name}." + ("" if key is None else f"{key}."))
     return out
+
+
+class ClaudeCliOptions(_Section):
+    command: str | list[str] | None = None
+    config_dir: str | None = None
+    claude_telemetry: bool = False
+    read_idle_s: float = 180.0
 
 
 class BackendConfig(_Section):
@@ -90,16 +103,24 @@ class BackendConfig(_Section):
     calc_tool: bool = False
     observation_tokens: int | None = None
     assumed_tokens_per_sec: float = 5.0
+    claude_cli: ClaudeCliOptions | None = None
 
-    command: str | list[str] | None = None
-    config_dir: str | None = None
-    claude_telemetry: bool = False
-    read_idle_s: float = 180.0
+    @classmethod
+    def _fold(cls, data):
+        if not (isinstance(data, dict) and data.get("kind") in CLI_KINDS):
+            return data
+        flat = {k: data[k] for k in ClaudeCliOptions.model_fields if k in data}
+        nested = data.get("claude_cli") or {}
+        if isinstance(nested, BaseModel):
+            nested = nested.model_dump(exclude_unset=True)
+        return {**{k: v for k, v in data.items() if k not in flat}, "claude_cli": {**flat, **nested}}
 
     @model_validator(mode="after")
-    def _siwc(self):
+    def _coherent(self):
         if self.auth == "siwc" and (self.api_mode != "responses" or self.api_key_env):
             raise ValueError("auth: siwc needs api_mode: responses and no api_key_env")
+        if self.claude_cli is not None and self.kind not in CLI_KINDS:
+            raise ValueError(f"claude_cli: settings belong to kind: claude_cli, not kind: {self.kind}")
         return self
 
     @property

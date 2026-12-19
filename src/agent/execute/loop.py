@@ -328,9 +328,7 @@ def _run_task(ctx, task_id: str) -> TaskResult:
                                 "fill_ratio": fill_ratio(ctx.config, ctx),
                                 "reason": "compaction ablated (G1 arm)"})
             elif action == "compact":
-                entries, memory, guard, builder, prefix = _session_boundary(
-                    ctx, task, entries, window, step, plan, memory, guard, builder,
-                    prefix)
+                entries = _session_boundary(ctx, task, entries, window, step, plan, memory, builder, prefix)
             elif action == "delegate":
                 entries = ctx.handle_overflow_by_delegation(task, entries)
 
@@ -1077,8 +1075,7 @@ def _flush_memory(ctx, task, builder, prefix: str, entries, step: int, plan):
                                            label="memory_flush")], {"flush": "written"}
 
 
-def _session_boundary(ctx, task, entries, window, step, plan, memory, guard, builder,
-                      prefix):
+def _session_boundary(ctx, task, entries, window, step, plan, memory, builder, prefix) -> list[LedgerEntry]:
     flushed, record = _flush_memory(ctx, task, builder, prefix, entries, step, plan)
     b = ctx.backends.get("cloud")
     entries = compact(entries, target_tokens=max(0, int(window * 0.20) - count_tokens(prefix)),
@@ -1089,7 +1086,7 @@ def _session_boundary(ctx, task, entries, window, step, plan, memory, guard, bui
         ctx.conn, task.id, "session_seed", render_tail(entries),
         join_taint(*(e.taint for e in entries)), {"step": step})
     ctx.rotate_session(task.id, seed, {**record, "step": step, "tombstoned": tombstoned}, keep=memory)
-    return entries, memory, guard, builder, prefix
+    return entries
 
 
 def _seed_record(ctx, task, entries: list[LedgerEntry], kind: str = "park_seed") -> dict:

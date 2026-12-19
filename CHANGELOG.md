@@ -10,6 +10,17 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Refactor: backend cleanup before the Copilot backend - 2026-12-19 (no HARNESS_VERSION change: no prompt bytes)
+
+- `models/openai_compat.py`: chat-completions and Responses share one `_stream` (SSE lines, stall watch, injected
+  stalls, timeouts, error wrapping); each mode keeps only its event reader (`_ChatStream`, `_ResponsesStream`) and
+  its final message. Streamed pieces, `on_chunk`, usage, raw fields and error messages are unchanged
+  (`tests/test_openai_streams.py` pins them).
+- `BackendConfig`: the Claude-CLI-only `command`, `config_dir`, `claude_telemetry`, `read_idle_s` moved to
+  `BackendConfig.claude_cli` (`ClaudeCliOptions`), set only for `kind: claude_cli`. The old flat keys still load for
+  that kind; on any other kind they are reported as ignored keys, and a `claude_cli:` section is refused.
+- `execute/loop.py`: `_session_boundary` returns only the new entries.
+
 ## Spend has one record: the `calls` table - 2026-12-19 (no HARNESS_VERSION change: no prompt bytes)
 
 - `Budget.spent_usd` is gone, with the read-modify-write in `kernel.tasks.spend` and the board's copy of each child's

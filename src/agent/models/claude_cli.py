@@ -43,8 +43,9 @@ class Overloaded(BackendError):
 
 
 def find_claude(cfg: BackendConfig) -> list[str]:
-    if cfg.command:
-        return [cfg.command] if isinstance(cfg.command, str) else list(cfg.command)
+    cmd = cfg.claude_cli.command
+    if cmd:
+        return [cmd] if isinstance(cmd, str) else list(cmd)
     usual = [Path.home() / ".local" / "bin" / "claude.exe", Path.home() / ".local" / "bin" / "claude",
              Path(os.environ.get("APPDATA", "~")) / "npm" / "claude.cmd",
              Path("/usr/local/bin/claude"), Path("/opt/homebrew/bin/claude")]
@@ -60,10 +61,10 @@ def child_env(cfg: BackendConfig) -> dict[str, str]:
     if gone:
         log.info("claude_cli: not passed to the child: %s", ", ".join(gone))
     env.update(ALWAYS)
-    if not cfg.claude_telemetry:
+    if not cfg.claude_cli.claude_telemetry:
         env.update(QUIET)
-    if cfg.config_dir:
-        env["CLAUDE_CONFIG_DIR"] = cfg.config_dir
+    if cfg.claude_cli.config_dir:
+        env["CLAUDE_CONFIG_DIR"] = cfg.claude_cli.config_dir
     return env
 
 
@@ -179,10 +180,10 @@ class ClaudeCliBackend(BackendBase):
         result, err, stop = None, None, None
         while True:
             try:
-                line = lines.get(timeout=self.cfg.read_idle_s)
+                line = lines.get(timeout=self.cfg.claude_cli.read_idle_s)
             except queue.Empty:
                 raise watch.timeout_as_stall("the claude CLI", TimeoutError(
-                    f"no output for {self.cfg.read_idle_s:g}s"), t0) from None
+                    f"no output for {self.cfg.claude_cli.read_idle_s:g}s"), t0) from None
             if line is None:
                 break
             if not line.strip():
