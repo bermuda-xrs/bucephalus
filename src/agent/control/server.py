@@ -921,10 +921,8 @@ def create_app(ctx: AgentContext) -> FastAPI:
 
         from . import webhooks
 
-        secret = request.headers.get("x-hook-secret", "")
-        github = webhooks.kind_of(ctx, name) == "github"
-        if not github:
-            await run_in_threadpool(_hook_call, webhooks.authenticate, ctx, name, secret)
+        hook, headers = webhooks.receiver(ctx, name), dict(request.headers)
+        await run_in_threadpool(_hook_call, hook.before_body, ctx, name, headers)
         declared = request.headers.get("content-length", "0")
         if not declared.isdigit() or int(declared) > webhooks.MAX_BODY:
             raise HTTPException(413, "too large")
@@ -933,10 +931,7 @@ def create_app(ctx: AgentContext) -> FastAPI:
             body += chunk
             if len(body) > webhooks.MAX_BODY:
                 raise HTTPException(413, "too large")
-        if github:
-            return await run_in_threadpool(_hook_call, webhooks.receive_github, ctx, name, dict(request.headers), body)
-        return await run_in_threadpool(_hook_call, webhooks.receive, ctx, name, secret,
-                                       request.headers.get("x-delivery-id", ""), body)
+        return await run_in_threadpool(_hook_call, hook.receive, ctx, name, headers, body)
 
     @app.get("/webhooks")
     def get_webhooks() -> dict:

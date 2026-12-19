@@ -135,6 +135,19 @@ def allowed_senders(conn, cfg) -> list[dict]:
             + [{"sender": s, "source": "console"} for s in console_allowed(conn) if s not in seen])
 
 
+def send_to_allowed(ctx, text: str) -> None:
+    cfg = ctx.config.channels.telegram
+    token = keystore.get(cfg.token_env) if cfg.enabled else None
+    if not token:
+        return
+    transport = HttpTransport(token)
+    for s in allowed_senders(ctx.conn, cfg):
+        try:
+            transport.send_message(s["sender"], text)
+        except Exception:  # noqa: BLE001, S112
+            continue
+
+
 def recent_drops(conn, limit: int = 50) -> list[dict]:
     rows = conn.execute(
         """SELECT channel, sender, reason, body_sha256, body_len, created_at
