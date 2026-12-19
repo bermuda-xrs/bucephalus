@@ -199,5 +199,5 @@ def test_one_policy_answers_every_mode_question(ctx, mode, plan_first, asks):
 
     ctx.config.github.mode = mode
     p = ctx.config.github.policy
-    assert p == GithubPolicy(mode=mode) and p.merge == "off"
+    assert p == GithubPolicy(mode=mode) and p.merge == "when-green"
     assert (p.plan_first, p.ask_each_step, p.push_asks) == (plan_first, asks, asks)

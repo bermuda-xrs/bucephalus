@@ -89,6 +89,7 @@ def test_a_finished_task_opens_a_draft_pr_and_records_its_url(ctx, task, repo, g
     ev = [json.loads(r[0]) for r in ctx.conn.execute(
         "SELECT payload_json FROM events WHERE task_id=? AND type='pr.opened'", (task.id,))]
     assert ev and ev[0]["url"] == out["url"] and ev[0]["who"]["push_approved_by"] == "alice"
+    assert ev[0]["head"] == _git(root, "rev-parse", branch)
 
 
 def test_the_push_has_no_force_and_exactly_one_refspec(ctx, task, repo, gh, monkeypatch):

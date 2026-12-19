@@ -85,3 +85,25 @@ def test_a_dropped_sender_is_offered_for_allowing(ctx, api):
 def test_the_page_offers_allow_and_revoke_through_its_routes_only():
     assert {("POST", "/channels/telegram/allow"), ("DELETE", "/channels/telegram/allow/{}")} <= _calls(UI)
     assert "allowSender" in UI and "revokeSender" in UI and "allowSender" in UI + HTML
+
+
+def test_the_console_manages_the_github_trigger_and_merge_lists(api):
+    def gh_allow(login, lst, confirm=None):
+        return api.post("/channels/github/allow", json={"login": login, "list": lst,
+                                                         "confirm": login if confirm is None else confirm})
+
+    assert gh_allow("bob", "merge", confirm="bo").status_code == 400
+    assert gh_allow("bob", "repo").status_code == 400
+    assert gh_allow("not a login!", "merge").status_code == 400
+    assert gh_allow("Bob", "merge").status_code == 200
+    assert gh_allow("carol", "trigger").status_code == 200
+    gh = api.get("/panels/channels").json()["github"]
+    assert gh["lists"] == {"trigger": ["carol"], "merge": ["bob"]} and gh["merge"] == "when-green"
+    assert api.delete("/channels/github/allow/merge/bob").status_code == 200
+    assert api.delete("/channels/github/allow/merge/bob").status_code == 404
+    assert api.get("/panels/channels").json()["github"]["lists"]["merge"] == []
+
+
+def test_the_page_offers_the_github_lists_through_their_routes_only():
+    assert {("POST", "/channels/github/allow"), ("DELETE", "/channels/github/allow/{}/{}")} <= _calls(UI)
+    assert "allowGithub" in UI and "denyGithub" in UI

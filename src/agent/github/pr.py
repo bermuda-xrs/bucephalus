@@ -18,6 +18,7 @@ NET = ("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credent
 class PrState:
     committed: bool
     url: str | None
+    head: str | None = None
 
     @property
     def offerable(self) -> bool:
@@ -27,9 +28,9 @@ class PrState:
 def pr_state(conn, task_id: str) -> PrState:
     committed = conn.execute("SELECT 1 FROM events WHERE task_id=? AND type='git.committed' LIMIT 1",
                              (task_id,)).fetchone() is not None
-    row = conn.execute("SELECT json_extract(payload_json, '$.url') FROM events WHERE task_id=? "
+    row = conn.execute("SELECT json_extract(payload_json, '$.url'), json_extract(payload_json, '$.head') FROM events WHERE task_id=? "
                        "AND type IN ('pr.opened', 'pr.pushed') ORDER BY seq DESC LIMIT 1", (task_id,)).fetchone()
-    return PrState(committed, row[0] if row else None)
+    return PrState(committed, *(row or (None, None)))
 
 
 def _section(title: str, text: str | None) -> str:
@@ -52,7 +53,7 @@ def pr_body(ctx, task, w: dict) -> str:
     body = (_section("Goal", task.contract.goal) + _section("Progress", read["progress"])
             + _section("Verdict", read["verdict"]) + _section("Checks", "\n".join(checks_run) or "none recorded")
             + _section("Cost", cost) + _section("Who", "\n".join(f"- {x}" for x in whos))
-            + "---\nOpened as a draft by Bucephalus. Bucephalus never merges.\n")
+            + f"---\nOpened as a draft by Bucephalus. Merge setting: github.merge is {ctx.config.github.policy.merge}.\n")
     return body.replace("@", "\uff20")
 
 
@@ -62,8 +63,8 @@ def pr_open(ctx, task, gh: Gh, remote: str = "origin", branch: str | None = None
 
     if is_unattended(task.origin):
         raise GitModeError(f"a {task.origin} task cannot open a pull request; only an attended task can")
-    top, default, branch, w = _checked_push(ctx, task, gh, remote, branch, local_user(ctx.config))
-    return _draft(ctx, task, gh.at(str(top)), default, branch, w)
+    top, default, branch, w, head = _checked_push(ctx, task, gh, remote, branch, local_user(ctx.config))
+    return _draft(ctx, task, gh.at(str(top)), default, branch, w, head)
 
 
 def pr_push(ctx, task, gh: Gh, remote: str = "origin", branch: str | None = None, force: bool = False,
@@ -78,18 +79,18 @@ def pr_push(ctx, task, gh: Gh, remote: str = "origin", branch: str | None = None
     if remote != "origin":
         raise GitModeError(f"pr_push pushes only to origin, not {remote!r}")
     by = approved_by or ctx.config.github.policy.auto_push_by(local_user(ctx.config))
-    top, default, branch, w = _checked_push(ctx, task, gh, remote, branch, by)
+    top, default, branch, w, head = _checked_push(ctx, task, gh, remote, branch, by)
     gh = gh.at(str(top))
     if url := gh.open_pr(branch):
-        ctx.log.append(task.id, "pr.pushed", {"url": url, "branch": branch, "who": w})
+        ctx.log.append(task.id, "pr.pushed", {"url": url, "branch": branch, "head": head, "who": w})
         out = {"url": url, "branch": branch, "who": w}
     else:
-        out = _draft(ctx, task, gh, default, branch, w)
+        out = _draft(ctx, task, gh, default, branch, w, head)
     checks.start_watcher(ctx, task.id, branch, gh)
     return out
 
 
-def _checked_push(ctx, task, gh: Gh, remote: str, branch: str | None, approved_by: str) -> tuple[Path, str, str, dict]:
+def _checked_push(ctx, task, gh: Gh, remote: str, branch: str | None, approved_by: str) -> tuple[Path, str, str, dict, str]:
     from ..who import who
 
     git = gitmode.git
@@ -119,15 +120,16 @@ def _checked_push(ctx, task, gh: Gh, remote: str, branch: str | None, approved_b
     if wf:
         raise GitModeError(f"the diff touches {', '.join(wf)}; Bucephalus never edits .github/workflows/")
     w = {**who(ctx, task), "push_approved_by": approved_by}
+    head = git(top, "rev-parse", f"refs/heads/{branch}").stdout.strip()
     git(top, *NET, "push", remote, f"refs/heads/{branch}:refs/heads/{branch}")
-    return top, default, branch, w
+    return top, default, branch, w, head
 
 
-def _draft(ctx, task, gh: Gh, default: str, branch: str, w: dict) -> dict:
+def _draft(ctx, task, gh: Gh, default: str, branch: str, w: dict, head: str) -> dict:
     title = f"bucephalus: {task.contract.goal[:72]}".replace("@", "\uff20")
     r = gh.create_draft(branch, default or "main", title, pr_body(ctx, task, w))
     url = next((ln.strip() for ln in reversed(r.stdout.splitlines()) if ln.strip().startswith("http")), None)
     if r.returncode != 0 or url is None:
         raise GitModeError(f"gh pr create failed: {(r.stderr or r.stdout).strip()[:300]}")
-    ctx.log.append(task.id, "pr.opened", {"url": url, "branch": branch, "base": default, "who": w})
+    ctx.log.append(task.id, "pr.opened", {"url": url, "branch": branch, "base": default, "head": head, "who": w})
     return {"url": url, "branch": branch, "who": w}
