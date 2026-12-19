@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+import sandbox
 from agent.config import AutonomyConfig, BackendConfig, Config, GateConfig, Limits, MechanismsConfig
 from agent.context import AgentContext
 
@@ -20,6 +21,46 @@ atexit.register(shutil.rmtree, _SCRATCH, ignore_errors=True)
 for _var, _name in (("BUCEPHALUS_DATA_DIR", "data"), ("BUCEPHALUS_CONFIG_DIR", "config")):
     os.environ[_var] = os.path.join(_SCRATCH, _name)
     os.makedirs(os.environ[_var])
+
+
+pytest_plugins = ["pytester"]
+
+
+def pytest_addoption(parser):
+    parser.addoption("--live", action="store_true", help="run the tests marked live: real services, real keys, real money")
+
+
+def pytest_configure(config):
+    for line in ("real_exe(name, ...): this test may start the named real program",
+                 "allow_port(port, ...): this test may connect to that fixed local port",
+                 "network: this test may reach the network",
+                 "live: real services with real keys; runs only with --live or BUCEPHALUS_LIVE=1"):
+        config.addinivalue_line("markers", line)
+
+
+def pytest_collection_modifyitems(config, items):
+    if sandbox.live(config):
+        return
+    skip = pytest.mark.skip(reason="live test: run with --live or BUCEPHALUS_LIVE=1")
+    for item in items:
+        if item.get_closest_marker("live") is not None:
+            item.add_marker(skip)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if hasattr(session.config, "workerinput"):
+        return
+    gone = sandbox.changed(sandbox.BEFORE, sandbox._snapshot())  # noqa: SLF001
+    if gone:
+        session.config.get_terminal_writer().line(
+            "the test run changed the real database or user folders:\n  " + "\n  ".join(gone), red=True)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+@pytest.fixture(autouse=True)
+def _sandbox(request):
+    with sandbox.guarded(request.node):
+        yield
 
 
 @pytest.fixture(autouse=True)
