@@ -109,11 +109,13 @@ class BackendConfig(_Section):
         if not (isinstance(data, dict) and data.get("kind") == "claude_cli"):
             return data
         flat = {k: data[k] for k in ClaudeCliOptions.model_fields if k in data}
-        rest = {k: v for k, v in data.items() if k not in flat}
-        return {**rest, "claude_cli": {**flat, **(data.get("claude_cli") or {})}}
+        nested = data.get("claude_cli") or {}
+        if isinstance(nested, BaseModel):
+            nested = nested.model_dump(exclude_unset=True)
+        return {**{k: v for k, v in data.items() if k not in flat}, "claude_cli": {**flat, **nested}}
 
     @model_validator(mode="after")
-    def _siwc(self):
+    def _coherent(self):
         if self.auth == "siwc" and (self.api_mode != "responses" or self.api_key_env):
             raise ValueError("auth: siwc needs api_mode: responses and no api_key_env")
         if self.claude_cli is not None and self.kind != "claude_cli":

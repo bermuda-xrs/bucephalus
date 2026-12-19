@@ -66,6 +66,13 @@ def test_old_flat_kwargs_still_build_a_claude_cli_backend():
     assert claude_cli.find_claude(b) == ["claude"] and b.claude_cli.read_idle_s == 1.0
 
 
+def test_a_built_options_object_is_accepted():
+    from agent.config import ClaudeCliOptions
+
+    b = BackendConfig(kind="claude_cli", model="sonnet", claude_cli=ClaudeCliOptions(read_idle_s=2.0))
+    assert b.claude_cli.read_idle_s == 2.0 and b.claude_cli.command is None
+
+
 def test_other_backends_cannot_carry_claude_cli_settings():
     c = load("""
 backends:
