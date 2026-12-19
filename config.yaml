@@ -106,6 +106,7 @@ limits:
   default_task_budget_seconds: 600
   max_steps: 24
   delegation_min_isolated_tokens: 1000
+  board_lease_seconds: 900
 
 local_allowlist:                    # M6 — expand only with measurements
   - summarize

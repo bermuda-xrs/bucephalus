@@ -21,6 +21,18 @@ what still stands between here and a first iteration.
   `schedule.notifications` reads the `hour` in its detail, not because `created_at` lies in the future. Older rows
   written with a future time still show at the same moment.
 
+## Run board leases: more than one worker per board - 2026-12-19 (no HARNESS_VERSION change: no prompt bytes)
+
+- `board.item_taken` now records the claiming `worker` and a lease expiry `until`; the new `board.item_renewed`
+  event extends it. `run_board(ctx, task_id, worker="main")` resumes only its own `doing` items, claims `todo`
+  items, and takes over a `doing` item only once its lease has expired, as one atomic claim with a fresh child.
+- The child renews the lease at each step boundary (when less than half is left), so no heartbeat thread runs. A
+  child whose item was taken over stops at its next step as `halted` (`lease_lost`), and done, returned and blocked
+  records are written only by the item's current holder.
+- A worker with nothing left to claim while others hold live items returns `running` and leaves the final status to
+  the last worker. `limits.board_lease_seconds` (default 900) sets the lease; `board.now()` is the one clock.
+- Closes D84's one-worker limit; what remains is listed there.
+
 ## Refactor: the tools module becomes a package - 2026-12-18 (no HARNESS_VERSION change: prompt bytes identical)
 
 - `execute/tools.py` (1,149 lines) is now `execute/tools/`: `spec.py` (`ToolSpec`, `ToolRegistry`, the familiar
