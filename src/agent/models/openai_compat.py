@@ -83,9 +83,9 @@ class OpenAICompatibleBackend(BackendBase):
         schema: dict | None = None,
         on_chunk=None,
     ) -> ModelResponse:
-        if self.cfg.api_mode == "responses":
-            return self._responses(prefix, tail, tools, max_tokens, temperature, schema, on_chunk)
         t0 = time.time()
+        if self.cfg.api_mode == "responses":
+            return self._responses(prefix, tail, tools, max_tokens, temperature, schema, on_chunk, t0)
         body: dict = {
             "model": self.model,
             "messages": [
@@ -108,107 +108,26 @@ class OpenAICompatibleBackend(BackendBase):
         if converted:
             body["tools"] = converted
 
-        watch = StallWatch(f"{self.base_url}|{self.model}")
-
-        n = next_call_index()
-        injected = injected_stall(n, watch.baseline)
-        if injected is not None:
-            raise injected
-
-        import httpx
-
-        client = self._client or httpx
-        parts: list[str] = []
-        calls: dict[int, dict] = {}
-        usage_block: dict = {}
-        finish_reason: str | None = None
-        try:
-            if injecting_timeout(n):
-                raise httpx.ReadTimeout(
-                    "INJECTED transport timeout (BUCEPHALUS_INJECT_STALL)")
-            with client.stream("POST", f"{self.base_url}/chat/completions",
-                               timeout=httpx.Timeout(connect=15.0, read=900.0,
-                                                     write=30.0, pool=15.0),
-                               headers=self._headers(),
-                               json=body) as r:
-                self._raise_for_status(r)
-                done = False
-                for line in r.iter_lines():
-                    line = line.strip()
-                    if not line or line.startswith(":"):
-                        continue
-                    if not line.startswith("data:"):
-                        continue
-                    payload = line[5:].strip()
-                    if payload == "[DONE]":
-                        done = True
-                        break
-                    try:
-                        chunk = json.loads(payload)
-                    except ValueError:
-                        continue
-                    if chunk.get("usage"):
-                        usage_block = chunk["usage"]
-                    choices = chunk.get("choices") or []
-                    piece = ""
-                    if choices:
-                        delta = choices[0].get("delta") or {}
-                        piece = delta.get("content") or ""
-                        for tc in delta.get("tool_calls") or []:
-                            fn = tc.get("function") or {}
-                            c = calls.setdefault(tc.get("index", 0), {"name": "", "arguments": ""})
-                            c["name"] = fn.get("name") or c["name"]
-                            c["arguments"] += fn.get("arguments") or ""
-                        finish_reason = choices[0].get("finish_reason") or finish_reason
-                    if piece:
-                        parts.append(piece)
-                        if on_chunk is not None:
-                            on_chunk(piece)
-                    watch.count(piece)
-                    if finish_reason:
-                        continue
-                    watch.judge()
-                if not done and not finish_reason and not parts and not calls:
-                    raise BackendError(
-                        f"stream from {self.base_url} ended with no content "
-                        "and no finish_reason"
-                    )
-        except ModelStall:
-            raise
-        except httpx.TimeoutException as e:
-            raise watch.timeout_as_stall(self.base_url, e, t0) from e
-        except BackendError:
-            raise
-        except Exception as e:  # noqa: BLE001
-            raise BackendError(
-                f"openai-compatible call failed at {self.base_url}: {e}") from e
-
-        text = "".join(parts)
-        if calls:
-            first = calls[min(calls)]
-            try:
-                args = json.loads(first["arguments"] or "{}")
-            except ValueError:
-                args = {}
-            text = json.dumps({"kind": "action", "tool": first["name"], "args": args if isinstance(args, dict) else {}})
-        out_tokens = int(usage_block.get("completion_tokens") or 0) or watch.n
+        read = _ChatStream(self.base_url)
+        text, watch = self._stream("/chat/completions", body, read, on_chunk, t0)
+        if read.calls:
+            first = read.calls[min(read.calls)]
+            text = json.dumps({"kind": "action", "tool": first["name"], "args": _args(first["arguments"])})
+        u = read.usage
+        out_tokens = int(u.get("completion_tokens") or 0) or watch.n
         watch.finish(out_tokens)
         return self._response(
             text,
             TokenUsage(
-                input_tokens=int(usage_block.get("prompt_tokens") or 0),
+                input_tokens=int(u.get("prompt_tokens") or 0),
                 output_tokens=out_tokens,
-                cache_read_tokens=int(
-                    (usage_block.get("prompt_tokens_details") or {})
-                    .get("cached_tokens") or 0),
+                cache_read_tokens=int((u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0),
             ),
             t0,
-            {"finish_reason": finish_reason,
-             "usage_reported": bool(usage_block)},
+            {"finish_reason": read.finish_reason, "usage_reported": bool(u)},
         )
 
-    def _responses(self, prefix, tail, tools, max_tokens, temperature, schema, on_chunk) -> ModelResponse:
-        t0 = time.time()
+    def _responses(self, prefix, tail, tools, max_tokens, temperature, schema, on_chunk, t0) -> ModelResponse:
         body: dict = {"model": self.model, "instructions": prefix, "input": [{"role": "user", "content": tail}],
                       "stream": True, "store": False,
                       "max_output_tokens": min(max_tokens, self.cfg.max_output_tokens)}
@@ -219,84 +138,14 @@ class OpenAICompatibleBackend(BackendBase):
                                        "strict": False}}
         if converted := to_responses_tools(tools):
             body["tools"] = converted
-        watch = StallWatch(f"{self.base_url}|{self.model}")
-        n = next_call_index()
-        injected = injected_stall(n, watch.baseline)
-        if injected is not None:
-            raise injected
-
-        import httpx
-
-        client = self._client or httpx
-        parts: list[str] = []
-        calls: dict[str, dict] = {}
-        final: dict | None = None
-        try:
-            if injecting_timeout(n):
-                raise httpx.ReadTimeout("INJECTED transport timeout (BUCEPHALUS_INJECT_STALL)")
-            headers = self._headers()
-            with client.stream("POST", f"{self.base_url}/responses",
-                               timeout=httpx.Timeout(connect=15.0, read=900.0, write=30.0, pool=15.0),
-                               headers=headers, json=body) as r:
-                self._raise_for_status(r)
-                for line in r.iter_lines():
-                    line = line.strip()
-                    if not line.startswith("data:"):
-                        continue
-                    try:
-                        e = json.loads(line[5:].strip())
-                    except ValueError:
-                        continue
-                    kind = e.get("type", "")
-                    piece = ""
-                    if kind == "response.output_text.delta":
-                        piece = e.get("delta") or ""
-                    elif kind in ("response.output_item.added", "response.output_item.done"):
-                        item = e.get("item") or {}
-                        if item.get("type") == "function_call":
-                            c = calls.setdefault(item.get("id") or item.get("call_id", ""),
-                                                 {"call_id": "", "name": "", "arguments": ""})
-                            c["call_id"] = item.get("call_id") or c["call_id"]
-                            c["name"] = item.get("name") or c["name"]
-                            if kind.endswith("done") or item.get("arguments"):
-                                c["arguments"] = item.get("arguments") or c["arguments"]
-                    elif kind == "response.function_call_arguments.delta":
-                        c = calls.setdefault(e.get("item_id", ""), {"call_id": "", "name": "", "arguments": ""})
-                        c["arguments"] += e.get("delta") or ""
-                    elif kind in ("response.completed", "response.incomplete"):
-                        final = e.get("response") or {}
-                        break
-                    elif kind in ("response.failed", "error"):
-                        err = (e.get("response") or {}).get("error") or e
-                        raise self._typed(err.get("code"), 0, err.get("message") or "")
-                    if piece:
-                        parts.append(piece)
-                        if on_chunk is not None:
-                            on_chunk(piece)
-                    watch.count(piece)
-                    watch.judge()
-            if final is None:
-                raise BackendError(f"stream from {self.base_url} ended without response.completed")
-        except ModelStall:
-            raise
-        except httpx.TimeoutException as e:
-            raise watch.timeout_as_stall(self.base_url, e, t0) from e
-        except BackendError:
-            raise
-        except Exception as e:  # noqa: BLE001
-            raise BackendError(f"responses call failed at {self.base_url}: {type(e).__name__}: {e}") from e
-
-        said = "".join(parts) or "".join(
+        read = _ResponsesStream(self)
+        said, watch = self._stream("/responses", body, read, on_chunk, t0)
+        final = read.final or {}
+        said = said or "".join(
             str(c.get("text", "")) for o in final.get("output") or [] if o.get("type") == "message"
             for c in o.get("content") or [] if c.get("type") == "output_text")
-        blocks: list[dict] = []
-        for c in calls.values():
-            try:
-                args = json.loads(c["arguments"] or "{}")
-            except ValueError:
-                args = {}
-            blocks.append({"type": "tool_use", "id": c["call_id"], "name": c["name"],
-                           "input": args if isinstance(args, dict) else {}})
+        blocks = [{"type": "tool_use", "id": c["call_id"], "name": c["name"], "input": _args(c["arguments"])}
+                  for c in read.calls.values()]
         text = json.dumps({"kind": "action", "tool": blocks[0]["name"], "args": blocks[0]["input"]}) \
             if blocks else said
         reason = (final.get("incomplete_details") or {}).get("reason")
@@ -312,6 +161,56 @@ class OpenAICompatibleBackend(BackendBase):
             {"stop_reason": stop, "model": self.model, "usage_reported": bool(u),
              "content": [*([{"type": "text", "text": said}] if said else []), *blocks]},
         )
+
+    def _stream(self, path: str, body: dict, read, on_chunk, t0: float) -> tuple[str, StallWatch]:
+        watch = StallWatch(f"{self.base_url}|{self.model}")
+        n = next_call_index()
+        injected = injected_stall(n, watch.baseline)
+        if injected is not None:
+            raise injected
+
+        import httpx
+
+        client = self._client or httpx
+        parts: list[str] = []
+        try:
+            if injecting_timeout(n):
+                raise httpx.ReadTimeout("INJECTED transport timeout (BUCEPHALUS_INJECT_STALL)")
+            with client.stream("POST", self.base_url + path,
+                               timeout=httpx.Timeout(connect=15.0, read=900.0, write=30.0, pool=15.0),
+                               headers=self._headers(), json=body) as r:
+                self._raise_for_status(r)
+                for line in r.iter_lines():
+                    line = line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    try:
+                        event = None if payload == "[DONE]" else json.loads(payload)
+                    except ValueError:
+                        continue
+                    piece = read.feed(event)
+                    if read.over:
+                        break
+                    if piece is None:
+                        continue
+                    if piece:
+                        parts.append(piece)
+                        if on_chunk is not None:
+                            on_chunk(piece)
+                    watch.count(piece)
+                    if not read.settled:
+                        watch.judge()
+            read.end(bool(parts))
+        except ModelStall:
+            raise
+        except httpx.TimeoutException as e:
+            raise watch.timeout_as_stall(self.base_url, e, t0) from e
+        except BackendError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise BackendError(read.failed(e)) from e
+        return "".join(parts), watch
 
     def available(self) -> bool:
         try:
@@ -342,3 +241,93 @@ class OpenAICompatibleBackend(BackendBase):
             err = None
         code = (err.get("code") or err.get("type")) if isinstance(err, dict) else None
         raise self._typed(code, r.status_code, detail)
+
+
+def _args(raw: str) -> dict:
+    try:
+        args = json.loads(raw or "{}")
+    except ValueError:
+        return {}
+    return args if isinstance(args, dict) else {}
+
+
+class _ChatStream:
+    def __init__(self, base_url: str):
+        self.base_url = base_url
+        self.calls: dict[int, dict] = {}
+        self.usage: dict = {}
+        self.finish_reason: str | None = None
+        self.over = False
+
+    @property
+    def settled(self) -> bool:
+        return bool(self.finish_reason)
+
+    def feed(self, chunk: dict | None) -> str:
+        if chunk is None:
+            self.over = True
+            return ""
+        if chunk.get("usage"):
+            self.usage = chunk["usage"]
+        choices = chunk.get("choices") or []
+        if not choices:
+            return ""
+        delta = choices[0].get("delta") or {}
+        for tc in delta.get("tool_calls") or []:
+            fn = tc.get("function") or {}
+            c = self.calls.setdefault(tc.get("index", 0), {"name": "", "arguments": ""})
+            c["name"] = fn.get("name") or c["name"]
+            c["arguments"] += fn.get("arguments") or ""
+        self.finish_reason = choices[0].get("finish_reason") or self.finish_reason
+        return delta.get("content") or ""
+
+    def end(self, said: bool) -> None:
+        if not self.over and not self.finish_reason and not said and not self.calls:
+            raise BackendError(f"stream from {self.base_url} ended with no content and no finish_reason")
+
+    def failed(self, e: Exception) -> str:
+        return f"openai-compatible call failed at {self.base_url}: {e}"
+
+
+class _ResponsesStream:
+    settled = False
+
+    def __init__(self, backend: OpenAICompatibleBackend):
+        self.backend = backend
+        self.calls: dict[str, dict] = {}
+        self.final: dict | None = None
+        self.over = False
+
+    def feed(self, e: dict | None) -> str | None:
+        if e is None:
+            return None
+        kind = e.get("type", "")
+        if kind == "response.output_text.delta":
+            return e.get("delta") or ""
+        if kind in ("response.output_item.added", "response.output_item.done"):
+            item = e.get("item") or {}
+            if item.get("type") == "function_call":
+                c = self._call(item.get("id") or item.get("call_id", ""))
+                c["call_id"] = item.get("call_id") or c["call_id"]
+                c["name"] = item.get("name") or c["name"]
+                if kind.endswith("done") or item.get("arguments"):
+                    c["arguments"] = item.get("arguments") or c["arguments"]
+        elif kind == "response.function_call_arguments.delta":
+            self._call(e.get("item_id", ""))["arguments"] += e.get("delta") or ""
+        elif kind in ("response.completed", "response.incomplete"):
+            self.final = e.get("response") or {}
+            self.over = True
+        elif kind in ("response.failed", "error"):
+            err = (e.get("response") or {}).get("error") or e
+            raise self.backend._typed(err.get("code"), 0, err.get("message") or "")
+        return ""
+
+    def _call(self, key: str) -> dict:
+        return self.calls.setdefault(key, {"call_id": "", "name": "", "arguments": ""})
+
+    def end(self, said: bool) -> None:
+        if self.final is None:
+            raise BackendError(f"stream from {self.backend.base_url} ended without response.completed")
+
+    def failed(self, e: Exception) -> str:
+        return f"responses call failed at {self.backend.base_url}: {type(e).__name__}: {e}"
