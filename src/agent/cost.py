@@ -85,11 +85,11 @@ def run_ledger(conn, task_id: str) -> dict:
 
 
 def _spent(ctx, task_id: str) -> tuple[float, float, bool]:
-    root = run_root(ctx.conn, task_id)
-    row = ctx.conn.execute("SELECT budget_json FROM tasks WHERE id=?", (root,)).fetchone()
+    led = run_ledger(ctx.conn, task_id)
+    row = ctx.conn.execute("SELECT budget_json FROM tasks WHERE id=?", (led["run_id"],)).fetchone()
     usd = Budget.model_validate_json(row[0]).usd if row else 0.0
     cap = ctx.config.cost.run_budget_usd
-    return spent_usd(ctx.conn, root), min(cap, usd) if usd > 0 else cap, usd > 0 or row is None
+    return led["api_usd"], min(cap, usd) if usd > 0 else cap, usd > 0 or row is None
 
 
 def check_before(ctx, task_id: str) -> None:

@@ -133,7 +133,8 @@ class AgentContext:
         cost = b.price.of(resp.usage)
         complete_call(self.conn, cid, resp.usage, cost, resp.wall_ms)
         if b.cfg.billing == "api":
-            self.log.append(task_id, "task.budget_spent", {"usd": round(cost, 8)})
+            if not isinstance(task, str):
+                self.log.append(task_id, "task.budget_spent", {"usd": round(cost, 8)})
             ledger.check_after(self, task_id, cost)
         return resp
 
