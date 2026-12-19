@@ -107,6 +107,7 @@ limits:
   max_steps: 24
   delegation_min_isolated_tokens: 1000
   board_lease_seconds: 900
+  board_workers: 3                  # W7: parallel workers on a run board; the run budget stays the only money cap
 
 local_allowlist:                    # M6 — expand only with measurements
   - summarize
