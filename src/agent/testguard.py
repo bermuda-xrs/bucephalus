@@ -9,6 +9,8 @@ import socket
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlparse
+from urllib.request import url2pathname
 
 ENV = "BUCEPHALUS_TESTGUARD"
 DENIED = frozenset({"claude", "codex", "gh", "ollama", "docker", "npm", "npx"})
@@ -136,7 +138,7 @@ def db_denied(database) -> str | None:
     if name in ("", ":memory:") or name.startswith("file::memory:") or "mode=memory" in name:
         return None
     if name.startswith("file:"):
-        name = name[5:].split("?", 1)[0].lstrip("/") if os.name == "nt" else name[5:].split("?", 1)[0]
+        name = url2pathname(urlparse(name).path)
     p = os.path.normcase(os.path.abspath(name))
     for root in state.db_roots:
         r = os.path.normcase(str(root))
@@ -204,11 +206,3 @@ def from_env(env=os.environ) -> None:
     install()
     state.on = True
 
-
-def to_env(env) -> None:
-    env[ENV] = "1"
-    env[f"{ENV}_LOG"] = state.log or ""
-    env[f"{ENV}_EXES"] = ",".join(sorted(state.exes))
-    env[f"{ENV}_PORTS"] = ",".join(map(str, sorted(state.ports)))
-    env[f"{ENV}_NETWORK"] = "1" if state.network else ""
-    env[f"{ENV}_DBROOTS"] = os.pathsep.join(map(str, state.db_roots))

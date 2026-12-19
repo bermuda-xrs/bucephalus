@@ -27,8 +27,8 @@ class Refused(Exception):
 USER_OWN = f"the Ollama on {USER_PORT} is the user's own; it is never started, loaded or called from here"
 
 
-def mine(endpoint: str) -> str:
-    if (urlparse(endpoint).port or USER_PORT) == USER_PORT:
+def mine(endpoint: str, default_port: int = USER_PORT) -> str:
+    if (urlparse(endpoint).port or default_port) == USER_PORT:
         raise Refused(USER_OWN)
     return endpoint
 

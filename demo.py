@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 import time
@@ -21,7 +22,7 @@ from agent.kernel.types import Budget, TaskContract  # noqa: E402
 from agent.plan.planner import approve_plan, draft_plan  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-SANDBOX_BASE = HERE / "runs" / "demo"
+SANDBOX_BASE = Path(os.environ.get("BUCEPHALUS_DEMO_DIR") or HERE / "runs" / "demo")
 
 
 def fresh_sandbox(base: Path) -> Path:

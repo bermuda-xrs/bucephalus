@@ -50,10 +50,10 @@ class OllamaBackend(BackendBase):
         schema: dict | None = None,
         on_chunk=None,
     ) -> ModelResponse:
-        from .local import Refused, mine
+        from .local import Refused
 
         try:
-            mine(self.endpoint)
+            self._not_the_users()
         except Refused as e:
             raise BackendError(str(e)) from None
         t0 = time.time()
@@ -154,13 +154,18 @@ class OllamaBackend(BackendBase):
             {"done_reason": final.get("done_reason")},
         )
 
+    def _not_the_users(self) -> None:
+        from urllib.parse import urlparse
+
+        from .local import mine
+
+        mine(self.endpoint, 443 if urlparse(self.endpoint).scheme == "https" else 80)
+
     def available(self) -> bool:
         try:
             import httpx
 
-            from .local import mine
-
-            mine(self.endpoint)
+            self._not_the_users()
 
             client = self._client or httpx
             r = client.get(f"{self.endpoint}/api/tags", timeout=2.0)

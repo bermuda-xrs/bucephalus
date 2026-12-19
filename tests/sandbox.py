@@ -122,7 +122,14 @@ def _reset() -> None:
     st = testguard.state
     st.exes, st.ports, st.network = set(), set(), False
     st.hits = []
-    testguard.to_env(os.environ)
+    _export()
+
+
+def _export() -> None:
+    st, env = testguard.state, testguard.ENV
+    os.environ.update({env: "1", f"{env}_LOG": st.log or "", f"{env}_EXES": ",".join(sorted(st.exes)),
+                       f"{env}_PORTS": ",".join(map(str, sorted(st.ports))), f"{env}_NETWORK": "1" if st.network else "",
+                       f"{env}_DBROOTS": os.pathsep.join(map(str, st.db_roots))})
 
 
 def active() -> bool:
@@ -164,7 +171,7 @@ def guarded(item):
     st.ports = ports
     st.network = item.get_closest_marker("network") is not None
     drain()
-    testguard.to_env(os.environ)
+    _export()
     if item.get_closest_marker("live") is not None:
         os.environ.update(KEPT)
     try:

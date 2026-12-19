@@ -24,8 +24,23 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D91 | open: G-B and G-N built against fakes; no live GitHub call yet, and the tunnel is the user's |
 | D92 | known: the arsenal's limits (items cannot import items; fixed decay floor) |
 | D94 | known: editors get no diffs over ACP; review in the editor's source control |
+| D95 | known: the test sandbox's limits (children that do not import `agent`; programs not on the denylist) |
 
 ---
+
+## D95 - the test sandbox's limits (2026-12-19, R7)
+
+`tests/sandbox.py` fences the test process and every child that imports `agent`. Known gaps:
+- A child that does not import `agent` (a fake script, an MCP server, a hook) has only the scratch environment and the
+  logging stubs on `PATH`: it could still open a socket or start a program not named on the denylist. MCP and hook
+  children also drop `BUCEPHALUS_*`, so a nested `python -m agent` under them is unguarded.
+- The denylist is names (`claude`, `codex`, `gh`, `ollama`, `docker`, `npm`, `npx`) and their real paths; a program
+  started through an interpreter (`node .../cli.js`) is not recognised.
+- A refusal after a test's teardown (a daemon thread such as `checks.start_watcher`) fails the next test in that worker,
+  not the one that started it.
+- The end-of-run check compares the checkout's `agent.db*` and the real Bucephalus data and config folders; a real
+  Bucephalus running at the same time changes them too and fails the run.
+**What closes it:** a per-test OS sandbox (job object or namespace) with no network, which the suite does not have.
 
 ## D94 - editors get no diffs over ACP (2026-12-15, I2)
 

@@ -10,6 +10,34 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Test sandbox: the suite cannot reach anything real - 2026-12-19 (no HARNESS_VERSION change: no prompt bytes)
+
+While building #85 a half-finished config change let tests start the real `claude` CLI (about four model calls went
+out; the API refused them). An audit then found more paths to real programs, the network, secrets and the user's
+state (X2 R7). Every test now runs inside `tests/sandbox.py`, and `tests/test_sandbox.py` proves each fence.
+
+- Programs: an audit hook (`agent/testguard.py`) refuses `claude`, `codex`, `gh`, `ollama`, `docker`, `npm` and `npx`
+  by name or real path, through `subprocess` (so `run`, `Popen`, asyncio and the platform spawner), `os.system`,
+  `os.exec*`, `os.spawn*` and `os.startfile`; `webbrowser.open` is refused. `@pytest.mark.real_exe("<name>")` opts in.
+  Logging stubs with those names come first on `PATH` (real `.exe` launchers on Windows) and exit 97.
+- Network: `socket.connect` only to loopback on an ephemeral port (never 11434; not 11435 or 1234), lookups only of
+  `localhost`, the host's own name and IP literals. `network` and `allow_port(n)` opt in; `allow_port(11434)` is refused.
+- Databases: opening one inside the checkout (or the main checkout of a worktree) or the real user folders is refused;
+  the run fails if the checkout's `agent.db*` or the real user folders changed.
+- Every refusal is written down and fails the test at teardown, even when the code swallowed the error. A child
+  process that imports `agent` installs the same hook (`BUCEPHALUS_TESTGUARD=1`), and its refusals reach the parent.
+- User state: `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `WIN_PD_OVERRIDE_*`, `XDG_*_HOME`, `CLAUDE_CONFIG_DIR`,
+  `CODEX_HOME`, `GH_CONFIG_DIR` and `ANTHROPIC_CONFIG_DIR` point at scratch; secret and proxy variables are removed at
+  start and kept aside; git gets `GIT_ALLOW_PROTOCOL=file`, no prompts and an empty global and no system config; each
+  test's environment is restored afterwards (`config.load_dotenv` no longer leaks into later tests).
+- Live tests are marked `live` and run only with `--live` or `BUCEPHALUS_LIVE=1`, which hands back the kept keys.
+- Product: `find_claude` searches no PATH or home folder when `BUCEPHALUS_NO_CLI_FALLBACK=1`; `MockBackend` copies its
+  `BackendConfig`, so relabelling a mock cannot change `ctx.config`; `pr_open`, `pr_push`, `_checked_push` and
+  `run_pending` take the `Gh` client from their caller (`Gh(exe=...)` for a fake); `OllamaBackend`, `local.is_up` and
+  `local.unload` refuse the user's Ollama on 11434, as `local.guard` did.
+- Dependencies: `platformdirs>=4.8` (it honours `WIN_PD_OVERRIDE_*`); `httpx2` in the dev extras, the package
+  Starlette's `TestClient` asks for (its deprecation warning is gone).
+
 ## Refactor: backend cleanup before the Copilot backend - 2026-12-19 (no HARNESS_VERSION change: no prompt bytes)
 
 - `models/openai_compat.py`: chat-completions and Responses share one `_stream` (SSE lines, stall watch, injected

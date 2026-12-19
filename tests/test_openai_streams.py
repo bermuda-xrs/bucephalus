@@ -79,7 +79,7 @@ def test_chat_first_of_several_tool_calls_is_the_action():
 
 def test_chat_transport_failure_names_the_endpoint():
     b = chat.OpenAICompatibleBackend("t", chat.cfg(), client=Broken([]))
-    with pytest.raises(BackendError, match=r"^openai-compatible call failed at http://localhost:11435/v1: refused$"):
+    with pytest.raises(BackendError, match=r"^openai-compatible call failed at http://127.0.0.1:9/v1: refused$"):
         b.complete("s", "u", None, 64, 0.0)
 
 
