@@ -83,7 +83,7 @@ def test_a_long_read_never_forces_a_session_boundary_that_drops_it(small, task, 
 
 
 def test_the_cap_stays_under_the_compaction_ceiling(small):
-    from agent.execute.loop import _inline_cap
+    from agent.execute.loop.observe import _inline_cap
 
     small.backends["cloud"].cfg.context_window = 16384
     small.backends["cloud"].cfg.usable_context_window = 16384
@@ -118,7 +118,7 @@ def test_one_long_line_is_cut_not_dropped(ctx, task):
 
 
 def test_the_cap_without_an_executor_is_four_hundred_and_never_under_two_hundred(ctx):
-    from agent.execute.loop import _inline_cap
+    from agent.execute.loop.observe import _inline_cap
 
     cloud = ctx.backends.pop("cloud")
     try:

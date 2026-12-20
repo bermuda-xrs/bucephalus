@@ -13,7 +13,7 @@ from agent.models.ollama import ModelStall  # noqa: E402
 
 
 def test_the_handler_sits_ahead_of_the_generic_catch():
-    src = (ROOT / "src" / "agent" / "execute" / "loop.py").read_text(encoding="utf-8")
+    src = (ROOT / "src" / "agent" / "execute" / "loop" / "turn.py").read_text(encoding="utf-8")
     stall = src.index("    except ModelStall as e:")
     generic = src.index("    except Exception as e:", src.index("def run_task"))
     assert stall < generic, (
@@ -54,7 +54,7 @@ def test_model_stall_propagates_out_of_run_task(monkeypatch):
         raise ModelStall("stalled", 0.2, 2.5, 30, 150.0)
 
     assert hasattr(loop_mod, "run_task")
-    src = (ROOT / "src" / "agent" / "execute" / "loop.py").read_text(encoding="utf-8")
+    src = (ROOT / "src" / "agent" / "execute" / "loop" / "turn.py").read_text(encoding="utf-8")
 
     stall_branch = src[src.index("    except ModelStall as e:"):
                        src.index("    except Exception as e:",

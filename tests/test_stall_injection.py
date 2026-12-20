@@ -148,7 +148,7 @@ def test_the_bench_catches_the_same_class_the_new_adapter_raises():
     assert n.ModelStall is stall.ModelStall
     assert openai_compat.ModelStall is stall.ModelStall
 
-    from agent.execute import loop as loop_mod
+    from agent.execute.loop import turn as loop_mod
     assert loop_mod.ModelStall is stall.ModelStall
 
 

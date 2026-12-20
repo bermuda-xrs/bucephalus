@@ -112,7 +112,7 @@ def test_the_anchor_check_survives_any_number_of_later_checkpoints(tmp_path):
 
 
 def test_the_pin_is_checked_before_every_step_not_only_the_first(tmp_path):
-    src = (ROOT / "src" / "agent" / "execute" / "loop.py").read_text(
+    src = (ROOT / "src" / "agent" / "execute" / "loop" / "turn.py").read_text(
         encoding="utf-8")
     i = src.index("for step in range(ctx.config.limits.max_steps)")
     j = src.index("resp = ctx.call_model(", i)

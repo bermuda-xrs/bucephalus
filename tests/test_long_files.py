@@ -6,7 +6,9 @@ from pathlib import Path
 import pytest
 
 from agent.config import Config
-from agent.execute.loop import PAGE_MAX_TOKENS, _ceiling_half, _inline_cap, _render_result, page_tokens, run_task
+from agent.execute.loop import PAGE_MAX_TOKENS, page_tokens, run_task
+from agent.execute.loop.dispatch import _render_result
+from agent.execute.loop.observe import _ceiling_half, _inline_cap
 from agent.execute.tools.files import tool_read_file
 from agent.tokens import count_tokens
 

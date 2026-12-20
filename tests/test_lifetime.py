@@ -6,7 +6,8 @@ import pytest
 
 from agent.channel.telegram import FakeTransport, TelegramBot
 from agent.context import AgentContext
-from agent.execute.loop import _render_result, run_task
+from agent.execute.loop import run_task
+from agent.execute.loop.dispatch import _render_result
 from agent.kernel.types import Taint
 from agent.ledger.artifacts import write_artifact
 from agent.skills.store import SkillSetChanged, import_external_skill

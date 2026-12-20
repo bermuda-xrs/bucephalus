@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from agent.execute import loop
+from agent.execute.loop import outcome as loop
 from agent.execute.loop import TaskResult, run_task
 from agent.execute.tools.files import WRITE_FILE
 from agent.kernel.tasks import load_task, set_status
