@@ -211,18 +211,50 @@ class EventLog:
         ).fetchone()
         return row[0] if row else None
 
-    def events(self, task_id: str, since_seq: int = -1) -> list[dict]:
+    def events(self, task_id: str, *types: str, since_seq: int = -1, match: dict | None = None) -> list[dict]:
+        return self._read(task_id, types, since_seq, match, "ASC")
+
+    def first(self, task_id: str, *types: str, since: int = -1, match: dict | None = None) -> dict | None:
+        return next(iter(self._read(task_id, types, since, match, "ASC", 1)), None)
+
+    def last(self, task_id: str, *types: str, since: int = -1, match: dict | None = None) -> dict | None:
+        return next(iter(self._read(task_id, types, since, match, "DESC", 1)), None)
+
+    def has(self, task_id: str, *types: str, since: int = -1, match: dict | None = None) -> bool:
+        where, params = _where(task_id, types, since, match)
+        return self.conn.execute(f"SELECT 1 FROM events WHERE {where} LIMIT 1", params).fetchone() is not None
+
+    def count(self, task_id: str, *types: str) -> int:
+        where, params = _where(task_id, types, -1, None)
+        return self.conn.execute(f"SELECT COUNT(*) FROM events WHERE {where}", params).fetchone()[0]
+
+    def select(self, columns: str, rest: str = "", params: tuple | list = ()) -> list[tuple]:
+        return self.conn.execute(f"SELECT {columns} FROM events {rest}", params).fetchall()
+
+    def delete(self, task_ids: list[str]) -> None:
+        self.conn.execute(f"DELETE FROM events WHERE task_id IN ({','.join('?' * len(task_ids))})", task_ids)
+
+    def _read(self, task_id, types, since, match, order, limit=-1) -> list[dict]:
+        where, params = _where(task_id, types, since, match)
         rows = self.conn.execute(
-            """SELECT seq, type, payload_json, created_at FROM events
-               WHERE task_id=? AND seq>? ORDER BY seq ASC""",
-            (task_id, since_seq),
+            f"SELECT seq, type, payload_json, created_at FROM events WHERE {where} ORDER BY seq {order} LIMIT ?",
+            (*params, limit),
         ).fetchall()
         return [
-            {
-                "seq": seq,
-                "type": etype,
-                "payload": json.loads(payload_json),
-                "created_at": created_at,
-            }
+            {"seq": seq, "type": etype, "payload": json.loads(payload_json), "created_at": created_at}
             for seq, etype, payload_json, created_at in rows
         ]
+
+
+def _where(task_id: str, types: tuple, since: int, match: dict | None) -> tuple[str, list]:
+    sql, params = ["task_id=?"], [task_id]
+    if types:
+        sql.append(f"type IN ({','.join('?' * len(types))})")
+        params += types
+    if since >= 0:
+        sql.append("seq>?")
+        params.append(since)
+    for key, value in (match or {}).items():
+        sql.append("json_extract(payload_json, ?)=?")
+        params += ["$." + key, value]
+    return " AND ".join(sql), params
