@@ -223,3 +223,22 @@ def logout(http=None) -> bool:
 
 def status() -> dict:
     return {"logged_in": bool(keystore.get(REFRESH_KEY)), "plan": None}
+
+
+def cmd_login(ctx, args, console) -> int:
+    if args.logout:
+        ok = logout()
+        console.print("signed out of ChatGPT" + ("" if ok else "; remote revocation was not confirmed"))
+        return 0
+    console.print("Sign in with ChatGPT: opening your browser; waiting for the answer on 127.0.0.1")
+    login(show=lambda url: console.print(f"if no browser opened, visit:\n{url}", soft_wrap=True))
+    console.print("signed in to ChatGPT")
+    return 0
+
+
+def register(sub) -> None:
+    for verb in ("login", "logout"):
+        lg = sub.add_parser(verb, help=f"{'sign in to' if verb == 'login' else 'sign out of'} a subscription "
+                                       "(Sign in with ChatGPT)")
+        lg.add_argument("provider", choices=["chatgpt"])
+        lg.set_defaults(fn=cmd_login, logout=verb == "logout")

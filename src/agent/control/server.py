@@ -1207,11 +1207,10 @@ def create_app(ctx: AgentContext) -> FastAPI:
 
     @app.get("/theme")
     def get_theme() -> dict:
-        from ..cli import _asset
-        from ..tui.theme import banner_text, load
+        from ..tui.theme import banner_text, find_asset, load
 
-        t = load(_asset(ctx.config.ui.theme, ctx) or "")
-        t["banner_path"] = str(_asset(t["banner_path"], ctx) or "")
+        t = load(find_asset(ctx.config.ui.theme, ctx) or "")
+        t["banner_path"] = str(find_asset(t["banner_path"], ctx) or "")
         return {"colors": t["colors"], "banner": banner_text(t, glyphs=True)}
 
     @app.get("/background")

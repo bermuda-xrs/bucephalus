@@ -58,3 +58,44 @@ def banner_text(theme: dict, root: str | Path = ".", glyphs: bool | None = None)
         return p.read_text(encoding="utf-8", errors="replace").rstrip("\n")
     except OSError:
         return PLAIN_BANNER
+
+
+DEFAULT_THEME = {
+    "accent": "#7DB4C8",
+    "success": "#88C070",
+    "warning": "#D9A441",
+    "danger": "#FF4B4B",
+    "muted": "#7A7A7A",
+}
+PACKAGE = Path(__file__).parents[1]
+
+
+def find_asset(configured: str, ctx) -> Path | None:
+    p = Path(ctx.config.resolve(configured))
+    if p.exists():
+        return p
+    packaged = PACKAGE / Path(configured).name
+    for sub in ("themes", "assets"):
+        cand = PACKAGE / sub / Path(configured).name
+        if cand.exists():
+            return cand
+    return packaged if packaged.exists() else None
+
+
+def load_theme(ctx) -> dict:
+    p = find_asset(ctx.config.ui.theme, ctx)
+    if p is None or not p.exists():
+        return DEFAULT_THEME
+    try:
+        data = tomllib.loads(p.read_text(encoding="utf-8"))
+        return {**DEFAULT_THEME, **data.get("colors", {})}
+    except Exception:  # noqa: BLE001
+        return DEFAULT_THEME
+
+
+def banner(ctx, console) -> None:
+    p = find_asset(ctx.config.ui.banner_art, ctx)
+    if p is not None and p.exists():
+        console.print(p.read_text(encoding="utf-8", errors="replace"))
+    else:
+        console.print("[bold]Bucephalus[/bold]")
