@@ -62,7 +62,7 @@ def remove_tasks(ctx, ids: list[str]) -> dict:
                     marked.append(t)
                 w.execute("BEGIN IMMEDIATE")
                 try:
-                    EventLog(w).delete(ids)
+                    EventLog(w).delete_removed_tasks(ids)
                     w.execute(f"DELETE FROM search_index WHERE task_id IN ({marks})", ids)
                     for table in DELETE:
                         w.execute(f"DELETE FROM {table} WHERE task_id IN ({marks})", ids)

@@ -231,7 +231,7 @@ class EventLog:
     def select(self, columns: str, rest: str = "", params: tuple | list = ()) -> list[tuple]:
         return self.conn.execute(f"SELECT {columns} FROM events {rest}", params).fetchall()
 
-    def delete(self, task_ids: list[str]) -> None:
+    def delete_removed_tasks(self, task_ids: list[str]) -> None:
         self.conn.execute(f"DELETE FROM events WHERE task_id IN ({','.join('?' * len(task_ids))})", task_ids)
 
     def _read(self, task_id, types, since, match, order, limit=-1) -> list[dict]:

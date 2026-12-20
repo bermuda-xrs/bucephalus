@@ -82,6 +82,6 @@ def test_select_is_the_escape_hatch_for_any_other_read(log, task, other):
 
 
 def test_delete_drops_every_event_of_the_named_tasks(log, task, other):
-    log.delete([task.id])
+    log.delete_removed_tasks([task.id])
     assert log.events(task.id) == []
     assert log.count(other, "tool.receipt") == 1

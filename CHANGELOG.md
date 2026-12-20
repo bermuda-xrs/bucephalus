@@ -15,7 +15,7 @@ what still stands between here and a first iteration.
 - `kernel/events.EventLog` owns every query on the `events` table. Reads: `first`, `last`, `has`, `count` and
   `events`, each taking a task id, any number of event types, `since` (seq) and `match` (payload fields that must
   equal); `first`/`last`/`events` return `{seq, type, payload, created_at}`. Anything else (joins, cross-task counts)
-  goes through `EventLog.select(columns, rest, params)`; `EventLog.delete(task_ids)` is the removal path.
+  goes through `EventLog.select(columns, rest, params)`; `EventLog.delete_removed_tasks(task_ids)` is the only delete, called only by task removal after the tombstone (`tests/test_invariants.py`).
 - 64 inline queries in 27 files are gone: 44 rewritten by a codemod, 20 by hand (joins, cross-task reads, the search
   rebuild, the board's running-boards lookup). `execute/loop.py`'s git commit takes its worktree from
   `gitmode.task_branch_where`.
