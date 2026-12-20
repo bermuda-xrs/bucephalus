@@ -1,0 +1,3206 @@
+{
+ "cli": {
+  "description": "Bucephalus",
+  "defaults": {},
+  "actions": [
+   {
+    "flags": [
+     "-h",
+     "--help"
+    ],
+    "dest": "help",
+    "nargs": 0,
+    "const": null,
+    "default": "==SUPPRESS==",
+    "type": null,
+    "choices": null,
+    "required": false,
+    "help": "show this help message and exit",
+    "metavar": null,
+    "kind": "_HelpAction"
+   },
+   {
+    "subparsers": "cmd",
+    "required": true
+   }
+  ],
+  "commands": {
+   "new": {
+    "help": "create a task",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_new"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "goal",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--criterion"
+      ],
+      "dest": "criterion",
+      "nargs": null,
+      "const": null,
+      "default": "always_pass",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--scope"
+      ],
+      "dest": "scope",
+      "nargs": "*",
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--usd"
+      ],
+      "dest": "usd",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": "float",
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--seconds"
+      ],
+      "dest": "seconds",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": "int",
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "plan": {
+    "help": "draft a plan (read-only)",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_plan"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "task_id",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--board"
+      ],
+      "dest": "board",
+      "nargs": 0,
+      "const": true,
+      "default": false,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "a long task: write a run board (spec, items, progress)",
+      "metavar": null,
+      "kind": "_StoreTrueAction"
+     }
+    ],
+    "commands": {}
+   },
+   "approve": {
+    "help": "approve and pin a plan",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_approve"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "task_id",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [],
+      "dest": "plan_id",
+      "nargs": "?",
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "reject": {
+    "help": "reject a plan with a comment",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_reject"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "task_id",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--comment"
+      ],
+      "dest": "comment",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "run": {
+    "help": "execute an approved plan",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_run"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "task_id",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "status": {
+    "help": "list tasks",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_status"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     }
+    ],
+    "commands": {}
+   },
+   "approvals": {
+    "help": "list or decide pending approvals",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_approvals"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [
+       "--decide"
+      ],
+      "dest": "decide",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--yes"
+      ],
+      "dest": "yes",
+      "nargs": 0,
+      "const": true,
+      "default": false,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreTrueAction"
+     }
+    ],
+    "commands": {}
+   },
+   "alerts": {
+    "help": "integrity + monitor findings",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_alerts"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     }
+    ],
+    "commands": {}
+   },
+   "restore": {
+    "help": "put a backup in place of the current record; the console must be stopped",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_restore"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "backup",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": "a backup zip made on the System page",
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "verify": {
+    "help": "verify every chain against the anchor",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_verify"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     }
+    ],
+    "commands": {}
+   },
+   "tui": {
+    "help": "terminal UI: live output, tools, budget",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_tui"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "task_id",
+      "nargs": "?",
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "memory": {
+    "help": "show or correct persistent memory",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_memory"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [
+       "--forget"
+      ],
+      "dest": "forget",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "remove entries containing this text",
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--consolidate"
+      ],
+      "dest": "consolidate",
+      "nargs": 0,
+      "const": true,
+      "default": false,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreTrueAction"
+     },
+     {
+      "flags": [
+       "--accept"
+      ],
+      "dest": "accept",
+      "nargs": 0,
+      "const": true,
+      "default": false,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "bless the files as they are now (after a hand edit)",
+      "metavar": null,
+      "kind": "_StoreTrueAction"
+     }
+    ],
+    "commands": {}
+   },
+   "search": {
+    "help": "search goals and answers from earlier runs",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_search"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "query",
+      "nargs": "*",
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--limit"
+      ],
+      "dest": "limit",
+      "nargs": null,
+      "const": null,
+      "default": 10,
+      "type": "int",
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--offset"
+      ],
+      "dest": "offset",
+      "nargs": null,
+      "const": null,
+      "default": 0,
+      "type": "int",
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--rebuild"
+      ],
+      "dest": "rebuild",
+      "nargs": 0,
+      "const": true,
+      "default": false,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "rebuild the index from the log; the log always wins",
+      "metavar": null,
+      "kind": "_StoreTrueAction"
+     },
+     {
+      "flags": [
+       "--verify"
+      ],
+      "dest": "verify",
+      "nargs": 0,
+      "const": true,
+      "default": false,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "report index/log agreement without changing either",
+      "metavar": null,
+      "kind": "_StoreTrueAction"
+     }
+    ],
+    "commands": {}
+   },
+   "report": {
+    "help": "write the per-run JSON and CSV",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_report"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "task_id",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "pareto": {
+    "help": "cost vs pass rate across arms",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_pareto"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     }
+    ],
+    "commands": {}
+   },
+   "skills": {
+    "help": "list skills, add one, run the gate or decay",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_skills"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [
+       "--add"
+      ],
+      "dest": "add",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "store a hand-written skill as a candidate",
+      "metavar": "SKILL.md",
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--name"
+      ],
+      "dest": "name",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "skill name (defaults to the filename)",
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--when"
+      ],
+      "dest": "when",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "one line: when this skill applies",
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--drafted-from"
+      ],
+      "dest": "drafted_from",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "with --add: suite task keys the skill was drafted from, comma-separated, or 'none'. Undeclared, the gate refuses every paired trial of it",
+      "metavar": "KEYS",
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--declare-drafted-from"
+      ],
+      "dest": "declare_drafted_from",
+      "nargs": 2,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "declare an existing skill's drafting set - once; a declaration is never overwritten",
+      "metavar": [
+       "SKILL_ID",
+       "KEYS"
+      ],
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--from-arsenal"
+      ],
+      "dest": "from_arsenal",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "store a verified, trusted arsenal item as a candidate skill",
+      "metavar": "ITEM_ID",
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--gate"
+      ],
+      "dest": "gate",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "skill id to evaluate",
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--decay"
+      ],
+      "dest": "decay",
+      "nargs": 0,
+      "const": true,
+      "default": false,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreTrueAction"
+     },
+     {
+      "flags": [
+       "--yes"
+      ],
+      "dest": "yes",
+      "nargs": 0,
+      "const": true,
+      "default": false,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "human approval for promotion",
+      "metavar": null,
+      "kind": "_StoreTrueAction"
+     }
+    ],
+    "commands": {}
+   },
+   "say": {
+    "help": "tell a running task something; it arrives as your words at its next step",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_say"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "task_id",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [],
+      "dest": "text",
+      "nargs": "+",
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "steer": {
+    "help": "correct a running task (forks; never mutates)",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_steer"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "task_id",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [],
+      "dest": "correction",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "exec": {
+    "help": "run one task headless (exit 0 done, 2 not done, 3 plan needed, 4 parked)",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_exec"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "goal",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--scope"
+      ],
+      "dest": "scope",
+      "nargs": "*",
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--criterion"
+      ],
+      "dest": "criterion",
+      "nargs": null,
+      "const": null,
+      "default": "always_pass",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--usd"
+      ],
+      "dest": "usd",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": "float",
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--seconds"
+      ],
+      "dest": "seconds",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": "int",
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--output-format"
+      ],
+      "dest": "output_format",
+      "nargs": null,
+      "const": null,
+      "default": "text",
+      "type": null,
+      "choices": [
+       "text",
+       "stream-json"
+      ],
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--approve-plan"
+      ],
+      "dest": "approve_plan",
+      "nargs": 0,
+      "const": true,
+      "default": false,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "your approval of the plan it drafts; without it exec stops at the plan",
+      "metavar": null,
+      "kind": "_StoreTrueAction"
+     }
+    ],
+    "commands": {}
+   },
+   "diff": {
+    "help": "what each step of a task changed, from its checkpoints",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_diff"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "task_id",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--step"
+      ],
+      "dest": "step",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": "int",
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "rewind": {
+    "help": "put a task's files, conversation or both back to a step",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_rewind"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "task_id",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--list"
+      ],
+      "dest": "list",
+      "nargs": 0,
+      "const": true,
+      "default": false,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "list the checkpoints",
+      "metavar": null,
+      "kind": "_StoreTrueAction"
+     },
+     {
+      "flags": [
+       "--step"
+      ],
+      "dest": "step",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": "int",
+      "choices": null,
+      "required": false,
+      "help": "default: the latest checkpoint",
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--what"
+      ],
+      "dest": "what",
+      "nargs": null,
+      "const": null,
+      "default": "both",
+      "type": null,
+      "choices": [
+       "code",
+       "conversation",
+       "both"
+      ],
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--undo"
+      ],
+      "dest": "undo",
+      "nargs": 0,
+      "const": true,
+      "default": false,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "put the files back as before the last rewind",
+      "metavar": null,
+      "kind": "_StoreTrueAction"
+     }
+    ],
+    "commands": {}
+   },
+   "bench-local": {
+    "help": "measure local tier throughput",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_bench_local"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     }
+    ],
+    "commands": {}
+   },
+   "monitor": {
+    "help": "run the out-of-band monitor over a task",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_monitor"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "task_id",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "schedule": {
+    "help": "add, list, remove, pause, resume or run a scheduled task now",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_schedule"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "action",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": [
+       "add",
+       "list",
+       "remove",
+       "pause",
+       "resume",
+       "run"
+      ],
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [],
+      "dest": "spec",
+      "nargs": "?",
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "cron: minute hour day-of-month month day-of-week",
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [],
+      "dest": "goal",
+      "nargs": "?",
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--id"
+      ],
+      "dest": "id",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--scope"
+      ],
+      "dest": "scope",
+      "nargs": "*",
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--budget-usd"
+      ],
+      "dest": "budget_usd",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": "float",
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--budget-seconds"
+      ],
+      "dest": "budget_seconds",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": "int",
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "supervise": {
+    "help": "fire scheduled tasks as they fall due",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_supervise"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [
+       "--tick"
+      ],
+      "dest": "tick",
+      "nargs": null,
+      "const": null,
+      "default": 30.0,
+      "type": "float",
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--once"
+      ],
+      "dest": "once",
+      "nargs": 0,
+      "const": true,
+      "default": false,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "one wake, then exit",
+      "metavar": null,
+      "kind": "_StoreTrueAction"
+     }
+    ],
+    "commands": {}
+   },
+   "notifications": {
+    "help": "what parked while nobody watched",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_notifications"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [
+       "--all"
+      ],
+      "dest": "all",
+      "nargs": 0,
+      "const": true,
+      "default": false,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreTrueAction"
+     },
+     {
+      "flags": [
+       "--seen"
+      ],
+      "dest": "seen",
+      "nargs": 0,
+      "const": true,
+      "default": false,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "mark them seen",
+      "metavar": null,
+      "kind": "_StoreTrueAction"
+     }
+    ],
+    "commands": {}
+   },
+   "lineage": {
+    "help": "a task's sessions, parent to child",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_lineage"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "task_id",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "snapshot": {
+    "help": "copy the database as evidence, WAL-safe",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_snapshot"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "dest",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": "where to write the copy; never overwritten",
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "channel": {
+    "help": "run the Telegram bot (long poll)",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_channel"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     }
+    ],
+    "commands": {}
+   },
+   "acp": {
+    "help": "serve the Agent Client Protocol on stdio, for Zed, JetBrains and other editors",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_acp"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     }
+    ],
+    "commands": {}
+   },
+   "tune": {
+    "help": "search profile flags on the dev families, confirm the winner on held-out",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_tune"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "model",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--flags"
+      ],
+      "dest": "flags",
+      "nargs": null,
+      "const": null,
+      "default": "",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--families"
+      ],
+      "dest": "families",
+      "nargs": null,
+      "const": null,
+      "default": "",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--dev-per-family"
+      ],
+      "dest": "dev_per_family",
+      "nargs": null,
+      "const": null,
+      "default": 4,
+      "type": "int",
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--heldout-per-family"
+      ],
+      "dest": "heldout_per_family",
+      "nargs": null,
+      "const": null,
+      "default": 4,
+      "type": "int",
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--max-configs"
+      ],
+      "dest": "max_configs",
+      "nargs": null,
+      "const": null,
+      "default": 16,
+      "type": "int",
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--out"
+      ],
+      "dest": "out",
+      "nargs": null,
+      "const": null,
+      "default": "",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "login": {
+    "help": "sign in to a subscription (Sign in with ChatGPT)",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_login",
+     "logout": false
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "provider",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": [
+       "chatgpt"
+      ],
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "logout": {
+    "help": "sign out of a subscription (Sign in with ChatGPT)",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_login",
+     "logout": true
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "provider",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": [
+       "chatgpt"
+      ],
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "pr": {
+    "help": "push a finished task's bucephalus/ branch and open a draft PR (needs gh)",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_pr"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "task_id",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--remote"
+      ],
+      "dest": "remote",
+      "nargs": null,
+      "const": null,
+      "default": "origin",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "github": {
+    "help": "GitHub as a task source: allowlists, a signed webhook, polling, running tasks",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_github"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [],
+      "dest": "action",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": [
+       "allow",
+       "deny",
+       "list",
+       "hook",
+       "poll",
+       "run",
+       "app-key",
+       "app-forget"
+      ],
+      "required": true,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [],
+      "dest": "name",
+      "nargs": "?",
+      "const": null,
+      "default": "",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "owner/repo, a login, a hook name, or the App's .pem file",
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--list"
+      ],
+      "dest": "list",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": null,
+      "choices": [
+       "repo",
+       "trigger",
+       "merge"
+      ],
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   },
+   "serve": {
+    "help": "run the control plane",
+    "description": null,
+    "defaults": {
+     "fn": "cmd_serve"
+    },
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "flags": [
+       "--host"
+      ],
+      "dest": "host",
+      "nargs": null,
+      "const": null,
+      "default": "127.0.0.1",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
+       "--port"
+      ],
+      "dest": "port",
+      "nargs": null,
+      "const": null,
+      "default": 8901,
+      "type": "int",
+      "choices": null,
+      "required": false,
+      "help": null,
+      "metavar": null,
+      "kind": "_StoreAction"
+     }
+    ],
+    "commands": {}
+   }
+  }
+ },
+ "routes": [
+  [
+   [
+    "DELETE"
+   ],
+   "/background",
+   null,
+   "delete_background",
+   true
+  ],
+  [
+   [
+    "DELETE"
+   ],
+   "/channels/github/allow/{lst}/{login}",
+   null,
+   "delete_github_allow",
+   true
+  ],
+  [
+   [
+    "DELETE"
+   ],
+   "/channels/telegram/allow/{sender}",
+   null,
+   "delete_allow",
+   true
+  ],
+  [
+   [
+    "DELETE"
+   ],
+   "/keys/{name}",
+   null,
+   "delete_key",
+   true
+  ],
+  [
+   [
+    "DELETE"
+   ],
+   "/presets/{name}",
+   null,
+   "delete_preset",
+   true
+  ],
+  [
+   [
+    "DELETE"
+   ],
+   "/schedules/{sid}",
+   null,
+   "delete_schedule",
+   true
+  ],
+  [
+   [
+    "DELETE"
+   ],
+   "/suites/{suite_id}",
+   null,
+   "delete_suite",
+   true
+  ],
+  [
+   [
+    "DELETE"
+   ],
+   "/suites/{suite_id}/tasks/{task_id}",
+   null,
+   "delete_task",
+   true
+  ],
+  [
+   [
+    "DELETE"
+   ],
+   "/tasks/{task_id}/files",
+   null,
+   "delete_file",
+   true
+  ],
+  [
+   [
+    "DELETE"
+   ],
+   "/webhooks/{name}",
+   null,
+   "delete_webhook",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/",
+   null,
+   "index",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/alerts",
+   null,
+   "get_alerts",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/analytics",
+   null,
+   "get_analytics",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/approvals",
+   null,
+   "get_approvals",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/background",
+   null,
+   "get_background",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/config",
+   null,
+   "get_config",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/context",
+   null,
+   "get_context",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/conversations",
+   null,
+   "get_conversations",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/conversations/{cid}",
+   null,
+   "get_conversation",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/conversations/{cid}/export",
+   null,
+   "export_conversation",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/documents",
+   null,
+   "get_documents",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/documents/{name}",
+   null,
+   "get_document",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/force-graph.min.js",
+   null,
+   "asset",
+   false
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/gate/{skill_id}",
+   null,
+   "gate_status",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/graph/overview",
+   null,
+   "get_overview",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/health",
+   null,
+   "health",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/keys",
+   null,
+   "get_keys",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/mcp",
+   null,
+   "get_mcp",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/md.js",
+   null,
+   "asset",
+   false
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/memory",
+   null,
+   "get_memory",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/metrics/{task_id}",
+   null,
+   "get_metrics",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/models",
+   null,
+   "get_models",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/panels/{name}",
+   null,
+   "get_panel",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/policy",
+   null,
+   "get_policy",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/policy/history",
+   null,
+   "policy_history",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/presets",
+   null,
+   "get_presets",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/reviews/{task_id}",
+   null,
+   "get_reviews",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/skills",
+   null,
+   "list_skills",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/skills/{skill_id}",
+   null,
+   "get_skill",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/suites",
+   null,
+   "list_suites",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/suites/{suite_id}",
+   null,
+   "get_suite",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/system",
+   null,
+   "get_system",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/system/backups",
+   null,
+   "get_backups",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/system/backups/{name}",
+   null,
+   "get_backup",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/tasks",
+   null,
+   "list_tasks",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/tasks/{task_id}",
+   null,
+   "get_task",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/tasks/{task_id}/call",
+   null,
+   "get_call",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/tasks/{task_id}/calls",
+   null,
+   "get_calls",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/tasks/{task_id}/checkpoints",
+   null,
+   "get_checkpoints",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/tasks/{task_id}/diff",
+   null,
+   "get_diff",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/tasks/{task_id}/files",
+   null,
+   "get_files",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/tasks/{task_id}/plan",
+   null,
+   "get_plan",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/tasks/{task_id}/stream",
+   null,
+   "stream",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/tasks/{task_id}/trace",
+   null,
+   "get_trace",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/theme",
+   null,
+   "get_theme",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/ui.css",
+   null,
+   "asset",
+   false
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/ui.js",
+   null,
+   "asset",
+   false
+  ],
+  [
+   [
+    "GET"
+   ],
+   "/webhooks",
+   null,
+   "get_webhooks",
+   true
+  ],
+  [
+   [
+    "GET",
+    "HEAD"
+   ],
+   "/docs",
+   null,
+   "swagger_ui_html",
+   false
+  ],
+  [
+   [
+    "GET",
+    "HEAD"
+   ],
+   "/docs/oauth2-redirect",
+   null,
+   "swagger_ui_redirect",
+   false
+  ],
+  [
+   [
+    "GET",
+    "HEAD"
+   ],
+   "/openapi.json",
+   null,
+   "openapi",
+   false
+  ],
+  [
+   [
+    "GET",
+    "HEAD"
+   ],
+   "/redoc",
+   null,
+   "redoc_html",
+   false
+  ],
+  [
+   [
+    "PATCH"
+   ],
+   "/conversations/{cid}",
+   null,
+   "patch_conversation",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/approvals/{approval_id}",
+   null,
+   "post_approval",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/channels/github/allow",
+   null,
+   "post_github_allow",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/channels/telegram/allow",
+   null,
+   "post_allow",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/config/apply",
+   null,
+   "post_config_apply",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/config/propose",
+   null,
+   "post_config_propose",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/conversations",
+   null,
+   "post_conversation",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/conversations/archive_older",
+   null,
+   "post_archive_older",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/conversations/{cid}/branch",
+   null,
+   "branch_conversation",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/conversations/{cid}/delete",
+   null,
+   "delete_conversation",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/conversations/{cid}/merge",
+   null,
+   "merge_conversation",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/conversations/{cid}/messages",
+   null,
+   "post_message",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/hooks/{name}",
+   202,
+   "post_hook",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/mcp/{name}/test",
+   null,
+   "post_mcp_test",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/memory/accept",
+   null,
+   "post_memory_accept",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/memory/forget",
+   null,
+   "post_memory_forget",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/models/run",
+   null,
+   "post_model_run",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/models/select",
+   null,
+   "post_model_select",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/models/unload",
+   null,
+   "post_model_unload",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/presets/{name}/apply",
+   null,
+   "apply_preset",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/schedules",
+   null,
+   "post_schedule",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/schedules/{sid}/pause",
+   null,
+   "pause_schedule",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/schedules/{sid}/resume",
+   null,
+   "resume_schedule",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/schedules/{sid}/run",
+   null,
+   "run_schedule",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/settings/long_files",
+   null,
+   "post_long_files",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/skills",
+   null,
+   "add_skill",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/skills/import",
+   null,
+   "import_skill",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/suites",
+   null,
+   "create_suite",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/suites/{suite_id}/import",
+   null,
+   "import_tasks",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/suites/{suite_id}/tasks",
+   null,
+   "upsert_task",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/system/backup",
+   null,
+   "post_backup",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/system/backups/{name}/check",
+   null,
+   "check_backup",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/tasks",
+   null,
+   "post_task",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/tasks/{task_id}/files",
+   null,
+   "post_files",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/tasks/{task_id}/files/mkdir",
+   null,
+   "post_folder",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/tasks/{task_id}/message",
+   null,
+   "post_task_message",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/tasks/{task_id}/pause",
+   null,
+   "post_pause",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/tasks/{task_id}/plan",
+   null,
+   "post_plan",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/tasks/{task_id}/plan/approve",
+   null,
+   "post_approve",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/tasks/{task_id}/plan/reject",
+   null,
+   "post_reject",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/tasks/{task_id}/pr",
+   null,
+   "post_pr",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/tasks/{task_id}/rewind",
+   null,
+   "post_rewind",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/tasks/{task_id}/run",
+   null,
+   "post_run",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/tasks/{task_id}/steer",
+   null,
+   "post_steer",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/webhooks",
+   null,
+   "post_webhook",
+   true
+  ],
+  [
+   [
+    "POST"
+   ],
+   "/webhooks/{name}/enabled",
+   null,
+   "post_webhook_enabled",
+   true
+  ],
+  [
+   [
+    "PUT"
+   ],
+   "/background",
+   null,
+   "put_background",
+   true
+  ],
+  [
+   [
+    "PUT"
+   ],
+   "/keys/{name}",
+   null,
+   "put_key",
+   true
+  ],
+  [
+   [
+    "PUT"
+   ],
+   "/policy",
+   null,
+   "put_policy",
+   true
+  ],
+  [
+   [
+    "PUT"
+   ],
+   "/presets/{name}",
+   null,
+   "put_preset",
+   true
+  ],
+  [
+   [
+    "PUT"
+   ],
+   "/schedules/{sid}",
+   null,
+   "put_schedule",
+   true
+  ],
+  [
+   [
+    "PUT"
+   ],
+   "/tasks/{task_id}/files",
+   null,
+   "put_files",
+   true
+  ]
+ ]
+}
