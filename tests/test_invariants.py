@@ -83,6 +83,8 @@ def test_events_are_never_updated_and_deleted_only_whole_by_removal_after_the_an
             offenders.append(f"{rel}: a delete or update whose table is a variable, in a file that names 'events'")
     assert not offenders, offenders
     assert deletes == ["kernel/events.py"], deletes
+    owner = (SRC / "kernel" / "events.py").read_text(encoding="utf-8").lower()
+    assert owner.count("delete from events where task_id in (") == owner.count("delete from events") == 1
     assert callers == ["kernel/removal.py"], callers
     src = (SRC / "kernel" / "removal.py").read_text(encoding="utf-8")
     assert src.index("ctx.anchor.record(TOMBSTONE") < src.index(".delete_removed_tasks(ids)")
