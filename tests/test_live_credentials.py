@@ -42,7 +42,7 @@ def exercise_anthropic(backend) -> None:
     assert stamps[0] <= done
     assert resp.usage.input_tokens > 0 and resp.usage.output_tokens > 0, resp.usage
     assert resp.raw.get("stop_reason") in ("end_turn", "stop_sequence", "max_tokens"), resp.raw
-    assert str(resp.raw.get("model", "")).startswith(backend.cfg.model), resp.raw
+    assert str(resp.raw.get("model", "")).startswith(backend.model), resp.raw
 
 
 def need(var: str, what: str) -> str:
@@ -71,9 +71,12 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        self.do_POST()
+
     def do_POST(self):
         n = int(self.headers.get("content-length") or 0)
-        body = json.loads(self.rfile.read(n) or b"{}")
+        body = json.loads(self.rfile.read(n) or b"{}") if self.command == "POST" else None
         self.server.requests.append((self.path, body))
         status, ctype, payload = self.server.respond(self.path, body)
         self.send_response(status)
@@ -137,7 +140,15 @@ def _sse(model: str, pieces: list[str]) -> bytes:
     return "".join(out).encode()
 
 
-def anthropic_api(path: str, body: dict):
+LISTED = [("claude-opus-5", "2026-03-01"), ("claude-opus-5-5", "2026-10-01"),
+          ("claude-sonnet-5", "2026-04-01"), ("claude-sonnet-5-5", "2026-10-15")]
+
+
+def anthropic_api(path: str, body: dict | None):
+    if body is None and path.startswith("/v1/models"):
+        data = [{"type": "model", "id": i, "display_name": i, "created_at": f"{d}T00:00:00Z"} for i, d in LISTED]
+        return 200, "application/json", json.dumps(
+            {"data": data, "has_more": False, "first_id": data[0]["id"], "last_id": data[-1]["id"]}).encode()
     if not path.startswith("/v1/messages") or not body.get("stream"):
         return 400, "application/json", json.dumps({"type": "error", "error": {
             "type": "invalid_request_error", "message": "fake: streaming only"}}).encode()
@@ -149,6 +160,13 @@ def test_the_anthropic_body_against_a_fake_api(fake_server, monkeypatch, name):
     srv, base = fake_server(anthropic_api)
     monkeypatch.setenv("ANTHROPIC_BASE_URL", base)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-key")
+    from agent.models import tiers
+
+    tiers.forget()
     exercise_anthropic(AnthropicBackend(name, anthropic_backends()[name]))
-    ((_, body),) = srv.requests
-    assert body["model"] == anthropic_backends()[name].model and body["stream"] is True
+    tiers.forget()
+    (models, _), (_, body) = srv.requests
+    assert models.startswith("/v1/models")
+    assert body["model"] == {"cloud": "claude-opus-5-5", "review": "claude-sonnet-5-5"}[name] and body["stream"] is True
+    assert "tool_choice" not in body and body.get("thinking", {"type": "adaptive"}) == {"type": "adaptive"}
+    assert body["output_config"]["effort"] == anthropic_backends()[name].effort

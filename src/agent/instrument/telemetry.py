@@ -26,14 +26,15 @@ def begin_call(conn: sqlite3.Connection, task_id: str, backend: str, purpose: st
 
 
 def complete_call(conn: sqlite3.Connection, call_id: int, usage: TokenUsage,
-                  cost: float, wall_ms: int) -> None:
+                  cost: float, wall_ms: int, model: str | None = None,
+                  price_flag: str | None = None) -> None:
     conn.execute(
         """UPDATE calls SET input_tokens=?, output_tokens=?, cache_read_tokens=?,
                             cache_write_tokens=?, cost_usd=?, wall_ms=?,
-                            outcome='returned'
+                            outcome='returned', model=COALESCE(?, model), price_flag=?
            WHERE id=?""",
         (usage.input_tokens, usage.output_tokens, usage.cache_read_tokens,
-         usage.cache_write_tokens, cost, wall_ms, call_id),
+         usage.cache_write_tokens, cost, wall_ms, model, price_flag, call_id),
     )
     conn.commit()
 

@@ -65,6 +65,7 @@ class AgentContext:
         sync_memory(self.conn, self.memory)
         self._memory_frozen: dict[str, dict] = {}
         self._notes_frozen: dict[str, str] = {}
+        self._announced: set[tuple[str, str | None]] = set()
         self.mcp_servers: list = []
         self.telemetry = Telemetry(self.conn, cloud_backend_names(config),
                                    cache_reporting_backend_names(config))
@@ -131,7 +132,12 @@ class AgentContext:
             to = plan_limit.failover(self, task_id, b, e)
             return self.call_model(task, to, purpose, escalated=escalated, **kwargs)
         cost = b.price.of(resp.usage)
-        complete_call(self.conn, cid, resp.usage, cost, resp.wall_ms)
+        served = (resp.raw or {}).get("model")
+        complete_call(self.conn, cid, resp.usage, cost, resp.wall_ms, model=served,
+                      price_flag="tier_max" if b.price.estimated else None)
+        if getattr(b, "tier", None) and (b.name, served) not in self._announced:
+            self._announced.add((b.name, served))
+            self.log.append(task_id, "model.resolved", {"backend": b.name, "tier": b.tier, "model": served})
         if b.cfg.billing == "api":
             if not isinstance(task, str):
                 self.log.append(task_id, "task.budget_spent", {"usd": round(cost, 8)})
