@@ -10,6 +10,30 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Wave C close: M1 model tiers - 2026-12-21 (HARNESS_VERSION 29 for Wave C; prompt bytes identical to 28)
+
+Config names a model tier for `kind: anthropic` and the harness finds the newest model (`src/agent/models/tiers.py`).
+- `model: opus | sonnet | haiku | fable` resolves at the backend's first use through the Models API
+  (`client.models.list()`): the newest listed id of that tier by `created_at`, cached for the process. A full id
+  (`claude-opus-5-5`) pins and never asks. No credentials, offline, or no listed model of the tier is a
+  `BackendError` naming the tier; nothing is guessed and no request goes out.
+- The exact id is on every call: the request's `model`, `calls.model` (overwritten with the id the API answered
+  with), and one `model.resolved` event per backend and id per process.
+- `cost.PRICES` is keyed by exact id (Opus 5.5 $4/$20, Sonnet 5.5 $2/$10, Haiku 5.5 $0.10/$0.50, Fable 5.2 $8/$40,
+  the older ids kept; dated ids drop their date; Fable/Mythos 5.1 cache reads corrected to $0.25). An id of a known
+  tier missing from the table is charged at that tier's highest listed price and `calls.price_flag` says `tier_max`,
+  so budgets never undercount. A config price still wins; `config.yaml` no longer carries one.
+- Request bodies follow capabilities, not names: `thinking` and effort levels from the Models API's
+  `capabilities.thinking.types.adaptive` and `capabilities.effort.<level>`; whether `{type: "disabled"}` is accepted
+  from a small per-id table (the API has no field for it, D100), so Opus 5.5 and Sonnet 5.5 never get it (thinking
+  is left adaptive). `output_config.effort` is always sent where effort is supported (Opus 5.5 would default to
+  `medium`); an effort level the Models API rules out is refused by name. No `tool_choice`, `budget_tokens` or
+  `temperature` is sent (checked for Opus 5.5 and Sonnet 5.5 at every effort, tier or pinned).
+- `config.yaml`: `cloud` is `opus`, `review` is `sonnet`. `config.architect.yaml` and `config.verify.yaml` name no
+  Claude id. The fake-HTTP adapter test now serves `GET /v1/models` too.
+- HARNESS_VERSION 29 closes Wave C (W7, G-M, G-C, S4, S6, M1): no Wave C PR changed prompt bytes; 28's numbers
+  compare. Tested with a fake Models API only; the first live call is D26's.
+
 ## G-C GitHub App credentials - 2026-12-20 (no HARNESS_VERSION change: no prompt bytes)
 
 Unattended GitHub work can run on the user's own GitHub App instead of their `gh` login (`docs/GITHUB_APP.md` has
