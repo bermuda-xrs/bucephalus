@@ -5,28 +5,21 @@ skills_path: "./skills_store"
 backends:
   cloud:
     kind: anthropic
-    model: "claude-opus-5"          # spec said claude-sonnet-4-6; verified current
+    model: "opus"                   # M1: a tier (opus|sonnet|haiku|fable) resolves to the newest model at start; a full id pins
     reports_prompt_cache: true      # cache_read_input_tokens; UNVERIFIED like the rest of this adapter
-    input_cost_per_mtok: 5.00
-    output_cost_per_mtok: 25.00
-    cache_read_per_mtok: 0.50       # ~0.1x input
-    cache_write_per_mtok: 6.25      # ~1.25x input, 5-minute TTL
+                                    # prices come from cost.PRICES by the resolved id; *_cost_per_mtok here would override it
     context_window: 1000000         # advertised maximum
     usable_context_window: 200000   # what M3.4 budgets against; see the ceiling note
     trust_tier: cloud
     effort: "high"                  # low|medium|high|xhigh|max
-    thinking: "adaptive"            # adaptive|disabled  (disabled only at effort<=high)
-    accepts_temperature: false      # opus-5/sonnet-5 reject temperature with a 400
+    thinking: "adaptive"            # adaptive|disabled  (disabled is sent only to models that accept it)
+    accepts_temperature: false      # current models reject temperature with a 400
     max_output_tokens: 16000
 
   review:                            # M13.3 auto-review — MUST differ from the executor
     kind: anthropic
-    model: "claude-sonnet-5"
+    model: "sonnet"
     reports_prompt_cache: true      # cache_read_input_tokens; UNVERIFIED like the rest of this adapter
-    input_cost_per_mtok: 3.00
-    output_cost_per_mtok: 15.00
-    cache_read_per_mtok: 0.30
-    cache_write_per_mtok: 3.75
     context_window: 1000000
     usable_context_window: 200000
     trust_tier: cloud

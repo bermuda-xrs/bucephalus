@@ -30,6 +30,7 @@ EVENT_TYPES = frozenset(
         "task.created",
         "task.status_changed",
         "task.budget_spent",
+        "model.resolved",
         "model.called",
         "model.returned",
         "tool.intent",

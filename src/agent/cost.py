@@ -1,23 +1,28 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from .kernel.scope import run_root
 from .instrument.telemetry import API_USD, PLAN_USD
 from .kernel.types import Budget, TokenUsage
 
-# $/Mtok: input, output, cache read. A 5-minute cache write is 1.25x input.
-# ponytail: pinned from Anthropic's list prices (2026-11-03); a config price wins, an unknown model costs 0
+# $/Mtok: input, output, cache read, keyed by exact id. A 5-minute cache write is 1.25x input.
+# ponytail: Anthropic's list prices (2026-11-03); a config price wins over the table
 PRICES = {
     "claude-fable-5-2": (8.0, 40.0, 0.20), "claude-mythos-5-2": (8.0, 40.0, 0.20),
-    "claude-fable-5-1": (10.0, 50.0, 1.0), "claude-mythos-5-1": (10.0, 50.0, 1.0), "claude-fable-5": (10.0, 50.0, 1.0),
-    "claude-opus-5-5": (4.0, 20.0, 0.20), "claude-opus-5": (5.0, 25.0, 0.50), "claude-opus-4": (5.0, 25.0, 0.50),
-    "claude-sonnet-5-5": (2.0, 10.0, 0.10), "claude-sonnet-5": (2.0, 10.0, 0.20), "claude-sonnet-4": (3.0, 15.0, 0.30),
-    "claude-haiku-5-5": (0.10, 0.50, 0.01), "claude-haiku-4": (1.0, 5.0, 0.10),
-    "fable": (8.0, 40.0, 0.20), "opus": (4.0, 20.0, 0.20), "sonnet": (2.0, 10.0, 0.10), "haiku": (0.10, 0.50, 0.01),
+    "claude-fable-5-1": (10.0, 50.0, 0.25), "claude-mythos-5-1": (10.0, 50.0, 0.25),
+    "claude-fable-5": (10.0, 50.0, 1.0), "claude-mythos-5": (10.0, 50.0, 1.0),
+    "claude-opus-5-5": (4.0, 20.0, 0.20), "claude-opus-5": (5.0, 25.0, 0.50), "claude-opus-4-8": (5.0, 25.0, 0.50),
+    "claude-opus-4-7": (5.0, 25.0, 0.50), "claude-opus-4-6": (5.0, 25.0, 0.50), "claude-opus-4-5": (5.0, 25.0, 0.50),
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10), "claude-sonnet-5": (2.0, 10.0, 0.20), "claude-sonnet-4-6": (3.0, 15.0, 0.30),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01), "claude-haiku-4-5": (1.0, 5.0, 0.10),
 }
+# the newest listed id of each tier, for a bare tier name (claude_cli's `opus`)
+NEWEST = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
+          "fable": "claude-fable-5-2"}
 # prompt tokens over which every rate is multiplied
-LONG = {"claude-haiku-5-5": (100_000, 5.0), "haiku": (100_000, 5.0)}
+LONG = {"claude-haiku-5-5": (100_000, 5.0)}
 WARN_AT = 0.8
 
 
@@ -33,6 +38,7 @@ class Price:
     cache_write: float = 0.0
     long_over: int | None = None
     long_x: float = 1.0
+    estimated: bool = False
 
     def of(self, u: TokenUsage) -> float:
         usd = (u.input_tokens * self.input + u.output_tokens * self.output
@@ -43,14 +49,22 @@ class Price:
 
 def price(cfg) -> Price:
     own = Price(cfg.input_cost_per_mtok, cfg.output_cost_per_mtok, cfg.cache_read_per_mtok, cfg.cache_write_per_mtok)
-    if own != Price():
-        return own
-    model = cfg.model.split("/")[-1].removesuffix("[1m]")
-    key = max((k for k in PRICES if model == k or model.startswith(k + "-")), key=len, default=None)
-    if key is None:
-        return own
-    i, o, r = PRICES[key]
-    return Price(i, o, r, i * 1.25, *LONG.get(key, (None, 1.0)))
+    return own if own != Price() else price_of(cfg.model)
+
+
+def price_of(model: str) -> Price:
+    from .models.tiers import tier_of
+
+    model = re.sub(r"-\d{8}$", "", model.split("/")[-1].removesuffix("[1m]"))
+    model = NEWEST.get(model, model)
+    if model in PRICES:
+        i, o, r = PRICES[model]
+        return Price(i, o, r, i * 1.25, *LONG.get(model, (None, 1.0)))
+    tier = tier_of(model)
+    if tier is None:
+        return Price()
+    i, o, r = (max(v[k] for m, v in PRICES.items() if tier_of(m) == tier) for k in range(3))
+    return Price(i, o, r, i * 1.25, estimated=True)
 
 
 _DOWN = "WITH RECURSIVE run(id) AS (SELECT ? UNION ALL SELECT t.id FROM tasks t JOIN run ON t.parent_id = run.id) "

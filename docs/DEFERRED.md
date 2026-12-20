@@ -6,7 +6,7 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 |---|---|
 | D2 | open: diagnosis, no measurement at risk |
 | D16 | open: checked at run start and in the console for Ollama-served backends; not for other servers |
-| D26 | open: needs a bot token and an API key (the user's); D25 and D31 close with it |
+| D26 | open: needs a bot token and an API key (the user's); D25 and D31 close with it, and M1's first live tier resolution |
 | D27 | open: the bot's queue, with D26 |
 | D32 | known and accepted |
 | D33 | open: a HARNESS_VERSION change; its criterion is measured at zero |
@@ -25,10 +25,27 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D92 | known: the arsenal's limits (items cannot import items; fixed decay floor) |
 | D94 | known: editors get no diffs over ACP; review in the editor's source control |
 | D95 | known: the test sandbox's limits (children that do not import `agent`; programs not on the denylist) |
+| D96 | open: the merge setting has merged nothing live; unattended merges use the App token once the user sets it up |
+| D98 | open: the GitHub App has minted no live token |
+| D100 | known: whether a model accepts disabled thinking comes from a per-id table, not the Models API |
 | D97 | open: the Copilot backend (S4) is built against a fake SDK client; no live call yet |
 | D99 | open: the Grok backend (S6) is built against a fake `grok`; no live call; limit message and some flags unverified |
 
 ---
+
+## D100 - one capability is not in the Models API (2026-12-21, M1)
+
+The Models API (`anthropic` 0.122, `ModelCapabilities`) reports `thinking.types.adaptive`, `thinking.types.enabled`
+and `effort.<level>`, which the adapter uses. It has no field for whether `thinking: {type: "disabled"}` is accepted
+(Opus 5.5 and Sonnet 5.5 refuse it at every effort; Opus 5 and Haiku 5.5 only up to `high`), for forced
+`tool_choice`, or for the default effort.
+- `tiers.DISABLE_THINKING_UP_TO` lists the ids that accept disabled thinking and the highest effort they accept it
+  at; any other id, a new one included, gets no `thinking` field when config asks for `disabled` (adaptive runs).
+- The adapter never sends `tool_choice`, so forced tool use needs no capability; effort is always sent explicitly.
+- A pinned id skips the Models API, so it has no capability record: adaptive thinking and every effort level are
+  assumed, as before M1.
+- Mythos ids are not a tier and are priced only when listed in `cost.PRICES`.
+**What closes it:** a Models API capability for disabled thinking; then the table goes.
 
 ## D99 - Grok (S6) has made no live call (2026-12-20)
 

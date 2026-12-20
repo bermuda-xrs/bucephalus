@@ -4,7 +4,9 @@ import json
 import time
 
 from ..config import BackendConfig
+from ..cost import price, price_of
 from ..kernel.types import ModelResponse, TokenUsage
+from . import tiers
 from .base import BackendBase, BackendError
 from .stall import StallWatch, injected_stall, injecting_timeout, next_call_index
 
@@ -12,8 +14,27 @@ from .stall import StallWatch, injected_stall, injecting_timeout, next_call_inde
 class AnthropicBackend(BackendBase):
     def __init__(self, name: str, cfg: BackendConfig, client=None):
         super().__init__(name, cfg)
-        self.model = cfg.model
         self._client = client
+        self.model = cfg.model
+
+    @property
+    def resolved(self) -> tiers.Resolved:
+        if self._resolved is None:
+            self._resolved = tiers.resolve(self.client, self.tier)
+            if self.price == price_of(self.tier):
+                self.price = price_of(self._resolved.id)
+        return self._resolved
+
+    @property
+    def model(self) -> str:
+        return self.resolved.id
+
+    @model.setter
+    def model(self, value: str) -> None:
+        self.tier = value if value in tiers.TIERS else None
+        self._resolved = None if self.tier else tiers.Resolved(value)
+        self.cfg.model = value
+        self.price = price(self.cfg)
 
     @property
     def client(self):
@@ -36,6 +57,7 @@ class AnthropicBackend(BackendBase):
         on_chunk=None,
     ) -> ModelResponse:
         t0 = time.time()
+        r = self.resolved
 
         kwargs: dict = {
             "model": self.model,
@@ -54,15 +76,16 @@ class AnthropicBackend(BackendBase):
         if self.cfg.accepts_temperature:
             kwargs["temperature"] = temperature
 
-        output_config: dict = {"effort": self.cfg.effort}
+        output_config: dict = {}
+        if effort := tiers.effort_param(r, self.cfg.effort):
+            output_config["effort"] = effort
         if schema:
             output_config["format"] = {"type": "json_schema", "schema": schema}
-        kwargs["output_config"] = output_config
+        if output_config:
+            kwargs["output_config"] = output_config
 
-        if self.cfg.thinking == "adaptive":
-            kwargs["thinking"] = {"type": "adaptive"}
-        elif self.cfg.effort in ("low", "medium", "high"):
-            kwargs["thinking"] = {"type": "disabled"}
+        if thinking := tiers.thinking_param(r, self.cfg.thinking, self.cfg.effort):
+            kwargs["thinking"] = thinking
 
         watch = StallWatch(f"anthropic|{self.model}")
         n = next_call_index()
