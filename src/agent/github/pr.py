@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
 from .. import gitmode
 from ..gitmode import GitModeError
+from ..kernel.events import EventLog
 from . import checks
 from .client import Gh
 
@@ -23,17 +23,15 @@ class PrState:
 
 
 def pr_state(conn, task_id: str) -> PrState:
-    committed = conn.execute("SELECT 1 FROM events WHERE task_id=? AND type='git.committed' LIMIT 1",
-                             (task_id,)).fetchone() is not None
-    row = conn.execute("SELECT json_extract(payload_json, '$.url'), json_extract(payload_json, '$.head') FROM events WHERE task_id=? "
-                       "AND type IN ('pr.opened', 'pr.pushed') ORDER BY seq DESC LIMIT 1", (task_id,)).fetchone()
-    return PrState(committed, *(row or (None, None)))
+    log = EventLog(conn)
+    row = log.last(task_id, "pr.opened", "pr.pushed")
+    p = row["payload"] if row else {}
+    return PrState(log.has(task_id, "git.committed"), p.get("url"), p.get("head"))
 
 
 def task_repo(conn, task_id: str) -> str:
-    row = conn.execute("SELECT json_extract(payload_json, '$.repo') FROM events WHERE task_id=? AND type='github.event' "
-                       "ORDER BY seq LIMIT 1", (task_id,)).fetchone()
-    return str(row[0] or "") if row else ""
+    row = EventLog(conn).first(task_id, "github.event")
+    return str(row["payload"].get("repo") or "") if row else ""
 
 
 def _section(title: str, text: str | None) -> str:
@@ -46,10 +44,8 @@ def pr_body(ctx, task, w: dict) -> str:
     runs = ctx.config.resolve_state("runs") / task.id
     read = {n: (runs / f"{n}.md").read_text(encoding="utf-8", errors="replace") if (runs / f"{n}.md").is_file() else None
             for n in ("progress", "verdict")}
-    checks_run = [f"- {p.get('verifier')}: {t.split('.')[1]}" for t, p in (
-        (t, json.loads(p)) for t, p in ctx.conn.execute(
-            "SELECT type, payload_json FROM events WHERE task_id=? AND type IN ('verify.passed', 'verify.failed') "
-            "ORDER BY seq", (task.id,)))]
+    checks_run = [f"- {e['payload'].get('verifier')}: {e['type'].split('.')[1]}"
+                  for e in ctx.log.events(task.id, "verify.passed", "verify.failed")]
     m = ctx.telemetry.metrics(task.id)
     cost = f"${m.cost_usd:.4f} over {m.n_calls} model calls" if m.n_calls else None
     whos = [*trailers(w), f"Push-approved-by: {w['push_approved_by']}", f"GitHub-actor: {w.get('github_actor') or 'none'}"]

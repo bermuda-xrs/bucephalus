@@ -122,7 +122,7 @@ def _examine(d: Path) -> dict:
         try:
             problems = [r[0] for r in conn.execute("PRAGMA integrity_check") if r[0] != "ok"]
             tasks = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
-            events = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+            events = EventLog(conn).select("COUNT(*)")[0][0]
             memory = MemoryStore(d / "memory") if (d / "memory").is_dir() else None
             problems += [f"{f['task_id']}: {f['detail']}"
                          for f in critical(verify_all(conn, EventLog(conn), Anchor(d / "chain.anchor"), memory))]

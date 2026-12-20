@@ -268,10 +268,7 @@ def create_app(ctx: AgentContext) -> FastAPI:
 
         task = _task(task_id)
         plan = load_plan(ctx, task_id)
-        step = ctx.conn.execute(
-            "SELECT COUNT(*) FROM events WHERE task_id=? AND type='model.called'",
-            (task_id,),
-        ).fetchone()[0]
+        step = ctx.log.count(task_id, "model.called")
         from .conversations import conversation_of
 
         answer = ctx.conn.execute(
@@ -396,10 +393,8 @@ def create_app(ctx: AgentContext) -> FastAPI:
     def get_calls(task_id: str) -> list:
         _task(task_id)
         out, by_key = [], {}
-        for etype, payload in ctx.conn.execute(
-                "SELECT type, payload_json FROM events WHERE task_id=? AND type IN ('tool.intent', 'tool.receipt') "
-                "ORDER BY seq", (task_id,)):
-            d = json.loads(payload)
+        for e in ctx.log.events(task_id, "tool.intent", "tool.receipt"):
+            etype, d = e["type"], e["payload"]
             if etype == "tool.intent":
                 row = {"key": d.get("key", ""), "tool": d.get("tool"), "preview": d.get("preview", "")}
                 out.append(row)
@@ -411,9 +406,7 @@ def create_app(ctx: AgentContext) -> FastAPI:
     @app.get("/tasks/{task_id}/trace")
     def get_trace(task_id: str) -> list:
         _task(task_id)
-        rows = ctx.conn.execute(f"SELECT seq, type, payload_json FROM events WHERE task_id=? AND type IN "
-                                f"({','.join('?' * len(TRACE_EVENTS))}) ORDER BY seq", (task_id, *TRACE_EVENTS))
-        return [{"seq": seq, "type": t, "data": json.loads(p)} for seq, t, p in rows]
+        return [{"seq": e["seq"], "type": e["type"], "data": e["payload"]} for e in ctx.log.events(task_id, *TRACE_EVENTS)]
 
     @app.get("/graph/overview")
     def get_overview(limit: int = Query(2000, ge=1, le=5000)) -> dict:
@@ -426,16 +419,12 @@ def create_app(ctx: AgentContext) -> FastAPI:
         from ..ledger.artifacts import read_artifact
 
         _task(task_id)
-        row = ctx.conn.execute(
-            "SELECT json_extract(payload_json, '$.id') FROM events WHERE task_id=? AND type='artifact.written' "
-            "AND json_extract(payload_json, '$.key')=? ORDER BY seq LIMIT 1", (task_id, key)).fetchone()
-        art = read_artifact(ctx.conn, row[0]) if row else None
+        row = ctx.log.first(task_id, "artifact.written", match={"key": key})
+        art = read_artifact(ctx.conn, row["payload"].get("id")) if row else None
         if art is None:
             raise HTTPException(404, "no such call")
-        rec = ctx.conn.execute(
-            "SELECT payload_json FROM events WHERE task_id=? AND type='tool.receipt' "
-            "AND json_extract(payload_json, '$.key')=? ORDER BY seq LIMIT 1", (task_id, key)).fetchone()
-        receipt = json.loads(rec[0]) if rec else {}
+        rec = ctx.log.first(task_id, "tool.receipt", match={"key": key})
+        receipt = rec["payload"] if rec else {}
         origin = json.loads(ctx.conn.execute("SELECT origin_json FROM artifacts WHERE id=?", (art["id"],)).fetchone()[0])
         text = art["content"]
         return {"tool": origin.get("tool"), "args": origin.get("args", {}), "result": text[:6000],

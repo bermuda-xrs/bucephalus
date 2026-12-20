@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import re
 import shutil
 import time
@@ -8,7 +7,7 @@ from contextlib import closing
 from pathlib import Path
 
 from .db import chain_lock, connect
-from .events import GENESIS
+from .events import GENESIS, EventLog
 from .integrity import ANCHOR_REWRITTEN, REVOKED, TOMBSTONE, _classify
 
 LIVE = ("running", "paused")
@@ -51,9 +50,8 @@ def remove_tasks(ctx, ids: list[str]) -> dict:
             ok, bad = log.verify(t)
             if not ok or _classify(conn, log, t, heads.get(t)) == ANCHOR_REWRITTEN:
                 raise Refused(409, f"{t}'s record already fails verification; deleting it would destroy the evidence")
-        keys = [json.loads(p).get("key") for (p,) in conn.execute(
-            f"SELECT payload_json FROM events WHERE type='tool.intent' AND task_id IN ({marks})", ids)]
-        counts = dict(conn.execute(f"SELECT task_id, COUNT(*) FROM events WHERE task_id IN ({marks}) GROUP BY task_id", ids))
+        keys = [e["payload"].get("key") for t in ids for e in log.events(t, "tool.intent")]
+        counts = {t: log.count(t) for t in ids}
         now, last = time.time(), {t: log.head(t) or GENESIS for t in ids}
         marked, committed = [], False
         with closing(connect(conn.execute("PRAGMA database_list").fetchone()[2])) as w:
@@ -64,7 +62,7 @@ def remove_tasks(ctx, ids: list[str]) -> dict:
                     marked.append(t)
                 w.execute("BEGIN IMMEDIATE")
                 try:
-                    w.execute(f"DELETE FROM events WHERE task_id IN ({marks})", ids)
+                    EventLog(w).delete_removed_tasks(ids)
                     w.execute(f"DELETE FROM search_index WHERE task_id IN ({marks})", ids)
                     for table in DELETE:
                         w.execute(f"DELETE FROM {table} WHERE task_id IN ({marks})", ids)

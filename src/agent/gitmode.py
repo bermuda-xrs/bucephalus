@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import functools
 import hashlib
-import json
 import os
 import subprocess
 import tempfile
@@ -149,6 +148,6 @@ def merge_into(root, branch: str, source: str, message: str) -> str:
 
 
 def task_branch_where(ctx, task) -> tuple[dict | None, str, list[str]]:
-    row = ctx.conn.execute("SELECT payload_json FROM events WHERE task_id=? AND type='git.worktree'", (task.id,)).fetchone()
-    wt = json.loads(row[0]) if row else None
+    row = ctx.log.first(task.id, "git.worktree")
+    wt = row["payload"] if row else None
     return (wt, wt["path"], wt["scopes"]) if wt else (None, ctx.config.root, task.contract.artifact_scope)

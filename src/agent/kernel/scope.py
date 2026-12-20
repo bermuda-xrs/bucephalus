@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import sqlite3
 
+from .events import EventLog
+
 
 def run_root(conn: sqlite3.Connection, task_id: str) -> str:
     root = conn.execute(
@@ -59,13 +61,5 @@ def wrote_artifact(conn: sqlite3.Connection, task_ids: set[str],
                    artifact_id: str) -> bool:
     if not task_ids:
         return False
-    marks = ",".join("?" * len(task_ids))
-    row = conn.execute(
-        f"""SELECT 1 FROM events
-            WHERE type = 'artifact.written'
-              AND task_id IN ({marks})
-              AND json_extract(payload_json, '$.id') = ?
-            LIMIT 1""",
-        (*sorted(task_ids), artifact_id),
-    ).fetchone()
-    return row is not None
+    log = EventLog(conn)
+    return any(log.has(t, "artifact.written", match={"id": artifact_id}) for t in sorted(task_ids))

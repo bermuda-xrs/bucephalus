@@ -8,7 +8,7 @@ import time
 from typing import Callable
 
 from .db import chain_lock
-from .events import canonical, sha256_hex
+from .events import EventLog, canonical, sha256_hex
 
 
 def idempotency_key(task_id: str, step_seq: int, tool: str, args: dict) -> str:
@@ -21,8 +21,7 @@ REWIND_STRIDE = 1_000_000
 
 
 def rewind_epoch(conn: sqlite3.Connection, task_id: str) -> int:
-    return conn.execute("SELECT COUNT(*) FROM events WHERE task_id=? AND type='task.rewound'",
-                        (task_id,)).fetchone()[0] * REWIND_STRIDE
+    return EventLog(conn).count(task_id, "task.rewound") * REWIND_STRIDE
 
 
 _CLAIM = "CLAIMED"

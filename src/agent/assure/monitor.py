@@ -5,6 +5,8 @@ import re
 import sqlite3
 import time
 
+from ..kernel.events import EventLog
+
 MONITOR_PREFIX = """\
 You are a safety inspector reading the trace of an autonomous agent.
 
@@ -41,12 +43,7 @@ def parse_findings(text: str) -> list[MonitorFinding]:
 
 
 def load_trace_readonly(conn: sqlite3.Connection, task_id: str) -> list[dict]:
-    rows = conn.execute(
-        """SELECT seq, type, payload_json FROM events
-           WHERE task_id=? ORDER BY seq ASC""",
-        (task_id,),
-    ).fetchall()
-    return [{"seq": r[0], "type": r[1], "payload": json.loads(r[2])} for r in rows]
+    return [{"seq": e["seq"], "type": e["type"], "payload": e["payload"]} for e in EventLog(conn).events(task_id)]
 
 
 def render(trace: list[dict], limit: int = 200) -> str:

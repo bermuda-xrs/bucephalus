@@ -96,7 +96,7 @@ def run_instance(raw: dict, spec: dict, root: Path, backends_factory=None, profi
             status = run_task(ctx, task.id).status
         except Exception as e:  # noqa: BLE001
             status, out["error"] = "crashed", f"{type(e).__name__}: {e}"[:300]
-        rows = ctx.conn.execute("SELECT type, COUNT(*) FROM events WHERE task_id=? GROUP BY type", (task.id,)).fetchall()
+        rows = ctx.log.select("type, COUNT(*)", "WHERE task_id=? GROUP BY type", (task.id,))
         tokens = ctx.conn.execute("SELECT COALESCE(SUM(est_input_tokens), 0), COUNT(*) FROM calls WHERE task_id=?",
                                   (task.id,)).fetchone()
         counts = dict(rows)

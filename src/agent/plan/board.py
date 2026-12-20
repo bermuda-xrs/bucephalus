@@ -70,10 +70,8 @@ def items(conn, task_id: str, plan) -> list[Item]:
 
 
 def _replay(conn, task_id: str, state: dict[str, Item]) -> list[Item]:
-    marks = ",".join("?" * len(_MOVES))
-    for etype, raw in conn.execute(f"SELECT type, payload_json FROM events WHERE task_id=? AND type IN ({marks}) "
-                                   "ORDER BY seq", (task_id, *_MOVES)):
-        p = json.loads(raw)
+    for e in EventLog(conn).events(task_id, *_MOVES):
+        etype, p = e["type"], e["payload"]
         i = state.setdefault(p["item"], Item(p["item"], "", ""))
         if etype in ("board.item_paused", "board.item_unpaused"):
             i.status = "paused" if etype == "board.item_paused" else "todo"
@@ -162,9 +160,7 @@ def _held(its: list[Item], child_id: str) -> Item | None:
 
 
 def keep_lease(ctx, child) -> None:
-    if child.parent_id is None or ctx.conn.execute(
-            "SELECT 1 FROM events WHERE task_id=? AND type='board.item_taken' "
-            "AND json_extract(payload_json, '$.child')=? LIMIT 1", (child.parent_id, child.id)).fetchone() is None:
+    if child.parent_id is None or not ctx.log.has(child.parent_id, "board.item_taken", match={"child": child.id}):
         return
     with chain_lock(), transaction(ctx.conn) as w:
         item = _held(_replay(w, child.parent_id, {}), child.id)
@@ -213,9 +209,8 @@ def pin_spec(ctx, task) -> None:
 
 
 def _pinned(ctx, task_id: str) -> str | None:
-    row = ctx.conn.execute("SELECT json_extract(payload_json, '$.hash') FROM events WHERE task_id=? AND type=? "
-                           "ORDER BY seq DESC LIMIT 1", (task_id, _PIN)).fetchone()
-    return row[0] if row else None
+    row = ctx.log.last(task_id, _PIN)
+    return row["payload"].get("hash") if row else None
 
 
 def is_board(ctx, task_id: str) -> bool:
@@ -237,9 +232,8 @@ def verify_spec_pin(ctx, task) -> str | None:
 
 
 def _judged_out(ctx, child_id: str) -> str | None:
-    row = ctx.conn.execute("SELECT type, payload_json FROM events WHERE task_id=? AND type IN "
-                           "('verify.passed', 'verify.failed') ORDER BY seq DESC LIMIT 1", (child_id,)).fetchone()
-    p = json.loads(row[1]) if row and row[0] == "verify.failed" else {}
+    row = ctx.log.last(child_id, "verify.passed", "verify.failed")
+    p = row["payload"] if row and row["type"] == "verify.failed" else {}
     if p.get("verifier") != "judge":
         return None
     return ("the judge failed it (reasons held out under measurement)"
@@ -284,11 +278,10 @@ def _delegate(ctx, task, plan, item: Item, spec: str, branch: str | None):
 def _merge(ctx, task, item: Item, child, branch: str) -> None:
     from ..gitmode import merge_into
 
-    row = ctx.conn.execute("SELECT json_extract(payload_json, '$.sha') FROM events WHERE task_id=? AND "
-                           "type='git.committed' ORDER BY seq DESC LIMIT 1", (child.id,)).fetchone()
+    row = ctx.log.last(child.id, "git.committed")
     if row is None:
         return
-    sha = merge_into(ctx.config.root, branch, row[0], f"bucephalus {task.id}: item {item.id}")
+    sha = merge_into(ctx.config.root, branch, row["payload"].get("sha"), f"bucephalus {task.id}: item {item.id}")
     ctx.log.append(task.id, "board.item_merged", {"item": item.id, "child": child.id, "sha": sha})
 
 
@@ -482,6 +475,6 @@ def run_board(ctx, task_id: str, worker: str = "main"):
 
 
 def unfinished(conn) -> list[str]:
-    return [r[0] for r in conn.execute(
-        "SELECT DISTINCT t.id FROM tasks t JOIN events e ON e.task_id = t.id "
-        "WHERE e.type=? AND t.status='running' ORDER BY t.created_at", (_PIN,))]
+    return [r[0] for r in EventLog(conn).select(
+        "DISTINCT t.id", "e JOIN tasks t ON e.task_id = t.id WHERE e.type=? AND t.status='running' ORDER BY t.created_at",
+        (_PIN,))]

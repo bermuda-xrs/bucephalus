@@ -4,6 +4,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 
+from ..kernel.events import EventLog
 from ..kernel.types import TokenUsage
 
 
@@ -127,9 +128,7 @@ class Telemetry:
         return m
 
     def _count_events(self, task_id: str, etype: str) -> int:
-        return self.conn.execute(
-            "SELECT COUNT(*) FROM events WHERE task_id=? AND type=?", (task_id, etype)
-        ).fetchone()[0]
+        return EventLog(self.conn).count(task_id, etype)
 
     def cache_alarm(self, task_id: str) -> str | None:
         m = self.metrics(task_id)

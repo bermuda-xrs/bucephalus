@@ -607,8 +607,10 @@ def _search_index_has_layer(conn: sqlite3.Connection) -> bool:
 
 
 def _search_indexes_actions(conn: sqlite3.Connection) -> bool:
+    from .events import EventLog
+
     if (conn.execute("SELECT 1 FROM search_index WHERE source='action' LIMIT 1").fetchone()
-            or not conn.execute("SELECT 1 FROM events WHERE type='tool.intent' LIMIT 1").fetchone()):
+            or not EventLog(conn).select("1", "WHERE type='tool.intent' LIMIT 1")):
         return False
     from .search import rebuild
 

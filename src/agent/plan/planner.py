@@ -100,9 +100,8 @@ def observe_survey(ctx, task) -> None:
     from ..kernel.types import Taint
     from ..ledger.artifacts import read_artifact
 
-    for (aid,) in ctx.conn.execute("SELECT json_extract(payload_json, '$.artifact') FROM events "
-                                   "WHERE task_id=? AND type='plan.survey'", (task.id,)):
-        art = read_artifact(ctx.conn, aid)
+    for e in ctx.log.events(task.id, "plan.survey"):
+        art = read_artifact(ctx.conn, e["payload"].get("artifact"))
         if art is not None:
             ctx.taint_tracker(task.id).observe(art["content"], Taint.UNTRUSTED)
 

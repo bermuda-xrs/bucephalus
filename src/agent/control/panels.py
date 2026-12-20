@@ -123,9 +123,7 @@ def settings(ctx) -> dict:
 
 
 def logs(ctx, limit: int = 200) -> dict:
-    rows = ctx.conn.execute(
-        "SELECT task_id, seq, type, created_at FROM events ORDER BY id DESC LIMIT ?",
-        (max(1, min(limit, 1000)),)).fetchall()
+    rows = ctx.log.select("task_id, seq, type, created_at", "ORDER BY id DESC LIMIT ?", (max(1, min(limit, 1000)),))
     return {"events": [{"task_id": r[0], "seq": r[1], "type": r[2], "at": r[3]} for r in rows],
             "now": time.time()}
 
@@ -137,10 +135,8 @@ def context_meter(ctx, task_id: str | None = None) -> dict:
     ratio = fill_ratio(ctx.config, ctx)
     used = 0
     if task_id:
-        r = ctx.conn.execute(
-            "SELECT payload_json FROM events WHERE task_id=? AND type='model.called' "
-            "ORDER BY seq DESC LIMIT 1", (task_id,)).fetchone()
+        r = ctx.log.last(task_id, "model.called")
         if r:
-            used = int(json.loads(r[0]).get("est_input_tokens") or 0)
+            used = int(r["payload"].get("est_input_tokens") or 0)
     return {"window": window, "fill_ratio": ratio, "ceiling": int(window * ratio),
             "used": used, "estimated": True}

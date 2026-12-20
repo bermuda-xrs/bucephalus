@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import time
 from contextlib import contextmanager
 
@@ -16,9 +15,7 @@ class RewindError(RuntimeError):
 
 
 def list_checkpoints(ctx, task_id: str) -> list[dict]:
-    rows = ctx.conn.execute(
-        "SELECT payload_json FROM events WHERE task_id=? AND type='checkpoint.shadow' ORDER BY seq", (task_id,))
-    return [json.loads(r[0]) for r in rows]
+    return [e["payload"] for e in ctx.log.events(task_id, "checkpoint.shadow")]
 
 
 @contextmanager
@@ -89,10 +86,8 @@ def undo(ctx, task_id: str) -> dict:
 
 
 def _undo(ctx, task_id: str) -> dict:
-    last = ctx.conn.execute(
-        "SELECT payload_json FROM events WHERE task_id=? AND type='task.rewound' ORDER BY seq DESC LIMIT 1",
-        (task_id,)).fetchone()
-    sha = json.loads(last[0]).get("undo") if last else None
+    last = ctx.log.last(task_id, "task.rewound")
+    sha = last["payload"].get("undo") if last else None
     if not sha:
         raise RewindError("nothing to undo")
     try:

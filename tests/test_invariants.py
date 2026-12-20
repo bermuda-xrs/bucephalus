@@ -71,19 +71,23 @@ def test_monitor_is_not_imported_by_prompt_builders():
 def test_events_are_never_updated_and_deleted_only_whole_by_removal_after_the_anchor():
     import re
 
-    offenders, deletes = [], []
+    offenders, deletes, callers = [], [], []
     for path in SRC.rglob("*.py"):
         text = path.read_text(encoding="utf-8").lower()
         rel = path.relative_to(SRC).as_posix()
         if "update events" in text:
             offenders.append(f"{rel}: update events")
         deletes += [rel] * text.count("delete from events")
+        callers += [rel] * text.count(".delete_removed_tasks(")
         if re.search(r"(delete from|update) \{", text) and re.search(r"[\"']events[\"']", text):
             offenders.append(f"{rel}: a delete or update whose table is a variable, in a file that names 'events'")
     assert not offenders, offenders
-    assert deletes == ["kernel/removal.py"], deletes
+    assert deletes == ["kernel/events.py"], deletes
+    owner = (SRC / "kernel" / "events.py").read_text(encoding="utf-8").lower()
+    assert owner.count("delete from events where task_id in (") == owner.count("delete from events") == 1
+    assert callers == ["kernel/removal.py"], callers
     src = (SRC / "kernel" / "removal.py").read_text(encoding="utf-8")
-    assert src.index("ctx.anchor.record(TOMBSTONE") < src.index("DELETE FROM events WHERE task_id IN")
+    assert src.index("ctx.anchor.record(TOMBSTONE") < src.index(".delete_removed_tasks(ids)")
 
 
 def test_side_effecting_tools_route_through_execute_once():

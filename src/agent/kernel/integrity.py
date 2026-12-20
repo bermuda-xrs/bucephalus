@@ -79,10 +79,7 @@ def _classify(conn: sqlite3.Connection, log: EventLog, task_id: str,
         return None
     if log.head(task_id) == anchored:
         return None
-    still_present = conn.execute(
-        "SELECT 1 FROM events WHERE task_id = ? AND hash = ? LIMIT 1",
-        (task_id, anchored),
-    ).fetchone()
+    still_present = log.select("1", "WHERE task_id = ? AND hash = ? LIMIT 1", (task_id, anchored))
     return ANCHOR_BEHIND if still_present else ANCHOR_REWRITTEN
 
 
