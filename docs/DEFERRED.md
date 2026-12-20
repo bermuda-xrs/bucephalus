@@ -26,8 +26,37 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D94 | known: editors get no diffs over ACP; review in the editor's source control |
 | D95 | known: the test sandbox's limits (children that do not import `agent`; programs not on the denylist) |
 | D97 | open: the Copilot backend (S4) is built against a fake SDK client; no live call yet |
+| D99 | open: the Grok backend (S6) is built against a fake `grok`; no live call; limit message and some flags unverified |
 
 ---
+
+## D99 - Grok (S6) has made no live call (2026-12-20)
+
+`kind: grok_cli` is tested only with `tests/fixtures/fake_grok.py`. Read 2026-12-20 from xai-org/grok-build
+(Apache-2.0), `crates/codegen/xai-grok-pager/docs/user-guide/` 02, 05, 07, 12, 14, 26, and docs.grok.com. Open:
+- the exact usage-limit text: no exit code or event is documented for it. A non-zero exit with
+  `{"type":"error"}` whose message matches usage limit, rate limit, quota, too many requests or 429 is `PlanLimit`
+  (logged); auth, login, unauthorized, 401 or expired text is `NotLoggedIn`. Fix the patterns at the first live run;
+- flags documented but not run: `--tools ""` (whether an empty allowlist means no built-in tools; `--deny` on every
+  tool family backs it up), `--verbatim`, `--no-plan`, `--no-subagents`, `--disable-web-search`, `--max-turns 1`,
+  `--effort` (passed only when `effort:` is set, since Auto may not accept every level);
+- env values not run: `GROK_MEMORY=0`, `GROK_SUBAGENTS=0`, `GROK_WEB_FETCH=0`, `GROK_FEEDBACK_ENABLED=0`,
+  `GROK_TELEMETRY_ENABLED=0`, `GROK_TELEMETRY_TRACE_UPLOAD=0`, `GROK_{CLAUDE,CURSOR}_{AGENTS,HOOKS,MCPS,RULES,SKILLS}_ENABLED=0`
+  (the docs say "enable/disable" without naming the false value);
+- the harness prefix goes into the prompt file with the tail, under grok's own system prompt.
+  `--system-prompt-override` is documented without its argument form; switch to it once checked;
+- grok's tools are off, so harness tools are described in the prompt and the model's JSON action is parsed as text;
+  no MCP bridge (grok exposes MCP tools through `search_tool`/`use_tool`, which a single headless turn cannot be
+  relied on to use);
+- no sign-in status: the CLI documents no status command and `~/.grok/auth.json` must not be read, so `bucephalus
+  status` prints no Grok line;
+- billing: the CLI draws from the subscription's weekly pool (docs.grok.com models-and-pricing, grok.com usage
+  limits); no page names headless use explicitly; `total_cost_usd` is often absent on plan traffic;
+- terms residual risk: the AUP bans "unauthorized automated or non-human means". The adapter uses only xAI's own
+  documented headless interface, never the private API, never the stored token, and never works around a limit;
+  xAI could still read a harness driving the CLI as unauthorized automation. Recorded, not blocking.
+Closing D99 needs someone with SuperGrok or X Premium+ to install `grok`, run `grok login`, and run one task on a
+`kind: grok_cli` backend, fixing any flag or pattern above that differs.
 
 ## D97 - Copilot (S4) has made no live call (2026-12-20)
 

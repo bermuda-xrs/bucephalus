@@ -44,6 +44,15 @@ export ANTHROPIC_API_KEY=sk-...
 never made a live call. Do not describe it as working until it has. There is
 no subscription login and none is planned; it is an API key or nothing.
 
+**Grok** has two routes, billed differently:
+- **Subscription** (SuperGrok or X Premium+): `kind: grok_cli` drives xAI's Grok Build CLI (`grok`) headless, once
+  per call, and draws from the plan's weekly usage pool. Install `grok`, run `grok login` once (`grok login
+  --device-auth` without a browser), then add `grok: {kind: grok_cli}`; `model:` is optional (unset is grok's
+  Auto). `XAI_API_KEY` is always kept from the child so the run bills the plan. Unverified live (D99).
+- **API key** (prepaid credits, billed apart from any subscription): the existing OpenAI-compatible backend,
+  `{kind: openai, model: grok-4.6, base_url: "https://api.grok.com/v1", api_key_env: XAI_API_KEY}` with a key from
+  console.x.ai.
+
 ## Running it
 
 **The package is deliberately not installed, and the venv lives outside this
@@ -406,7 +415,8 @@ src/agent/
   instrument/  M2  cost math, per-call telemetry, reports
   ledger/      M3  artifacts by reference, cache-stable prefix, compaction
   models/      M4  anthropic, ollama, openai-compatible (API key or ChatGPT plan), claude_cli (Claude plan),
-                   copilot (GitHub Copilot plan, official SDK) and mock backends; local server control
+                   copilot (GitHub Copilot plan, official SDK), grok_cli (Grok plan, the `grok` CLI) and mock
+                   backends; local server control
   execute/     M4/M5 the loop, tools, sandbox, code-as-action + tool bridge
   router/      M6  allowlist routing
   assure/      M7/M8.3 verifiers, ratchet, out-of-band monitor
