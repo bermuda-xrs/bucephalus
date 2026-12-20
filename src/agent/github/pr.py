@@ -10,9 +10,6 @@ from ..gitmode import GitModeError
 from . import checks
 from .client import Gh
 
-NET = ("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "-c", "core.sshCommand=ssh",
-       "-c", "protocol.ext.allow=never")
-
 
 @dataclass(frozen=True)
 class PrState:
@@ -31,6 +28,12 @@ def pr_state(conn, task_id: str) -> PrState:
     row = conn.execute("SELECT json_extract(payload_json, '$.url'), json_extract(payload_json, '$.head') FROM events WHERE task_id=? "
                        "AND type IN ('pr.opened', 'pr.pushed') ORDER BY seq DESC LIMIT 1", (task_id,)).fetchone()
     return PrState(committed, *(row or (None, None)))
+
+
+def task_repo(conn, task_id: str) -> str:
+    row = conn.execute("SELECT json_extract(payload_json, '$.repo') FROM events WHERE task_id=? AND type='github.event' "
+                       "ORDER BY seq LIMIT 1", (task_id,)).fetchone()
+    return str(row[0] or "") if row else ""
 
 
 def _section(title: str, text: str | None) -> str:
@@ -78,7 +81,9 @@ def pr_push(ctx, task, gh: Gh, remote: str = "origin", branch: str | None = None
         raise GitModeError("pr_push never forces a push")
     if remote != "origin":
         raise GitModeError(f"pr_push pushes only to origin, not {remote!r}")
-    by = approved_by or ctx.config.github.policy.auto_push_by(local_user(ctx.config))
+    policy = ctx.config.github.policy
+    gh = policy.client(gh, task_repo(ctx.conn, task.id), task.id)
+    by = approved_by or policy.auto_push_by(local_user(ctx.config))
     top, default, branch, w, head = _checked_push(ctx, task, gh, remote, branch, by)
     gh = gh.at(str(top))
     if url := gh.open_pr(branch):
@@ -108,7 +113,8 @@ def _checked_push(ctx, task, gh: Gh, remote: str, branch: str | None, approved_b
         raise GitModeError(f"the task's worktree is not on {branch}")
     if scopes and gitmode.scope_tree(top, where, scopes, branch) != git(top, "rev-parse", f"{branch}^{{tree}}").stdout.strip():
         raise GitModeError(f"the worktree is dirty: the task's files have changes not committed to {branch}")
-    head = git(top, *NET, "ls-remote", "--symref", remote, "HEAD").stdout
+    net, env = gh.git_net()
+    head = git(top, *net, "ls-remote", "--symref", remote, "HEAD", env=env).stdout
     default = next((ln.split()[1].removeprefix("refs/heads/") for ln in head.splitlines() if ln.startswith("ref:")), "")
     if not branch.startswith("bucephalus/") or branch == default:
         raise GitModeError(f"{branch} is the default branch or is not a bucephalus/ branch; refusing to push to it")
@@ -121,7 +127,7 @@ def _checked_push(ctx, task, gh: Gh, remote: str, branch: str | None, approved_b
         raise GitModeError(f"the diff touches {', '.join(wf)}; Bucephalus never edits .github/workflows/")
     w = {**who(ctx, task), "push_approved_by": approved_by}
     head = git(top, "rev-parse", f"refs/heads/{branch}").stdout.strip()
-    git(top, *NET, "push", remote, f"refs/heads/{branch}:refs/heads/{branch}")
+    git(top, *net, "push", remote, f"refs/heads/{branch}:refs/heads/{branch}", env=env)
     return top, default, branch, w, head
 
 

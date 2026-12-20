@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from rich.text import Text
 
+from .. import keystore
 from ..gitmode import GitModeError
 from ..kernel.tasks import load_task
-from . import intake
+from . import app, intake
 from .client import Gh
 from .pr import pr_open
 from .runner import Poller, run_pending
@@ -46,6 +48,8 @@ def cmd_github(ctx, args, console) -> int:
         for lst in intake.LISTS:
             console.print(Text(f"{lst}: {', '.join(intake.listed(ctx.conn, lst)) or 'nobody'}"))
         console.print(Text(f"mode: {ctx.config.github.mode}; merge: {ctx.config.github.merge}; strangers notified: {ctx.config.github.notify.strangers}"))
+        policy = ctx.config.github.policy
+        console.print(Text(f"unattended credential: {'GitHub App ' + str(policy.app_id) if app.wanted(policy) else 'gh login (no App set up)'}"))
         return 0
     if args.action == "hook":
         from ..control import webhooks
@@ -58,14 +62,33 @@ def cmd_github(ctx, args, console) -> int:
         console.print(Text(f"payload URL: https://<your tunnel>/hooks/{out['name']}  (content type application/json)\n"
                            f"secret: {out['secret']}\nThe secret is shown once and kept in the keystore."))
         return 0
-    if args.action == "run":
-        for r in run_pending(ctx, Gh(cwd=ctx.config.root)):
-            console.print(Text(json.dumps(r, default=str)))
+    if args.action == "app-forget":
+        keystore.remove(app.KEY)
+        app.forget()
+        console.print(Text(f"{app.KEY} removed from the keystore"))
         return 0
-    if not intake.listed(ctx.conn, "repo"):
-        console.print("no repo is allowlisted: bucephalus github allow owner/repo")
+    if args.action == "app-key":
+        try:
+            app.store_key(Path(args.name).read_text(encoding="utf-8"))
+        except (OSError, app.AppSetupError, ValueError) as e:
+            console.print(Text(f"refused: {e}"))
+            return 1
+        console.print(Text(f"the App private key is in the keystore as {app.KEY}; delete {args.name} now"))
+        return 0
+    try:
+        if args.action == "run":
+            for r in run_pending(ctx, Gh(cwd=ctx.config.root)):
+                console.print(Text(json.dumps(r, default=str)))
+            return 0
+        if not intake.listed(ctx.conn, "repo"):
+            console.print("no repo is allowlisted: bucephalus github allow owner/repo")
+            return 2
+        if app.wanted(ctx.config.github.policy):
+            app.ready(ctx.config.github.policy)
+        Poller(ctx, Gh(cwd=ctx.config.root)).run()
+    except app.AppSetupError as e:
+        console.print(Text(str(e)))
         return 2
-    Poller(ctx, Gh(cwd=ctx.config.root)).run()
     return 0
 
 
@@ -76,7 +99,7 @@ def register(sub) -> None:
     pr.set_defaults(fn=cmd_pr)
 
     gh = sub.add_parser("github", help="GitHub as a task source: allowlists, a signed webhook, polling, running tasks")
-    gh.add_argument("action", choices=["allow", "deny", "list", "hook", "poll", "run"])
-    gh.add_argument("name", nargs="?", default="", help="owner/repo, a login, or a hook name")
+    gh.add_argument("action", choices=["allow", "deny", "list", "hook", "poll", "run", "app-key", "app-forget"])
+    gh.add_argument("name", nargs="?", default="", help="owner/repo, a login, a hook name, or the App's .pem file")
     gh.add_argument("--list", choices=list(intake.LISTS), default=None)
     gh.set_defaults(fn=cmd_github)

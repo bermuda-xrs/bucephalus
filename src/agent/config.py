@@ -297,11 +297,13 @@ class GithubConfig(_Section):
     poll_interval_s: int = 60
     check_interval_s: int = 30
     check_timeout_s: int = 7200
+    app_id: int | None = None
+    installation_id: int | None = None
     notify: GithubNotifyConfig = Field(default_factory=GithubNotifyConfig)
 
     @property
     def policy(self) -> GithubPolicy:
-        return GithubPolicy(mode=self.mode, merge=self.merge)
+        return GithubPolicy(mode=self.mode, merge=self.merge, app_id=self.app_id, installation_id=self.installation_id)
 
 
 class UIConfig(_Section):

@@ -95,8 +95,8 @@ one task on a `kind: copilot` backend, fixing any name above that differs.
 `github.merge` (`never`, `ask`, `when-green`; default `when-green`) is built and tested against a fake `Gh` only.
 - No live merge has run. The `gh pr checks --required`, `gh pr view --json` and `gh pr merge --match-head-commit`
   shapes follow gh's documented JSON fields; the first real PR checks them.
-- Merges use the `Gh` the caller passes in, which is the user's `gh` login. Unattended merges move to the App token
-  with G-C, which also needs Pull requests write; nothing else changes.
+- Unattended merges (when-green after the watcher, and approved `pr_merge` in `run_pending`) use the App token once
+  the user sets the App up (G-C, D98); until then, the user's `gh` login.
 - The merge step runs after the checks watcher, a daemon thread of the process that pushed (D91): if that process
   exits first, nothing is merged or asked. An `ask` waits in the approvals list; `bucephalus github run` or `poll`
   merges it once approved.
@@ -470,7 +470,21 @@ G-B and G-N are built and tested against a fake client; nothing has called GitHu
 - Only the stored notification carries the hourly "N more" summary; Telegram is not sent one.
 - The Telegram copy of a notification leaves out the link: `HttpTransport` is pinned until its first live call (D26),
   so it cannot be told to turn link previews off. The link is in `bucephalus notifications` and the console.
-- G-C is not built, so API calls and pushes use the user's `gh` login.
+- Until the user sets up the GitHub App (G-C, D98), API calls and pushes use the user's `gh` login.
+
+## D98 - the GitHub App has minted no live token (2026-12-20, G-C)
+
+G-C is built and tested against a fake transport and a test RSA key; nothing has called GitHub. Open:
+- The user creates and installs the App and stores its key (`docs/GITHUB_APP.md`). The first `bucephalus github
+  poll` after that is the first live mint.
+- The `x-access-token` credential helper for `git push` was checked against real `git credential fill`, not a real
+  push.
+- The token cache is per process. A checks watcher thread re-mints through the same cache; a second process mints
+  its own.
+- A refused re-mint inside the checks watcher thread (a watch longer than the token) ends that thread without a
+  `github.checks` report.
+- Cache entries are dropped only by `bucephalus github app-forget`; a long-lived poller keeps one expired entry per
+  finished task and repo (small, in memory, never reused).
 
 ## D86 - draft PR and attribution: what is not wired yet (2026-12-13)
 

@@ -6,10 +6,11 @@ from ..gitmode import GitModeError
 from ..security.origin import GITHUB
 from ..kernel.asks import answers, ask, consume
 from ..security.capabilities import render_preview
+from .app import AppSetupError
 from .client import Gh, Resp
 from .intake import handle, listed
 from .merge import merge
-from .pr import pr_push, pr_state
+from .pr import pr_push, pr_state, task_repo
 
 POLL_EVENTS = {"IssuesEvent": "issues", "IssueCommentEvent": "issue_comment",
                "PullRequestReviewEvent": "pull_request_review",
@@ -28,7 +29,8 @@ class Poller:
         for repo in listed(self.ctx.conn, "repo"):
             hdr = {k: v for k, v in (("If-None-Match", self.etag.get(repo)),
                                      ("If-Modified-Since", self.modified.get(repo))) if v}
-            r = self.client.api(f"repos/{repo}/events", hdr)
+            client = self.ctx.config.github.policy.client(self.client, repo)
+            r = client.api(f"repos/{repo}/events", hdr)
             if r.status in (403, 429):
                 self.strikes += 1
                 return max(delay, self._backoff(r))
@@ -42,7 +44,7 @@ class Poller:
                 if event and str(ev.get("id", "")).isdigit():
                     p = {**(ev.get("payload") or {}), "sender": ev.get("actor") or {},
                          "repository": {"full_name": (ev.get("repo") or {}).get("name", "")}}
-                    handle(self.ctx, self.client, event, f"ev-{ev['id']}", p)
+                    handle(self.ctx, client, event, f"ev-{ev['id']}", p)
         return delay
 
     def _backoff(self, r: Resp) -> float:
@@ -99,8 +101,13 @@ def run_pending(ctx, gh: Gh) -> list[dict]:
         consume(ctx.conn, ctx.log, a, "approved" if a.approved else "denied")
         entry = {"task_id": a.task_id, "status": "approved" if a.approved else "denied"}
         if a.approved:
-            entry.update(merge(ctx, a.task_id, gh, a.args.get("url", ""), a.args.get("head", ""),
-                               a.by or local_user(ctx.config), auto=False))
+            try:
+                app_gh = policy.client(gh, task_repo(ctx.conn, a.task_id), a.task_id)
+            except AppSetupError as e:
+                entry["merge_refused"] = str(e)
+            else:
+                entry.update(merge(ctx, a.task_id, app_gh, a.args.get("url", ""), a.args.get("head", ""),
+                                   a.by or local_user(ctx.config), auto=False))
         out.append(entry)
     return out
 

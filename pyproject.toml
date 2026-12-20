@@ -21,6 +21,7 @@ dependencies = [
   "textual>=0.80",
     "rich>=13.0",             # readable CLI output
     "platformdirs>=4.8",      # state paths once installed; 4.8 honours WIN_PD_OVERRIDE_* (tests/sandbox.py)
+    "cryptography>=42",       # RS256 for the GitHub App JWT (src/agent/github/app.py)
 ]
 # NOTE: the build spec listed `tiktoken` for token counting. It is deliberately
 # omitted: tiktoken is OpenAI's tokenizer and undercounts Claude tokens by
