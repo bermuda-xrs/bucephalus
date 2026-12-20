@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 
 from ..kernel.tasks import load_task
 from .rewind import list_checkpoints
@@ -32,6 +31,4 @@ def task_diffs(ctx, task_id: str, step: int | None = None) -> list[dict]:
 
 
 def _calls(ctx, task_id: str, step: int) -> list[str]:
-    rows = ctx.conn.execute("SELECT payload_json FROM events WHERE task_id=? AND type='tool.intent' ORDER BY seq",
-                            (task_id,))
-    return [d["preview"] for d in (json.loads(r[0]) for r in rows) if d.get("step") == step]
+    return [d["preview"] for d in (e["payload"] for e in ctx.log.events(task_id, "tool.intent")) if d.get("step") == step]

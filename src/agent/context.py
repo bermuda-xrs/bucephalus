@@ -269,13 +269,10 @@ class AgentContext:
                 if row:
                     goal = json.loads(row[0]).get("goal", "")
                     tracker.observe(goal, Taint.UNTRUSTED)
-            for content, ev_taint, row_taint in self.conn.execute(
-                """SELECT a.content, json_extract(e.payload_json, '$.taint'),
-                          a.taint
-                   FROM events e
-                   JOIN artifacts a ON a.id = json_extract(e.payload_json, '$.id')
-                   WHERE e.task_id = ? AND e.type = 'artifact.written'
-                   ORDER BY e.seq""",
+            for content, ev_taint, row_taint in self.log.select(
+                "a.content, json_extract(e.payload_json, '$.taint'), a.taint",
+                "e JOIN artifacts a ON a.id = json_extract(e.payload_json, '$.id') "
+                "WHERE e.task_id = ? AND e.type = 'artifact.written' ORDER BY e.seq",
                 (task_id,),
             ):
                 if (ev_taint or row_taint) == Taint.UNTRUSTED.value:
@@ -301,14 +298,11 @@ class AgentContext:
     def _recorded_skills(self, task_id: str) -> list[dict] | None:
         from .skills.store import SkillIntegrityError, SkillSetChanged
 
-        row = self.conn.execute(
-            """SELECT payload_json FROM events
-               WHERE task_id=? AND type='skills.frozen'
-               ORDER BY seq DESC LIMIT 1""", (task_id,)).fetchone()
+        row = self.log.last(task_id, "skills.frozen")
         if row is None:
             return None
         out = []
-        for ref in json.loads(row[0])["skills"]:
+        for ref in row["payload"]["skills"]:
             try:
                 s = self.skills.load(ref["id"], verify=True)
             except (KeyError, SkillIntegrityError) as e:
@@ -376,10 +370,9 @@ class AgentContext:
         from .control.conversations import history
         from .ledger.artifacts import write_artifact
 
-        row = self.conn.execute(
-            """SELECT a.id, a.content FROM events e JOIN artifacts a
-                 ON a.id = json_extract(e.payload_json, '$.artifact')
-                WHERE e.task_id=? AND e.type='conversation.history'""", (task_id,)).fetchone()
+        row = next(iter(self.log.select(
+            "a.id, a.content", "e JOIN artifacts a ON a.id = json_extract(e.payload_json, '$.artifact') "
+            "WHERE e.task_id=? AND e.type='conversation.history' LIMIT 1", (task_id,))), None)
         if row:
             return row[0], row[1]
         text, n = history(self.conn, task_id)
@@ -444,14 +437,12 @@ class AgentContext:
         return kept
 
     def compact_transcript(self, task_id: str, limit: int = 40) -> str:
-        rows = self.conn.execute(
-            """SELECT type, payload_json FROM events
-               WHERE task_id=? AND type IN
-                 ('tool.intent','tool.receipt','verify.failed','verify.passed',
-                  'human.denied','deviation.detected','artifact.written')
-               ORDER BY seq DESC LIMIT ?""",
+        rows = self.log.select(
+            "type, payload_json",
+            "WHERE task_id=? AND type IN ('tool.intent','tool.receipt','verify.failed','verify.passed',"
+            "'human.denied','deviation.detected','artifact.written') ORDER BY seq DESC LIMIT ?",
             (task_id, limit),
-        ).fetchall()
+        )
         held_out = bool(getattr(self.config, "grader_held_out", False))
         lines = []
         for t, p in reversed(rows):

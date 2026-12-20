@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from ..kernel.asks import ask, withdraw
 from .intake import has_write, listed
+from ..kernel.events import EventLog
 from .pr import pr_state
 
 PASSED = frozenset({"pass", "skipping"})
@@ -32,16 +33,14 @@ def _view(gh, url: str) -> dict:
 
 
 def _actor(conn, task_id: str) -> tuple[str, str]:
-    row = conn.execute("SELECT json_extract(payload_json, '$.actor'), json_extract(payload_json, '$.repo') FROM events "
-                       "WHERE task_id=? AND type='github.event' ORDER BY seq LIMIT 1", (task_id,)).fetchone()
-    return (str(row[0] or "").lower(), str(row[1] or "")) if row else ("", "")
+    row = EventLog(conn).first(task_id, "github.event")
+    p = row["payload"] if row else {}
+    return str(p.get("actor") or "").lower(), str(p.get("repo") or "")
 
 
 def judged(conn, task_id: str) -> bool:
-    row = conn.execute("SELECT type FROM events WHERE task_id=? AND type IN ('verify.passed', 'verify.failed') "
-                       "AND json_extract(payload_json, '$.verifier')='judge' ORDER BY seq DESC LIMIT 1",
-                       (task_id,)).fetchone()
-    return row is not None and row[0] == "verify.passed"
+    row = EventLog(conn).last(task_id, "verify.passed", "verify.failed", match={"verifier": "judge"})
+    return row is not None and row["type"] == "verify.passed"
 
 
 def gate(ctx, task_id: str, gh, url: str) -> Gate:

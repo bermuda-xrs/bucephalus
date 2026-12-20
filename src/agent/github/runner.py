@@ -74,7 +74,7 @@ def run_pending(ctx, gh: Gh) -> list[dict]:
                                    (GITHUB,)).fetchall():
         task = load_task(ctx.conn, tid)
         if policy.plan_first and ctx.approved_plan(task) is None:
-            if not ctx.conn.execute("SELECT 1 FROM events WHERE task_id=? AND type='github.plan_drafted'", (tid,)).fetchone():
+            if not ctx.log.has(tid, "github.plan_drafted"):
                 planner.draft_plan(ctx, task)
                 ctx.log.append(tid, "github.plan_drafted", {})
                 out.append({"task_id": tid, "status": "plan_waiting"})

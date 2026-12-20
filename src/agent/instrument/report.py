@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 from .. import __version__
+from ..kernel.events import EventLog
 from .telemetry import Telemetry
 
 
@@ -44,11 +45,9 @@ def provenance(conn: sqlite3.Connection, task_id: str, config=None) -> dict:
         out["profile_provenance"] = config.profile_provenance
     row = conn.execute("SELECT origin FROM tasks WHERE id=?", (task_id,)).fetchone()
     out["origin"] = row[0] if row and row[0] else "local"
-    fired = conn.execute(
-        """SELECT payload_json FROM events WHERE task_id=? AND type='schedule.fired'
-           ORDER BY seq LIMIT 1""", (task_id,)).fetchone()
+    fired = EventLog(conn).first(task_id, "schedule.fired")
     if fired:
-        out["schedule"] = json.loads(fired[0])
+        out["schedule"] = fired["payload"]
     return out
 
 
@@ -111,13 +110,10 @@ def pareto_points(conn: sqlite3.Connection, telemetry: Telemetry) -> list[dict]:
 
 
 def _arm_of(conn: sqlite3.Connection, task_id: str) -> str:
-    row = conn.execute(
-        "SELECT payload_json FROM events WHERE task_id=? AND type='task.created'",
-        (task_id,),
-    ).fetchone()
+    row = EventLog(conn).first(task_id, "task.created")
     if not row:
         return "unlabelled"
-    payload = json.loads(row[0])
+    payload = row["payload"]
     goal = payload.get("contract", {}).get("goal", "")
     if "[arm:" in goal:
         return goal.split("[arm:", 1)[1].split("]", 1)[0].strip()

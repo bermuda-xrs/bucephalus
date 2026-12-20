@@ -6,6 +6,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 
+from .events import EventLog
 from .types import Taint
 
 DEFAULT_LIMIT = 5
@@ -144,12 +145,13 @@ def rebuild(conn: sqlite3.Connection) -> int:
                 ORDER BY created_at, rowid""",
             LEDGER_KINDS,
         )
-        conn.execute(
-            """INSERT INTO search_index(body, source, ref, task_id, kind, created_at, layer)
-               SELECT substr(coalesce(json_extract(payload_json, '$.tool'), '') || ' ' ||
-                             coalesce(json_extract(payload_json, '$.preview'), ''), 1, 400),
-                      'action', task_id || ':action', task_id, 'action', created_at, 'history'
-               FROM events WHERE type = 'tool.intent' ORDER BY id"""
+        conn.executemany(
+            "INSERT INTO search_index(body, source, ref, task_id, kind, created_at, layer) "
+            "VALUES (?, 'action', ?, ?, 'action', ?, 'history')",
+            [(body, f"{tid}:action", tid, at) for body, tid, at in EventLog(conn).select(
+                "substr(coalesce(json_extract(payload_json, '$.tool'), '') || ' ' || "
+                "coalesce(json_extract(payload_json, '$.preview'), ''), 1, 400), task_id, created_at",
+                "WHERE type = 'tool.intent' ORDER BY id")],
         )
         conn.execute(
             f"""INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
@@ -179,7 +181,7 @@ def verify(conn: sqlite3.Connection) -> dict:
         f"SELECT COUNT(*) FROM artifacts WHERE kind IN ({placeholders})",
         INDEXED_ARTIFACT_KINDS,
     ).fetchone()[0]
-    actions = conn.execute("SELECT COUNT(*) FROM events WHERE type = 'tool.intent'").fetchone()[0]
+    actions = EventLog(conn).select("COUNT(*)", "WHERE type = 'tool.intent'")[0][0]
     ledger = conn.execute(
         f"SELECT COUNT(*) FROM artifacts WHERE kind IN ({','.join('?' * len(LEDGER_KINDS))})",
         LEDGER_KINDS).fetchone()[0]

@@ -591,9 +591,7 @@ MAX_FIRST_HOLDS = 2
 
 
 def _receipts(ctx, task) -> list[str]:
-    return [json.loads(p)["tool"] for (p,) in ctx.conn.execute(
-        "SELECT payload_json FROM events WHERE task_id=? AND type='tool.receipt' "
-        "AND json_extract(payload_json, '$.ok')", (task.id,))]
+    return [e["payload"]["tool"] for e in ctx.log.events(task.id, "tool.receipt", match={"ok": True})]
 
 
 def _numeric(schema) -> bool:
@@ -609,7 +607,7 @@ def _first_hold(ctx, task, backend, step: int) -> str | None:
     for name, kind, needed, note in (
             ("edit_first", "edit_first.held", c.success_criterion == "verify_program" and not changed, EDIT_FIRST_NOTE),
             ("compute_first", "compute_first.held", _numeric(c.output_schema) and not set(COMPUTERS) & set(ran), compute)):
-        held = ctx.conn.execute("SELECT COUNT(*) FROM events WHERE task_id=? AND type=?", (task.id, kind)).fetchone()[0]
+        held = ctx.log.count(task.id, kind)
         if backend.cfg.on(name) and needed and held < MAX_FIRST_HOLDS:
             ctx.log.append(task.id, "edit_first.held" if kind == "edit_first.held" else "compute_first.held",
                            {"step": step, "n": held + 1})
@@ -618,8 +616,7 @@ def _first_hold(ctx, task, backend, step: int) -> str | None:
 
 
 def _observed(ctx, task) -> bool:
-    return ctx.conn.execute("SELECT 1 FROM events WHERE task_id=? AND type='tool.receipt' LIMIT 1",
-                            (task.id,)).fetchone() is not None
+    return ctx.log.has(task.id, "tool.receipt")
 
 
 REPEAT_NOTE = ("That answer is the same, character for character, as one that already failed, and nothing has "
@@ -766,8 +763,7 @@ def _stuck_patterns(ctx, task, entries: list, history: list, warned: set, step: 
 
 
 def _evaluated(ctx, task) -> bool:
-    return ctx.conn.execute("SELECT 1 FROM events WHERE task_id=? AND type IN ('evaluator.returned', "
-                            "'evaluator.accepted') LIMIT 1", (task.id,)).fetchone() is not None
+    return ctx.log.has(task.id, "evaluator.returned", "evaluator.accepted")
 
 
 def _evaluate(ctx, task, backend, parsed, step: int) -> str | None:
@@ -827,12 +823,10 @@ def _update_progress(ctx, task, entries: list, step: int) -> None:
 def _git_commit(ctx, task) -> None:
     if not ctx.config.git_mode:
         return
-    from ..gitmode import GitModeError, commit_scope
+    from ..gitmode import GitModeError, commit_scope, task_branch_where
     from ..who import plain, trailers, who
 
-    row = ctx.conn.execute("SELECT payload_json FROM events WHERE task_id=? AND type='git.worktree'", (task.id,)).fetchone()
-    wt = json.loads(row[0]) if row else None
-    where, scopes = (wt["path"], wt["scopes"]) if wt else (ctx.config.root, task.contract.artifact_scope)
+    wt, where, scopes = task_branch_where(ctx, task)
     branch = f"bucephalus/{task.id}"
     w = who(ctx, task)
     try:
@@ -884,8 +878,7 @@ def _final_withheld(ctx, task, backend, step: int) -> str | None:
 
 
 def _page_holds(ctx, task) -> int:
-    return ctx.conn.execute("SELECT COUNT(*) FROM events WHERE task_id=? AND type='pages.unread_held'",
-                            (task.id,)).fetchone()[0]
+    return ctx.log.count(task.id, "pages.unread_held")
 
 
 def _unread_pages(ctx, task) -> dict[str, tuple[str, list[int]]]:
@@ -909,8 +902,7 @@ def _unread_pages(ctx, task) -> dict[str, tuple[str, list[int]]]:
 
 
 def _stop_blocks(ctx, task) -> int:
-    return ctx.conn.execute("SELECT COUNT(*) FROM events WHERE task_id=? AND type='hook.stop_blocked'",
-                            (task.id,)).fetchone()[0]
+    return ctx.log.count(task.id, "hook.stop_blocked")
 
 
 STUCK_WARN = 3
@@ -918,19 +910,17 @@ STUCK_HALT = 6
 
 
 def _last_receipt_seq(ctx, task) -> int:
-    return ctx.conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events WHERE task_id=? AND type='tool.receipt'",
-                            (task.id,)).fetchone()[0]
+    e = ctx.log.last(task.id, "tool.receipt")
+    return e["seq"] if e else 0
 
 
 def _changed_since(ctx, task, seq: int) -> bool:
-    row = ctx.conn.execute("SELECT payload_json FROM events WHERE task_id=? AND type='tool.receipt' AND seq>? "
-                           "ORDER BY seq DESC LIMIT 1", (task.id, seq)).fetchone()
-    return bool(row and json.loads(row[0]).get("changed"))
+    row = ctx.log.last(task.id, "tool.receipt", since=seq)
+    return bool(row and row["payload"].get("changed"))
 
 
 def _any_change_since(ctx, task, seq: int) -> bool:
-    return ctx.conn.execute("SELECT 1 FROM events WHERE task_id=? AND type='tool.receipt' AND seq>? "
-                            "AND json_extract(payload_json, '$.changed') LIMIT 1", (task.id, seq)).fetchone() is not None
+    return ctx.log.has(task.id, "tool.receipt", since=seq, match={"changed": True})
 
 
 def _warn_if_stuck(ctx, task, entries, step, repeats, parsed) -> None:
@@ -945,8 +935,7 @@ def _warn_if_stuck(ctx, task, entries, step, repeats, parsed) -> None:
 
 
 def _verify_continuations(ctx, task) -> int:
-    return ctx.conn.execute("SELECT COUNT(*) FROM events WHERE task_id=? AND type='verify.continued'",
-                            (task.id,)).fetchone()[0]
+    return ctx.log.count(task.id, "verify.continued")
 
 
 def _must_verify_first(ctx, task) -> bool:
@@ -955,9 +944,8 @@ def _must_verify_first(ctx, task) -> bool:
     if _verify_continuations(ctx, task) >= MAX_VERIFY_CONTINUATIONS:
         return False
     dirty = False
-    for (payload,) in ctx.conn.execute(
-            "SELECT payload_json FROM events WHERE task_id=? AND type='tool.receipt' ORDER BY seq", (task.id,)):
-        d = json.loads(payload)
+    for e in ctx.log.events(task.id, "tool.receipt"):
+        d = e["payload"]
         if d.get("changed"):
             dirty = True
         if d.get("verify"):
@@ -1130,10 +1118,8 @@ _MAX_LISTED = 100
 def _restore_park_seed(ctx, task, fresh: list[LedgerEntry]) -> list[LedgerEntry]:
     out: list[LedgerEntry] = []
     restored = 0
-    row = ctx.conn.execute(
-        "SELECT payload_json FROM events WHERE task_id=? AND type='task.park_seed' "
-        "ORDER BY seq DESC LIMIT 1", (task.id,)).fetchone()
-    seed = json.loads(row[0]) if row else None
+    row = ctx.log.last(task.id, "task.park_seed")
+    seed = row["payload"] if row else None
     if seed is not None:
         art = read_artifact(ctx.conn, seed["artifact"])
         if art is None or sha256_hex(art["content"]) != seed["sha256"]:
@@ -1154,12 +1140,11 @@ def _restore_park_seed(ctx, task, fresh: list[LedgerEntry]) -> list[LedgerEntry]
             out.append(e)
             restored += 1
 
-    ids = ctx.conn.execute(
-        """SELECT json_extract(e.payload_json, '$.id'),
-                  json_extract(a.origin_json, '$.tool')
-           FROM events e JOIN artifacts a ON a.id = json_extract(e.payload_json, '$.id')
-           WHERE e.task_id = ? AND e.type = 'artifact.written' ORDER BY e.seq""",
-        (task.id,)).fetchall()
+    ids = ctx.log.select(
+        "json_extract(e.payload_json, '$.id'), json_extract(a.origin_json, '$.tool')",
+        "e JOIN artifacts a ON a.id = json_extract(e.payload_json, '$.id') "
+        "WHERE e.task_id = ? AND e.type = 'artifact.written' ORDER BY e.seq",
+        (task.id,))
     shown = ids[-_MAX_LISTED:]
     if shown:
         more = (f"\n  ({len(ids) - len(shown)} earlier not listed)"

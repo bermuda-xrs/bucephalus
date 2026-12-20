@@ -15,9 +15,9 @@ def overview(ctx, limit: int) -> dict:
     truncated = len(rows) > limit
     rows = rows[:limit][::-1]
     ids = [r[0] for r in rows]
-    steps = dict(ctx.conn.execute(
-        f"SELECT task_id, COUNT(*) FROM events WHERE type='model.called' AND task_id IN ({','.join('?' * len(ids))}) "
-        "AND COALESCE(json_extract(payload_json, '$.purpose'), 'step') = 'step' GROUP BY task_id", ids).fetchall()) if ids else {}
+    steps = dict(ctx.log.select(
+        "task_id, COUNT(*)", f"WHERE type='model.called' AND task_id IN ({','.join('?' * len(ids))}) "
+        "AND COALESCE(json_extract(payload_json, '$.purpose'), 'step') = 'step' GROUP BY task_id", ids)) if ids else {}
     tasks = []
     for tid, parent, contract, status, created, cid, _pos in rows:
         goal = (json.loads(contract).get("goal") or "").strip().splitlines()

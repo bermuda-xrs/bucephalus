@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import getpass
-import json
 
 from .security.origin import is_unattended
 
@@ -21,16 +20,14 @@ def local_user(config) -> str:
 
 def who(ctx, task) -> dict:
     approved = []
-    for (p,) in ctx.conn.execute("SELECT payload_json FROM events WHERE task_id=? AND type IN "
-                                 "('human.approved', 'plan.approved') ORDER BY seq", (task.id,)):
-        by = json.loads(p).get("by")
+    for e in ctx.log.events(task.id, "human.approved", "plan.approved"):
+        by = e["payload"].get("by")
         if by and by not in approved:
             approved.append(by)
     call = ctx.conn.execute("SELECT backend, model FROM calls WHERE task_id=? ORDER BY rowid DESC LIMIT 1",
                             (task.id,)).fetchone()
-    ev = ctx.conn.execute("SELECT json_extract(payload_json, '$.actor') FROM events WHERE task_id=? "
-                          "AND type='github.event' ORDER BY seq LIMIT 1", (task.id,)).fetchone()
-    actor = plain(ev[0]) if ev and ev[0] else None
+    ev = ctx.log.first(task.id, "github.event")
+    actor = plain(ev["payload"]["actor"]) if ev and ev["payload"].get("actor") else None
     return {"requested_by": actor or (task.origin if is_unattended(task.origin) else local_user(ctx.config)),
             "approved_by": approved, "agent": "Bucephalus", "backend": call[0] if call else None,
             "model": call[1] if call else None, "github_actor": actor}

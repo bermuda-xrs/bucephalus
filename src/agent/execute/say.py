@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 
 from ..kernel.tasks import load_task
 from ..kernel.types import Taint, TaskStatus
@@ -27,19 +26,16 @@ def say(ctx, task_id: str, text: str) -> dict:
 
 
 def take(ctx, task, step: int) -> list[LedgerEntry]:
-    done = ctx.conn.execute(
-        "SELECT COALESCE(MAX(json_extract(payload_json, '$.upto')), -1) FROM events "
-        "WHERE task_id=? AND type='human.message_delivered'", (task.id,)).fetchone()[0]
-    rows = ctx.conn.execute(
-        "SELECT seq, payload_json FROM events WHERE task_id=? AND type='human.message' AND seq>? ORDER BY seq",
-        (task.id, done)).fetchall()
+    done = max((u for e in ctx.log.events(task.id, "human.message_delivered")
+                if (u := e["payload"].get("upto")) is not None), default=-1)
+    rows = ctx.log.events(task.id, "human.message", since_seq=done)
     if not rows:
         return []
-    ctx.log.append(task.id, "human.message_delivered", {"upto": rows[-1][0], "count": len(rows), "step": step})
+    ctx.log.append(task.id, "human.message_delivered", {"upto": rows[-1]["seq"], "count": len(rows), "step": step})
     tracker = ctx.taint_tracker(task.id)
     out = []
-    for _, payload in rows:
-        text = json.loads(payload)["text"]
+    for row in rows:
+        text = row["payload"]["text"]
         tracker.observe(text, Taint.USER)
         e = LedgerEntry.observation("The user says, while you work: " + text, taint=Taint.USER, label="user-message")
         e.pinned = True
