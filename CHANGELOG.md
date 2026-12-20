@@ -10,6 +10,18 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## R2 one way to read events - 2026-12-21 (no HARNESS_VERSION change: no prompt bytes)
+
+- `kernel/events.EventLog` owns every query on the `events` table. Reads: `first`, `last`, `has`, `count` and
+  `events`, each taking a task id, any number of event types, `since` (seq) and `match` (payload fields that must
+  equal); `first`/`last`/`events` return `{seq, type, payload, created_at}`. Anything else (joins, cross-task counts)
+  goes through `EventLog.select(columns, rest, params)`; `EventLog.delete(task_ids)` is the removal path.
+- 64 inline queries in 27 files are gone: 44 rewritten by a codemod, 20 by hand (joins, cross-task reads, the search
+  rebuild, the board's running-boards lookup). `execute/loop.py`'s git commit takes its worktree from
+  `gitmode.task_branch_where`.
+- `tests/test_no_inline_event_queries.py` fails when any string in `src/agent` outside `kernel/events.py` names the
+  events table after `FROM`, `INTO`, `UPDATE` or `JOIN`.
+
 ## Wave C close: M1 model tiers - 2026-12-21 (HARNESS_VERSION 29 for Wave C; prompt bytes identical to 28)
 
 Config names a model tier for `kind: anthropic` and the harness finds the newest model (`src/agent/models/tiers.py`).
