@@ -27,7 +27,7 @@ atexit.register(shutil.rmtree, SCRATCH, ignore_errors=True)
 
 SEALED = {
     "HOME": HOME, "USERPROFILE": HOME,
-    "CLAUDE_CONFIG_DIR": HOME / ".claude", "CODEX_HOME": HOME / ".codex", "GH_CONFIG_DIR": HOME / ".config" / "gh",
+    "CLAUDE_CONFIG_DIR": HOME / ".claude", "CODEX_HOME": HOME / ".codex", "GROK_HOME": HOME / ".grok", "GH_CONFIG_DIR": HOME / ".config" / "gh",
     "ANTHROPIC_CONFIG_DIR": HOME / ".anthropic",
     "WIN_PD_OVERRIDE_LOCAL_APPDATA": HOME / "AppData" / "Local", "LOCALAPPDATA": HOME / "AppData" / "Local",
     "WIN_PD_OVERRIDE_APPDATA": HOME / "AppData" / "Roaming", "APPDATA": HOME / "AppData" / "Roaming",
@@ -36,7 +36,7 @@ SEALED = {
 }
 GIT = {"GIT_ALLOW_PROTOCOL": "file", "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never",
        "GIT_CONFIG_GLOBAL": str(SCRATCH / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}
-_SECRET = re.compile(r"^(ANTHROPIC_|OPENAI_|CLAUDE_CODE_|COPILOT_|GITHUB_COPILOT_)|^(CLAUDECODE|GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN)$"
+_SECRET = re.compile(r"^(ANTHROPIC_|OPENAI_|CLAUDE_CODE_|COPILOT_|GITHUB_COPILOT_|XAI_|GROK_AUTH_|GROK_OIDC_)|^GROK_CLI_CHAT_PROXY_BASE_URL$|^(CLAUDECODE|GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN)$"
                      r"|_API_KEY$|_TOKEN$|SECRET|PASSWORD|^(HTTPS?|ALL|NO|FTP)_PROXY$", re.I)
 
 

@@ -92,6 +92,14 @@ def _pump(stream, sink) -> None:
     sink(None)
 
 
+def remove(d: Path) -> None:
+    for _ in range(50):
+        shutil.rmtree(d, ignore_errors=True)
+        if not d.exists():
+            return
+        time.sleep(0.1)
+
+
 def auth_status(cfg: BackendConfig) -> dict:
     from ..platform import current
 
@@ -169,11 +177,7 @@ class ClaudeCliBackend(BackendBase):
         finally:
             if kill is not None:
                 kill()
-            for _ in range(50):
-                shutil.rmtree(d, ignore_errors=True)
-                if not d.exists():
-                    break
-                time.sleep(0.1)
+            remove(d)
 
     def _read(self, proc, lines, errs, watch, on_chunk, t0) -> ModelResponse:
         parts: list[str] = []
