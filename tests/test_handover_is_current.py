@@ -133,6 +133,8 @@ def test_every_section_the_handover_points_at_exists(doc: str):
     path = ROOT / doc
     assert path.exists(), f"handover points at {doc}, which is not here"
     body = path.read_text(encoding="utf-8")
+    if doc == "docs/DEFERRED.md":
+        body += "".join("\n" + p.read_text(encoding="utf-8") for p in (ROOT / "changes" / "deferred").glob("*.md"))
     pattern, anchor = SECTION_ANCHORS[doc]
     refs = sorted(set(re.findall(pattern, TEXT)))
     missing = [r for r in refs if not re.search(anchor(r), body, re.MULTILINE)]
