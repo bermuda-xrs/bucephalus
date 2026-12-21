@@ -66,8 +66,16 @@ refuses with `IsolationUnavailable`):
   hosts in `<data dir>\isolation\allow.txt` resolve to on the host at run start. Everything else is rejected.
   `INPUT` rejects everything from the link, so the VM's own services and the other distros' localhost are out of
   reach. The run refuses unless `iptables -C` finds both rules. `/etc/resolv.conf` is emptied and `/etc/hosts`
-  holds the allowed names, so there is no DNS. There is no IPv6. The rules are keyed to this run's link and are
-  removed after the run.
+  holds the allowed names, so there is no DNS. IPv6 is turned off on both ends of the link and on every interface
+  inside the run's namespace, and the run refuses unless it reads back as off. The rules are keyed to this run's
+  link and are removed after the run.
+- Non-IP channels: a network namespace does not cover AF_VSOCK, which reaches the Windows host directly. Before
+  dropping root, the child installs a seccomp filter (`/iso/wall.py`, x86_64 only). `socket()` gets
+  `EAFNOSUPPORT` for every family except AF_UNIX, AF_INET and AF_INET6. `io_uring_setup` and x32 syscall numbers get
+  `EPERM`. Any non-x86_64 syscall ABI kills the process. The child checks that an AF_VSOCK socket fails under the
+  filter. The run refuses unless the child reports success.
+- `wsl.exe` is always `<system directory>\wsl.exe`, from `GetSystemDirectoryW`, never from `PATH` or the working
+  directory.
 - Limits: at most 2,048 processes for the uid and 4 GB per file. Output is capped at the last 16,000 characters.
 
 **What it does not guarantee:**

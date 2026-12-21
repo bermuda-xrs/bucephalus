@@ -22,7 +22,11 @@ what still stands between here and a first iteration.
   no DNS. The distro is unregistered in a `finally` after success, failure, timeout or a crash. A distro left by a
   dead process is swept by the next run. Only `bucephalus-iso-<pid>-<hex>` names are ever unregistered.
 - `bucephalus isolation setup <alpine-minirootfs.tar.gz>` builds the base image once, in a throwaway distro.
-- The platform layer gains `wsl_exe()` (the path of `wsl.exe` on Windows, `None` elsewhere).
+- IPv6 is turned off on both ends of the run's link and inside its namespace. A seccomp filter limits `socket()` to
+  AF_UNIX, AF_INET and AF_INET6, which closes AF_VSOCK to the Windows host, and refuses `io_uring` and x32 syscalls.
+  The run refuses to start unless both read back as in place (fixes from the security review).
+- The platform layer gains `wsl_exe()`: on Windows the system directory's `wsl.exe` (from `GetSystemDirectoryW`, never
+  `PATH`), and `None` elsewhere.
 - The test sandbox denies `wsl`. The live tests (`--live`) wait for the user's image (D102).
 
 ## R6 split cli.py and control/server.py - 2026-12-21 (no HARNESS_VERSION change: no prompt bytes)

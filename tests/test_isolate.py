@@ -160,6 +160,22 @@ def test_no_wsl_raises_and_never_runs_anything_on_the_host(tree, monkeypatch):
     assert started == []
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows only")
+def test_wsl_exe_is_the_system_one_never_a_planted_one(tmp_path, monkeypatch):
+    import ctypes
+
+    from agent.platform import windows
+
+    (tmp_path / "wsl.exe").write_bytes(b"MZ planted")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    buf = ctypes.create_unicode_buffer(260)
+    ctypes.windll.kernel32.GetSystemDirectoryW(buf, 260)
+    system = Path(buf.value) / "wsl.exe"
+    assert windows.wsl_exe() == (str(system) if system.is_file() else None)
+
+
 def test_only_windows_has_wsl():
     from agent.platform import darwin, posix
 
@@ -312,12 +328,79 @@ def test_nothing_but_the_allowlist_is_reachable(tree, image):
     assert _verdict(chains, "FORWARD", "eth0", "1.1.1.1", 443) == "ACCEPT", "the rules reach past this run's own link"
     hosts = m["iso/hosts"].decode()
     assert re.findall(r"^(\S+)\s+(\S+)$", hosts, re.M) == [
-        ("127.0.0.1", "localhost"), ("::1", "localhost"), (GITHUB, "github.com"), (MODEL, "api.model.example")]
+        ("127.0.0.1", "localhost"), (GITHUB, "github.com"), (MODEL, "api.model.example")]
     assert ": > /etc/resolv.conf" in script
     assert "unshare --net" in script
     ready = script.index("touch /iso/ready")
     assert script.index(f"iptables -C FORWARD -i {iface}") < ready
     assert script.index(f"iptables -C INPUT -i {iface}") < ready
+
+
+def test_ipv6_is_closed_on_both_ends_before_the_command_starts(tree, image):
+    wsl = FakeWsl()
+    go(tree, image, wsl)
+    script = wsl.members()["iso/run.sh"].decode()
+    host, peer = re.search(r"ip link add (\S+) type veth peer name (\S+)", script).groups()
+    ready = script.index("touch /iso/ready")
+    assert f"echo 1 > /proc/sys/net/ipv6/conf/{host}/disable_ipv6" in script[:ready]
+    for conf in ("all", "default", peer):
+        assert f"echo 1 > /proc/sys/net/ipv6/conf/{conf}/disable_ipv6" in script[:ready], conf
+    checks = [ln for ln in script[:ready].splitlines() if "disable_ipv6)\" = 1" in ln and "fail" in ln]
+    assert any(host in ln for ln in checks) and any(peer in ln and "all" in ln for ln in checks)
+
+
+def _wall_program():
+    ns: dict = {"__name__": "wall"}
+    exec(compile(isolate._WALL, "wall.py", "exec"), ns)  # noqa: S102
+    return ns["program"]()
+
+
+def _bpf(prog, nr: int, arch: int = 0xC000003E, family: int = 0) -> int:
+    import struct
+
+    data = struct.pack("<iIQ6Q", nr, arch, 0, family, 0, 0, 0, 0, 0)
+    pc = acc = 0
+    while True:
+        code, jt, jf, k = prog[pc]
+        if code == 0x20:
+            acc, pc = struct.unpack_from("<I", data, k)[0], pc + 1
+        elif code in (0x15, 0x35):
+            hit = acc == k if code == 0x15 else acc >= k
+            pc += 1 + (jt if hit else jf)
+        elif code == 0x06:
+            return k
+        else:
+            raise AssertionError(f"unknown BPF op {code:#x}")
+
+
+ALLOW, KILL = 0x7FFF0000, 0x80000000
+
+
+def test_the_syscall_filter_allows_only_unix_and_inet_sockets():
+    prog = _wall_program()
+    assert len(prog) < 64
+    for family in (1, 2, 10):
+        assert _bpf(prog, 41, family=family) == ALLOW, family
+    for family in (40, 16, 17, 0, 3, 38, 44, 0xFFFFFFFF):
+        got = _bpf(prog, 41, family=family)
+        assert got & 0xFFFF0000 == 0x00050000 and got & 0xFFFF, family
+    assert _bpf(prog, 425) & 0xFFFF0000 == 0x00050000, "io_uring makes sockets past socket()"
+    assert _bpf(prog, 0x40000000 | 41, family=40) & 0xFFFF0000 == 0x00050000, "x32 numbers bypass the check"
+    assert _bpf(prog, 41, arch=0x40000003, family=40) == KILL, "i386 syscalls bypass the check"
+    assert _bpf(prog, 0) == ALLOW and _bpf(prog, 59) == ALLOW
+
+
+def test_the_command_starts_only_under_the_filter_and_after_the_vsock_check(tree, image):
+    wsl = FakeWsl()
+    go(tree, image, wsl)
+    m = wsl.members()
+    script = m["iso/run.sh"].decode()
+    assert m["iso/wall.py"].decode() == isolate._WALL
+    [line] = [ln for ln in script.splitlines() if "setpriv" in ln and "--reuid" in ln]
+    assert re.search(r"unshare --net python3 -I /iso/wall\.py setpriv ", line)
+    assert "socket(40" in isolate._WALL and "/iso/walled" in isolate._WALL and "/iso/wall-failed" in isolate._WALL
+    ready = script.index("touch /iso/ready")
+    assert script.index("/iso/walled") < ready and script.index("/iso/wall-failed") < ready
 
 
 def test_the_allowlist_is_github_plus_the_configured_model_hosts(monkeypatch, tmp_path):
@@ -407,8 +490,6 @@ def test_the_setup_command_reports_the_image_or_the_reason(monkeypatch, tmp_path
 @pytest.fixture
 def real_wsl(monkeypatch):
     monkeypatch.setattr(isolate, "home", lambda: sandbox.REAL_DIRS[0] / "isolation")
-    monkeypatch.setenv("PATH", os.pathsep.join(p for p in os.environ["PATH"].split(os.pathsep)
-                                               if p and Path(p) != sandbox.STUBS))
 
 
 @pytest.mark.live
@@ -428,14 +509,20 @@ def test_live_the_walls_hold(tmp_path, real_wsl):
         "print('other', can('1.1.1.1', 443))\n"
         "print('dns', can('8.8.8.8', 53))\n"
         "print('drive', os.path.exists('/mnt/c'))\n"
+        "print('v6', socket.has_ipv6 and os.path.exists('/proc/net/if_inet6') and open('/proc/net/if_inet6').read() != '')\n"
+        "try:\n"
+        "    socket.socket(40, socket.SOCK_STREAM); print('vsock', True)\n"
+        "except OSError:\n"
+        "    print('vsock', False)\n"
         "print('env', sorted(os.environ))\n")
     got = isolate.run_isolated(tmp_path, ["python3", "probe.py"], timeout_s=120)
     assert got.exit_code == 0, got.output
     lines = dict(ln.split(" ", 1) for ln in got.output.splitlines() if " " in ln)
     assert lines["uid"] != "0" and lines["github"] == "True"
     assert lines["other"] == "False" and lines["dns"] == "False" and lines["drive"] == "False"
+    assert lines["v6"] == "False" and lines["vsock"] == "False"
     assert set(ast.literal_eval(lines["env"])) <= {"HOME", "PATH", "LANG", "PWD", "SHLVL", "_"}
-    listing = subprocess.run(["wsl.exe", "--list", "--quiet"], capture_output=True, env=isolate.host_env())
+    listing = subprocess.run([isolate._platform.wsl_exe(), "--list", "--quiet"], capture_output=True, env=isolate.host_env())
     assert isolate.PREFIX not in isolate.decode(listing.stdout)
 
 
@@ -445,5 +532,5 @@ def test_live_the_walls_hold(tmp_path, real_wsl):
 def test_live_a_timeout_throws_the_distro_away(tmp_path, real_wsl):
     got = isolate.run_isolated(tmp_path, ["sleep", "60"], timeout_s=5)
     assert got.timed_out
-    listing = subprocess.run(["wsl.exe", "--list", "--quiet"], capture_output=True, env=isolate.host_env())
+    listing = subprocess.run([isolate._platform.wsl_exe(), "--list", "--quiet"], capture_output=True, env=isolate.host_env())
     assert isolate.PREFIX not in isolate.decode(listing.stdout)

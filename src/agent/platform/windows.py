@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import ctypes
 import msvcrt
-import shutil
 import threading
 from ctypes import wintypes
+from pathlib import Path
 
 from . import LimitsRefused
 
@@ -277,7 +277,10 @@ def background_popen_flags() -> dict:
 
 
 def wsl_exe() -> str | None:
-    return shutil.which("wsl.exe")
+    buf = ctypes.create_unicode_buffer(260)
+    n = ctypes.WinDLL("kernel32", use_last_error=True).GetSystemDirectoryW(buf, 260)
+    exe = Path(buf.value) / "wsl.exe"
+    return str(exe) if 0 < n < 260 and exe.is_file() else None
 
 
 def lock_file(fh) -> None:

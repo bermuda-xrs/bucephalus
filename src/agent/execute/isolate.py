@@ -213,7 +213,7 @@ def _bundle(path: Path, worktree: Path, argv: list[str], egress: list[tuple[str,
          "@MARK@": MARK, "@REFUSED@": str(REFUSED), "@PORT@": str(PORT), "@ARGV@": shlex.join(argv)}
     allow = "".join(f"iptables -A @N@ -p tcp -d {addr} --dport @PORT@ -j ACCEPT || fail \"could not add a rule\"\n"
                     for addr, _ in egress)
-    hosts = "127.0.0.1 localhost\n::1 localhost\n" + "".join(f"{addr} {host}\n" for addr, host in egress)
+    hosts = "127.0.0.1 localhost\n" + "".join(f"{addr} {host}\n" for addr, host in egress)
 
     def fill(s: str) -> str:
         for k, val in v.items():
@@ -224,6 +224,7 @@ def _bundle(path: Path, worktree: Path, argv: list[str], egress: list[tuple[str,
         _text(tar, "iso/run.sh", fill(_RUN.replace("@ALLOW@", allow)))
         _text(tar, "iso/teardown.sh", fill(_TEARDOWN))
         _text(tar, "iso/hosts", hosts)
+        _text(tar, "iso/wall.py", _WALL)
         _copy_tree(tar, worktree)
 
 
@@ -285,7 +286,7 @@ for m in $(awk '""" + _SHARES + r""" {print $2}' /proc/mounts | sort -r); do umo
 awk '""" + _SHARES + r""" {f=1} END {exit !f}' /proc/mounts && refuse "a Windows drive or host share (drvfs, 9p, virtiofs, /mnt/wsl) is still mounted"
 [ -z "${WSL_INTEROP:-}" ] || refuse "Windows interop is on (WSL_INTEROP is set)"
 ls /run/WSL/*_interop >/dev/null 2>&1 && refuse "Windows interop is on (/run/WSL has an interop socket)"
-for t in unshare nsenter setpriv ip iptables; do command -v $t >/dev/null || refuse "$t is missing from the base image"; done
+for t in unshare nsenter setpriv ip iptables python3; do command -v $t >/dev/null || refuse "$t is missing from the base image"; done
 find / -xdev -type f \( -perm -4000 -o -perm -2000 \) -exec chmod ug-s {} + 2>/dev/null
 echo "sandbox:x:@UID@:@UID@::/iso/home:/bin/sh" >> /etc/passwd
 echo "sandbox:x:@UID@:" >> /etc/group
@@ -294,7 +295,7 @@ cp /iso/hosts /etc/hosts && : > /etc/resolv.conf || refuse "could not write /etc
 cd /iso/work
 ulimit -u 2048
 ulimit -f 4194304
-unshare --net sh -c 'while [ ! -e /iso/ready ]; do sleep 0.05; done; exec "$@"' sh setpriv --reuid=@UID@ --regid=@UID@ --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- env -i HOME=/iso/home PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 @ARGV@ >/iso/out 2>&1 &
+unshare --net python3 -I /iso/wall.py setpriv --reuid=@UID@ --regid=@UID@ --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs -- env -i HOME=/iso/home PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 @ARGV@ >/iso/out 2>&1 &
 P=$!
 fail() { kill -9 $P 2>/dev/null; sh /iso/teardown.sh; refuse "$@"; }
 i=0
@@ -302,9 +303,11 @@ while [ "$(readlink /proc/$P/ns/net)" = "$(readlink /proc/$$/ns/net)" ]; do
   i=$((i+1)); [ $i -lt 200 ] || fail "the run got no network namespace of its own"; sleep 0.05
 done
 ip link add @H@ type veth peer name @C@ || fail "could not make the run's network link"
+[ ! -d /proc/sys/net/ipv6 ] || echo 1 > /proc/sys/net/ipv6/conf/@H@/disable_ipv6 || fail "could not turn off IPv6 on the link"
 ip link set @C@ netns $P || fail "could not move the link into the run's namespace"
 ip addr add @A@/30 dev @H@ && ip link set @H@ up || fail "could not bring the link up"
 nsenter -t $P -n sh -c 'ip link set lo up && ip addr add @B@/30 dev @C@ && ip link set @C@ up && ip route add default via @A@' || fail "could not set up the run's own network"
+nsenter -t $P -n sh -c '[ ! -d /proc/sys/net/ipv6 ] || { echo 1 > /proc/sys/net/ipv6/conf/all/disable_ipv6 && echo 1 > /proc/sys/net/ipv6/conf/default/disable_ipv6 && echo 1 > /proc/sys/net/ipv6/conf/@C@/disable_ipv6; }' || fail "could not turn off IPv6 inside the run"
 [ "$(cat /proc/sys/net/ipv4/ip_forward)" = 1 ] || { echo 1 > /proc/sys/net/ipv4/ip_forward && touch /iso/forward-was-off; } || fail "could not turn on forwarding"
 iptables -N @N@ || fail "could not make the egress chain"
 @ALLOW@iptables -A @N@ -j REJECT || fail "could not add a rule"
@@ -314,12 +317,78 @@ iptables -I INPUT 1 -i @H@ -j REJECT || fail "could not add a rule"
 iptables -t nat -A POSTROUTING -s @B@/32 ! -o @H@ -j MASQUERADE || fail "could not add a rule"
 iptables -C FORWARD -i @H@ -j @N@ || fail "the egress rule is not in place"
 iptables -C INPUT -i @H@ -j REJECT || fail "the egress rule is not in place"
+[ ! -d /proc/sys/net/ipv6 ] || [ "$(cat /proc/sys/net/ipv6/conf/@H@/disable_ipv6)" = 1 ] || fail "IPv6 is open on the run's link"
+nsenter -t $P -n sh -c '[ ! -d /proc/sys/net/ipv6 ] || { [ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6)" = 1 ] && [ "$(cat /proc/sys/net/ipv6/conf/@C@/disable_ipv6)" = 1 ]; }' || fail "IPv6 is open inside the run"
+i=0
+while [ ! -e /iso/walled ]; do
+  [ ! -e /iso/wall-failed ] || fail "the syscall filter could not be applied: $(cat /iso/wall-failed)"
+  i=$((i+1)); [ $i -lt 600 ] || fail "the syscall filter did not report"; sleep 0.05
+done
 touch /iso/ready
 wait $P
 rc=$?
 sh /iso/teardown.sh
 tail -c @CAP@ /iso/out
 exit $rc
+"""
+
+_WALL = r"""import ctypes
+import os
+import struct
+import sys
+import time
+
+LD, JEQ, JGE, RET = 0x20, 0x15, 0x35, 0x06
+ALLOW, KILL, ERRNO = 0x7FFF0000, 0x80000000, 0x00050000
+X86_64, X32, NR_SOCKET, NR_IO_URING_SETUP = 0xC000003E, 0x40000000, 41, 425
+EPERM, EAFNOSUPPORT = 1, 97
+
+
+def program():
+    return [(LD, 0, 0, 4), (JEQ, 1, 0, X86_64), (RET, 0, 0, KILL),
+            (LD, 0, 0, 0), (JGE, 9, 0, X32), (JEQ, 8, 0, NR_IO_URING_SETUP), (JEQ, 1, 0, NR_SOCKET),
+            (RET, 0, 0, ALLOW),
+            (LD, 0, 0, 16), (JEQ, 3, 0, 1), (JEQ, 2, 0, 2), (JEQ, 1, 0, 10), (RET, 0, 0, ERRNO | EAFNOSUPPORT),
+            (RET, 0, 0, ALLOW), (RET, 0, 0, ERRNO | EPERM)]
+
+
+class Fprog(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
+
+
+def install():
+    if os.uname().machine != "x86_64":
+        raise OSError(f"the filter is written for x86_64, not {os.uname().machine}")
+    prog = program()
+    code = ctypes.create_string_buffer(b"".join(struct.pack("HBBI", *f) for f in prog))
+    fprog = Fprog(len(prog), ctypes.addressof(code))
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl.argtypes = [ctypes.c_int, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong]
+    if libc.prctl(38, 1, None, 0, 0) or libc.prctl(22, 2, ctypes.addressof(fprog), 0, 0):
+        raise OSError(ctypes.get_errno(), "prctl refused the seccomp filter")
+    import socket
+    try:
+        socket.socket(40, socket.SOCK_STREAM).close()
+    except OSError:
+        return
+    raise OSError("an AF_VSOCK socket opened under the filter")
+
+
+def main(argv):
+    try:
+        install()
+    except OSError as e:
+        with open("/iso/wall-failed", "w") as f:
+            f.write(str(e))
+        return 1
+    open("/iso/walled", "w").close()
+    while not os.path.exists("/iso/ready"):
+        time.sleep(0.05)
+    os.execvp(argv[0], argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
 """
 
 _TEARDOWN = r"""iptables -D FORWARD -i @H@ -j @N@ 2>/dev/null
