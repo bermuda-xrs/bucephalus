@@ -430,3 +430,10 @@ def test_an_approved_push_refuses_a_branch_that_moved_since_the_ask(opened, monk
     ctx.resolve_approval(aid, True)
     out = runner.run_pending(ctx, gh)
     assert "moved" in out[0]["push_refused"] and remote_refs(ctx) == []
+
+
+def test_rounds_run_checks_through_the_g_x_seam():
+    from agent.execute import isolate
+
+    assert repair.isolator(None) is isolate.run_isolated
+    assert repair.IsolationUnavailable is isolate.IsolationUnavailable

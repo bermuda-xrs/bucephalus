@@ -7,9 +7,9 @@ import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
-from typing import Protocol
 
 from ..channel.telegram import send_to_allowed
+from ..execute.isolate import IsolatedResult, IsolationUnavailable, run_isolated
 from ..kernel.types import Budget, Taint, TaskStatus, VerifyResult
 from ..security.origin import GITHUB, clamp_budget
 from .checks import FAILED
@@ -21,21 +21,11 @@ NOT_RUN = ("not run: no isolation (G-X) is wired, so the PR's tests were not run
            "GitHub's CI runs them after the push")
 
 
-class IsolatedResult(Protocol):
-    exit_code: int
-    output: str
-    timed_out: bool
-
-
 RunIsolated = Callable[..., IsolatedResult]
 
 
-class IsolationUnavailable(Exception):
-    pass
-
-
 def isolator(ctx) -> RunIsolated | None:
-    return None
+    return run_isolated
 
 
 def rounds(log, task_id: str) -> int:

@@ -2168,6 +2168,74 @@
      }
     ],
     "commands": {}
+   },
+   "isolation": {
+    "help": "a throwaway WSL2 distro per run, for code Bucephalus did not write",
+    "description": null,
+    "defaults": {},
+    "actions": [
+     {
+      "flags": [
+       "-h",
+       "--help"
+      ],
+      "dest": "help",
+      "nargs": 0,
+      "const": null,
+      "default": "==SUPPRESS==",
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "show this help message and exit",
+      "metavar": null,
+      "kind": "_HelpAction"
+     },
+     {
+      "subparsers": "isolation_cmd",
+      "required": true
+     }
+    ],
+    "commands": {
+     "setup": {
+      "help": "build the base image once from an Alpine minirootfs you downloaded",
+      "description": null,
+      "defaults": {
+       "fn": "cmd_isolation_setup"
+      },
+      "actions": [
+       {
+        "flags": [
+         "-h",
+         "--help"
+        ],
+        "dest": "help",
+        "nargs": 0,
+        "const": null,
+        "default": "==SUPPRESS==",
+        "type": null,
+        "choices": null,
+        "required": false,
+        "help": "show this help message and exit",
+        "metavar": null,
+        "kind": "_HelpAction"
+       },
+       {
+        "flags": [],
+        "dest": "rootfs",
+        "nargs": null,
+        "const": null,
+        "default": null,
+        "type": null,
+        "choices": null,
+        "required": true,
+        "help": "alpine-minirootfs-<version>-x86_64.tar.gz",
+        "metavar": null,
+        "kind": "_StoreAction"
+       }
+      ],
+      "commands": {}
+     }
+    }
    }
   }
  },

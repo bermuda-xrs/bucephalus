@@ -31,6 +31,7 @@ INTERFACE = {
     "spawn_tree": "start argv so that the returned closer kills it and every descendant (a job object on "
                   "Windows, a new session on POSIX); returns (proc, closer)",
     "hold_awake": "keep the machine from sleeping while on is True, from the calling thread; no-op where not needed",
+    "wsl_exe": "the path of wsl.exe, which runs throwaway WSL2 distros, or None where there is none",
 }
 
 
