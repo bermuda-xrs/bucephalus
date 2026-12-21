@@ -46,7 +46,7 @@ G-D is built and tested against fakes; nothing has called GitHub or a model. Ope
 - A comment or failed check that arrives while a round runs, while the task waits on an approval or a push ask, or
   after the task failed or halted, is dropped and the owner is notified; one that arrives while the round is still
   pending joins it. A failed or halted task is not revived by GitHub; the owner restarts it.
-- A `pr_push` approval from before this change carries no head and is refused once; the next round asks again.
+- A `pr_push` approval made before this change carries no head and is refused; nothing re-asks until the next round.
 - Failing-check text is the failed check runs' `output` (title, summary, text) from the API, up to 20,000 characters.
   Full Actions job logs are not fetched.
 - Polling sees no check-suite or workflow-run events (D91), so without the webhook only review comments re-enter.
