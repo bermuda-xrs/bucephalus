@@ -32,8 +32,29 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D99 | open: the Grok backend (S6) is built against a fake `grok`; no live call; limit message and some flags unverified |
 | D101 | open: G-D repair runs PR checks through G-X, which refuses until D102's base image exists; built against fakes |
 | D102 | open: G-X isolation is built against a fake `wsl`; the base image and the live run wait for the user |
+| D103 | open: G-E self-hosted Actions runner is planned, not built |
+| D104 | open: G-F read-only GitHub MCP server is planned, not built |
 
 ---
+
+## D104 - G-F read-only GitHub MCP server: planned, not built (2026-12-21, Wave D)
+
+The plan is X2 section "G-F": a built-in `github` MCP server from the pinned official release, read-only by flag,
+by a frozen tool allowlist and by a read-only G-C token; output is untrusted; local and IDE origins only.
+User steps once built: download v2.4.1's Windows zip, check its SHA-256, unzip, run `bucephalus github mcp setup`.
+Needs the G-C App installed. The build carries its own HARNESS_VERSION bump (new tool text).
+**What closes it:** the PR merged with the plan's tests green, and a live attended task reads an issue and a PR through
+`mcp__github__*` with no write tool registered.
+
+## D103 - G-E self-hosted Actions runner: planned, not built (2026-12-21, Wave D)
+
+The plan is X2 section "G-E": one JIT runner per vetted `bucephalus/` job in a fresh G-X distro, behind a
+name-filtering proxy, with tokens from a second, runner-only GitHub App. Off by default, opt-in per repo.
+User steps once built: create the second App, download Ubuntu Base 24.04 and the runner tarball (checked by SHA-256),
+run `isolation setup --runner`, require fork approval, add a `runs-on: [self-hosted, bucephalus]` job, turn it on.
+Needs D102's G-X image first.
+**What closes it:** a live `bucephalus/` push job runs green in a fresh distro and leaves no distro or runner, and a
+fork PR's job mints nothing.
 
 ## D102 - G-X isolation has not run live (2026-12-21, G-X)
 
