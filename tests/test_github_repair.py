@@ -103,14 +103,27 @@ def opened(gh_ctx, monkeypatch):
     return open_task(gh_ctx, monkeypatch)
 
 
-def review(tid, body="please rename x to y", actor="alice", ref=None):
-    return {**comment(body, actor=actor), "pull_request": {"head": {"ref": ref or f"bucephalus/{tid}"}, "number": 8,
-                                                           "title": "t", "html_url": URL}}
+def review(tid, body="please rename x to y", actor="alice", ref=None, head_repo="o/r", number=8):
+    head = {"ref": ref or f"bucephalus/{tid}", "repo": {"full_name": head_repo}}
+    return {**comment(body, actor=actor), "pull_request": {"head": head, "number": number, "title": "t",
+                                                           "html_url": URL}}
 
 
-def failed(tid, sha="b" * 40):
+def pushed_head(ctx, tid):
+    row = ctx.conn.execute("SELECT payload_json FROM events WHERE task_id=? AND type IN ('pr.opened','pr.pushed') "
+                           "ORDER BY seq DESC LIMIT 1", (tid,)).fetchone()
+    return json.loads(row[0])["head"]
+
+
+def failed(ctx, tid, sha=None):
     return {**issue(action="completed"), "check_suite": {"conclusion": "failure", "head_branch": f"bucephalus/{tid}",
-                                                         "head_sha": sha}}
+                                                         "head_sha": sha or pushed_head(ctx, tid)}}
+
+
+def failed_run(ctx, tid, head_repo="o/r"):
+    return {**issue(action="completed"), "workflow_run": {
+        "conclusion": "failure", "head_branch": f"bucephalus/{tid}", "head_sha": pushed_head(ctx, tid),
+        "head_repository": {"full_name": head_repo}}}
 
 
 def github_tasks(ctx):
@@ -179,9 +192,10 @@ def test_failing_log_text_is_tainted_and_reaches_the_inbox(opened):
     gh.runs = [{"name": "tests", "conclusion": "failure", "output": {"title": "1 failed", "summary": EVIL_LOG}},
                {"name": "lint", "conclusion": "success", "output": {"summary": "fine"}}]
     assert ctx.taint_tracker(tid).taint_of(EVIL_LOG).value != "untrusted"
-    out = intake.handle(ctx, gh, "check_suite", "c1", failed(tid))
+    out = intake.handle(ctx, gh, "check_suite", "c1", failed(ctx, tid))
     assert out["action"] == "reopened" and out["task_id"] == tid
-    assert any(p.endswith(f"commits/{'b' * 40}/check-runs") for (a, _) in gh.calls for p in a[1:2] if a[0] == "api")
+    head = pushed_head(ctx, tid)
+    assert any(p.endswith(f"commits/{head}/check-runs") for (a, _) in gh.calls for p in a[1:2] if a[0] == "api")
     inbox = (worktree(ctx, tid) / "work" / intake.INBOX / "c1.json").read_text(encoding="utf-8")
     assert EVIL_LOG in inbox and "fine" not in inbox
     t = load_task(ctx.conn, tid)
@@ -225,7 +239,7 @@ def test_the_round_cap_stops_and_notifies_once(opened, monkeypatch):
         assert intake.handle(ctx, gh, "pull_request_review_comment", f"r{i}", review(tid))["action"] == "reopened"
         runner.run_pending(ctx, gh, run_isolated=lambda w, a, *, timeout_s: Ran(0, "ok"))
     for i in range(3, 6):
-        out = intake.handle(ctx, gh, "check_suite", f"c{i}", failed(tid))
+        out = intake.handle(ctx, gh, "check_suite", f"c{i}", failed(ctx, tid))
         assert out["action"] == "dropped" and "3 repair rounds" in out["why"]
     assert load_task(ctx.conn, tid).status.value == "done"
     assert types(ctx, tid).count("github.repair") == 3
@@ -338,3 +352,81 @@ def test_a_round_that_touches_workflows_is_never_pushed(gh_ctx, monkeypatch):
     out = runner.run_pending(ctx, gh, run_isolated=lambda w, a, *, timeout_s: Ran(0, "ok"))
     assert "workflows" in out[0]["push_refused"]
     assert remote_refs(ctx) == []
+
+
+def notes(ctx, tid):
+    return [json.loads(r[0])["result"] for r in ctx.conn.execute(
+        "SELECT detail_json FROM notifications WHERE kind='github.repair' AND task_id=?", (tid,))]
+
+
+@pytest.mark.parametrize("make", [
+    lambda ctx, tid: ("pull_request_review_comment", review(tid, head_repo="mallory/r")),
+    lambda ctx, tid: ("pull_request_review_comment", review(tid, number=9)),
+    lambda ctx, tid: ("check_suite", failed(ctx, tid, sha="c" * 40)),
+    lambda ctx, tid: ("workflow_run", failed_run(ctx, tid, head_repo="mallory/r")),
+], ids=["fork-review", "other-pr-number", "other-head-sha", "fork-workflow-run"])
+def test_an_event_from_a_fork_or_another_pr_with_our_branch_name_is_dropped(opened, make):
+    ctx, tid, gh = opened
+    event, payload = make(ctx, tid)
+    out = intake.handle(ctx, gh, event, "x1", payload)
+    assert out["action"] == "dropped"
+    assert load_task(ctx.conn, tid).status.value == "done" and "github.repair" not in types(ctx, tid)
+
+
+def test_a_workflow_run_from_the_repo_itself_reenters(opened):
+    ctx, tid, gh = opened
+    assert intake.handle(ctx, gh, "workflow_run", "w1", failed_run(ctx, tid))["action"] == "reopened"
+
+
+@pytest.mark.parametrize("status", ["failed", "halted", "paused", "running"])
+def test_a_task_that_did_not_finish_is_not_revived(opened, status):
+    ctx, tid, gh = opened
+    ctx.conn.execute("UPDATE tasks SET status=? WHERE id=?", (status, tid))
+    ctx.conn.commit()
+    out = intake.handle(ctx, gh, "pull_request_review_comment", "r1", review(tid))
+    assert out["action"] == "dropped" and status in out["why"]
+    assert load_task(ctx.conn, tid).status.value == status and "github.repair" not in types(ctx, tid)
+    assert any(status in n for n in notes(ctx, tid))
+
+
+def test_a_done_task_without_a_pull_request_is_not_reopened(gh_ctx, monkeypatch):
+    ctx, tid, gh = open_task(gh_ctx, monkeypatch)
+    other = intake.handle(ctx, gh, "issues", "d9", issue())["task_id"]
+    ctx.conn.execute("UPDATE tasks SET status='done' WHERE id=?", (other,))
+    ctx.conn.commit()
+    out = intake.handle(ctx, gh, "pull_request_review_comment", "r1", review(other))
+    assert out["action"] == "dropped" and "github.repair" not in types(ctx, other)
+
+
+def test_an_unanswered_push_ask_blocks_reopening(opened):
+    from agent.kernel.asks import ask
+
+    ctx, tid, gh = opened
+    ask(ctx.conn, tid, "pr_push", {"head": pushed_head(ctx, tid)}, "push", "manual", asker="harness")
+    out = intake.handle(ctx, gh, "pull_request_review_comment", "r1", review(tid))
+    assert out["action"] == "dropped" and "github.repair" not in types(ctx, tid)
+    assert any("push" in n for n in notes(ctx, tid))
+
+
+def test_reopening_withdraws_a_waiting_merge_ask(opened):
+    from agent.kernel.asks import ask
+
+    ctx, tid, gh = opened
+    aid = ask(ctx.conn, tid, "pr_merge", {"url": URL, "head": pushed_head(ctx, tid)}, "merge", "ask", asker="harness")
+    assert intake.handle(ctx, gh, "pull_request_review_comment", "r1", review(tid))["action"] == "reopened"
+    assert ctx.conn.execute("SELECT status FROM approvals WHERE id=?", (aid,)).fetchone()[0] == "denied"
+
+
+def test_an_approved_push_refuses_a_branch_that_moved_since_the_ask(opened, monkeypatch):
+    ctx, tid, gh = opened
+    ctx.config.github.mode = "manual"
+    judge_says(ctx, PASS)
+    fake_fix(monkeypatch)
+    intake.handle(ctx, gh, "pull_request_review_comment", "r1", review(tid))
+    aid = runner.run_pending(ctx, gh, run_isolated=lambda w, a, *, timeout_s: Ran(0, "ok"))[0]["approval_id"]
+    asked_at = json.loads(ctx.conn.execute("SELECT args_json FROM approvals WHERE id=?", (aid,)).fetchone()[0])
+    assert asked_at["head"] == git("rev-parse", f"refs/heads/bucephalus/{tid}", where=ctx.config.root)
+    git("commit", "-q", "--allow-empty", "-m", "moved after the ask", where=worktree(ctx, tid))
+    ctx.resolve_approval(aid, True)
+    out = runner.run_pending(ctx, gh)
+    assert "moved" in out[0]["push_refused"] and remote_refs(ctx) == []

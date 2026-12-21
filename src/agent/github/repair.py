@@ -58,6 +58,35 @@ def _capped_before(ctx, task_id: str) -> bool:
                             "AND json_extract(detail_json,'$.result') LIKE 'stopped%'", (task_id,)).fetchone() is not None
 
 
+def _not_ours(ctx, task_id: str, repo: str, kind: str, payload: dict) -> str | None:
+    row = ctx.log.last(task_id, "pr.opened", "pr.pushed")
+    if row is None:
+        return "the task has no pull request"
+    pr = row["payload"]
+    if kind == "review_comment":
+        p = payload.get("pull_request") or {}
+        head_repo = (((p.get("head") or {}).get("repo")) or {}).get("full_name")
+        number = p.get("number")
+        if str(head_repo or "").lower() != repo:
+            return f"the pull request's head is not in {repo}"
+        if not isinstance(number, int) or isinstance(number, bool) or \
+                str(pr.get("url") or "").rsplit("/", 1)[-1] != str(number):
+            return "the pull request is not the one Bucephalus opened for this task"
+        return None
+    run = payload.get("check_suite") or payload.get("workflow_run") or {}
+    if "workflow_run" in payload and str((payload.get("workflow_run", {}).get("head_repository") or {}).get(
+            "full_name") or "").lower() != repo:
+        return f"the run's head is not in {repo}"
+    if not pr.get("head") or run.get("head_sha") != pr.get("head"):
+        return "the failed check is not on the commit Bucephalus pushed"
+    return None
+
+
+def _push_asked(ctx, task_id: str) -> bool:
+    return ctx.conn.execute("SELECT 1 FROM approvals WHERE task_id=? AND tool='pr_push' AND consumed_at IS NULL "
+                            "AND status IN ('pending', 'approved')", (task_id,)).fetchone() is not None
+
+
 def _failing_checks(ctx, client, repo: str, payload: dict) -> list[dict]:
     run = payload.get("check_suite") or payload.get("workflow_run") or {}
     sha = str(run.get("head_sha") or "")
@@ -77,6 +106,7 @@ def _failing_checks(ctx, client, repo: str, payload: dict) -> list[dict]:
 
 def reenter(ctx, client, event: str, delivery: str, payload: dict, repo: str, actor: str, kind: str) -> dict:
     from ..control import files
+    from ..kernel.asks import withdraw
     from ..kernel.tasks import load_task, reopen
     from ..ledger.artifacts import write_artifact
     from . import intake
@@ -87,11 +117,18 @@ def reenter(ctx, client, event: str, delivery: str, payload: dict, repo: str, ac
     if not row:
         return intake._drop(ctx, actor, f"a {kind} on a branch that is no GitHub task's", payload)
     task, branch = load_task(ctx.conn, row[0]), m.group(0)
+    if why := _not_ours(ctx, task.id, repo, kind, payload):
+        return intake._drop(ctx, actor, why, payload)
     n, cap = rounds(ctx.log, task.id), ctx.config.github.repair_rounds
-    if task.status in (TaskStatus.RUNNING, TaskStatus.PAUSED):
-        notify_owner(ctx, task.id, repo, kind, branch, f["url"], "not repaired: a repair round is running")
-        return intake._drop(ctx, actor, "a repair round is running", payload)
-    joining = task.status == TaskStatus.PENDING
+    joining = task.status == TaskStatus.PENDING and round_open(ctx.log, task.id)
+    refused = None
+    if not joining and task.status != TaskStatus.DONE:
+        refused = f"not repaired: the task is {task.status.value}"
+    elif not joining and _push_asked(ctx, task.id):
+        refused = "not repaired: a push of this task waits for an answer"
+    if refused:
+        notify_owner(ctx, task.id, repo, kind, branch, f["url"], refused)
+        return intake._drop(ctx, actor, refused, payload)
     if not joining and n >= cap:
         if not _capped_before(ctx, task.id):
             notify_owner(ctx, task.id, repo, kind, branch, f["url"], f"stopped after {cap} repair rounds")
@@ -115,6 +152,7 @@ def reenter(ctx, client, event: str, delivery: str, payload: dict, repo: str, ac
     note = f"[repair round {n + 1}] " + intake.GOALS[kind].format(repo=repo, number=number, branch=branch) \
         + intake.SUFFIX.format(path=rel)
     lim = ctx.config.limits
+    withdraw(ctx.conn, task.id, "pr_merge", ("pending", "approved"))
     reopen(ctx.conn, ctx.log, task, note, clamp_budget(
         Budget(usd=lim.default_task_budget_usd, seconds=lim.default_task_budget_seconds), lim, GITHUB))
     ctx.log.append(task.id, "github.repair", {"round": n + 1, "kind": kind, "delivery": delivery, "actor": actor,

@@ -95,7 +95,8 @@ def run_pending(ctx, gh: Gh, run_isolated: repair.RunIsolated | None = None) -> 
         consume(ctx.conn, ctx.log, a, "approved" if a.approved else "denied")
         entry = {"task_id": a.task_id, "status": "approved" if a.approved else "denied"}
         if a.approved:
-            entry.update(_push(ctx, gh, load_task(ctx.conn, a.task_id), a.by or local_user(ctx.config)))
+            entry.update(_push(ctx, gh, load_task(ctx.conn, a.task_id), a.by or local_user(ctx.config),
+                               asked_head=a.args.get("head") or "?"))
         out.append(entry)
     for a in answers(ctx.conn, asker="harness", question="pr_merge", origin=GITHUB):
         consume(ctx.conn, ctx.log, a, "approved" if a.approved else "denied")
@@ -119,12 +120,22 @@ def _deliver(ctx, gh: Gh, task) -> dict:
     policy = ctx.config.github.policy
     if not policy.push_asks:
         return _push(ctx, gh, task)
-    aid = ask(ctx.conn, task.id, "pr_push", {}, render_preview(default_registry().get("pr_push"), {}),
+    aid = ask(ctx.conn, task.id, "pr_push", {"head": _head(ctx, task)}, render_preview(default_registry().get("pr_push"), {}),
               f"push bucephalus/{task.id} and open a draft PR (github.mode is {policy.mode})", asker="harness")
     return {"approval_id": aid, "notification": sched.notify_parked(ctx, task.id, aid)}
 
 
-def _push(ctx, gh: Gh, task, by: str | None = None) -> dict:
+def _head(ctx, task) -> str:
+    from ..gitmode import git, task_branch_where, toplevel
+
+    top = toplevel(task_branch_where(ctx, task)[1])
+    r = git(top, "rev-parse", "--verify", "-q", f"refs/heads/bucephalus/{task.id}", check=False) if top else None
+    return r.stdout.strip() if r is not None and r.returncode == 0 else ""
+
+
+def _push(ctx, gh: Gh, task, by: str | None = None, asked_head: str | None = None) -> dict:
+    if asked_head is not None and asked_head != _head(ctx, task):
+        return {"push_refused": f"bucephalus/{task.id} moved since the push was asked for; nothing was pushed"}
     try:
         r = pr_push(ctx, task, gh, approved_by=by)
     except GitModeError as e:

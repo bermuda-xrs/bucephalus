@@ -26,6 +26,15 @@ what still stands between here and a first iteration.
   clamp. `intake.CHECK_ROUNDS` and the `followup_root` chain are gone.
 - Never: no thread resolution, review request or merge call; `.github/workflows/` stays refused by `pr_push`; the
   merge gate now asks a human after any repair round.
+- Who may re-enter: the event must be about the PR Bucephalus opened. A review comment needs its PR head in the same
+  repo and the PR number from `pr.opened`/`pr.pushed`; a failed check needs the head SHA Bucephalus pushed, and a
+  workflow run also its head repo. A fork branch named `bucephalus/<task>` re-enters nothing.
+- Only a `done` task with a pull request is reopened. A failed or halted task (`integrity_halt`, `skill_set_changed`,
+  `budget_exhausted` and the rest), a running or paused one, or one whose push waits for an answer is not revived: the
+  event is dropped and the owner notified. Reopening withdraws a waiting `pr_merge` ask (a merge is already bound to its
+  head with `--match-head-commit`).
+- A `pr_push` ask now records the branch head it showed; an approved push is refused if `bucephalus/<task>` has moved
+  since. This applies to every GitHub task's push, not only repair rounds.
 
 ## R6 split cli.py and control/server.py - 2026-12-21 (no HARNESS_VERSION change: no prompt bytes)
 
