@@ -413,3 +413,105 @@ def supervise(ctx, tick_s: float = 30.0, once: bool = False, report=print) -> No
         if once:
             return
         time.sleep(tick_s)
+
+
+def cmd_schedule(ctx, args, console) -> int:
+    if args.action == "add":
+        if not args.spec or not args.goal:
+            console.print('usage: bucephalus schedule add "<cron>" "<goal>"')
+            return 2
+        lim = ctx.config.limits
+        sid = add(ctx.conn, args.spec,
+                        TaskContract(goal=args.goal,
+                                     artifact_scope=args.scope or ["work"]),
+                        Budget(usd=args.budget_usd or lim.default_task_budget_usd,
+                               seconds=args.budget_seconds
+                               or lim.default_task_budget_seconds), anchor=ctx.anchor)
+        nxt = next_fire(ctx.conn, get(ctx.conn, sid))
+        console.print(f"{sid}  {args.spec}  next "
+                      f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(nxt))}")
+        return 0
+    if args.action == "remove":
+        ok = remove(ctx.conn, args.id or "")
+        console.print("removed" if ok else "no such active schedule")
+        return 0 if ok else 1
+    if args.action in ("pause", "resume"):
+        ok = (pause if args.action == "pause" else resume)(ctx.conn, args.id or "")
+        console.print(f"{args.action}d" if ok else f"no active schedule to {args.action}")
+        return 0 if ok else 1
+    if args.action == "run":
+        try:
+            out = run_now(ctx, args.id or "")
+        except LookupError:
+            console.print("no such active schedule")
+            return 1
+        except Busy as e:
+            console.print(str(e))
+            return 1
+        if out["action"] == "tampered":
+            console.print("this schedule changed after it was created, so it will not run; see `bucephalus verify`")
+            return 1
+        console.print(f"fired {out['task_id']}; `bucephalus supervise` runs it")
+        return 0
+    rows = active(ctx.conn)
+    if not rows:
+        console.print("no schedules")
+    for s in rows:
+        nxt = next_fire(ctx.conn, s)
+        goal = json.loads(s["contract_json"])["goal"]
+        console.print(f"{s['id']}  {s['spec']:<16} next "
+                      f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(nxt))}  "
+                      f"{goal[:50]}")
+    return 0
+
+
+def cmd_supervise(ctx, args, console) -> int:
+    console.print(f"supervising {len(active(ctx.conn))} schedule(s), "
+                  f"waking every {args.tick:g}s")
+    supervise(ctx, tick_s=args.tick, once=args.once,
+              report=lambda r: console.print(r))
+    return 0
+
+
+def cmd_notifications(ctx, args, console) -> int:
+    from rich.text import Text
+
+    from .github.notify import line
+
+    rows = notifications(ctx.conn, unseen_only=not args.all)
+    if not rows:
+        console.print("nothing new")
+    for n in rows:
+        d = n["detail"]
+        if (gh := line(n)) is not None:
+            console.print(Text(gh))
+            continue
+        console.print(f"{n['id']}  {n['kind']:<7} {n['task_id'][:12]}  "
+                      f"{d.get('tool', '')}  {d.get('preview', '')[:60]}  "
+                      f"-> bucephalus approvals --decide {d.get('approval_id', '')}")
+    if args.seen:
+        mark_seen(ctx.conn, [n["id"] for n in rows])
+    return 0
+
+
+def register(sub) -> None:
+    sc = sub.add_parser("schedule", help="add, list, remove, pause, resume or run a scheduled task now")
+    sc.add_argument("action", choices=["add", "list", "remove", "pause", "resume", "run"])
+    sc.add_argument("spec", nargs="?",
+                    help="cron: minute hour day-of-month month day-of-week")
+    sc.add_argument("goal", nargs="?")
+    sc.add_argument("--id")
+    sc.add_argument("--scope", nargs="*")
+    sc.add_argument("--budget-usd", type=float)
+    sc.add_argument("--budget-seconds", type=int)
+    sc.set_defaults(fn=cmd_schedule)
+
+    sp = sub.add_parser("supervise", help="fire scheduled tasks as they fall due")
+    sp.add_argument("--tick", type=float, default=30.0)
+    sp.add_argument("--once", action="store_true", help="one wake, then exit")
+    sp.set_defaults(fn=cmd_supervise)
+
+    nt = sub.add_parser("notifications", help="what parked while nobody watched")
+    nt.add_argument("--all", action="store_true")
+    nt.add_argument("--seen", action="store_true", help="mark them seen")
+    nt.set_defaults(fn=cmd_notifications)

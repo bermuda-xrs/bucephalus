@@ -50,8 +50,8 @@ print("db written under state_root:", (pathlib.Path(root)/"agent.db").exists())
 print("nothing written to cwd:", not (pathlib.Path.cwd()/"agent.db").exists())
 ctx.close()
 
-import agent.control.server as _srv
-_ui = pathlib.Path(_srv.__file__).parent / "ui.html"
+import agent.control as _control
+_ui = pathlib.Path(_control.__file__).parent / "ui.html"
 print("console html shipped:", _ui.exists())
 
 sys.exit(0 if res.status=="done" and ok and _ui.exists() else 1)

@@ -93,7 +93,7 @@ def test_router_inputs_ignore_calls_that_never_returned(ctx, task):
 
 PROBES = {
     "context.py": "AgentContext.call_model - the one place a task's call is made",
-    "cli.py": "bench-local - a throughput probe, no task",
+    "instrument/cli.py": "bench-local - a throughput probe, no task",
 }
 
 

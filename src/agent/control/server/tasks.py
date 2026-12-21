@@ -1,0 +1,264 @@
+from __future__ import annotations
+
+import json
+import threading
+
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from ...assure.monitor import flags as monitor_flags
+from ...cost import spend_view, spent_usd
+from ...execute.loop import run_task
+from ...github.pr import pr_state
+from ...kernel.tasks import create_task, set_status
+from ...kernel.types import Budget, TaskContract, TaskStatus
+from ...plan.planner import approve_plan, draft_plan, load_plan, reject_plan
+from ..events import stream_events
+from .shared import _runs, _runs_lock, task_or_404
+
+
+
+class CreateTask(BaseModel):
+    goal: str
+    success_criterion: str = "always_pass"
+    artifact_scope: list[str] = Field(default_factory=list)
+    output_schema: dict = Field(default_factory=dict)
+    budget_usd: float | None = None
+    budget_seconds: int | None = None
+
+
+class ApprovePlan(BaseModel):
+    plan_id: str
+    edits: list[dict] = Field(default_factory=list)
+
+
+class RejectPlan(BaseModel):
+    plan_id: str
+    comment: str = ""
+
+
+class Steer(BaseModel):
+    correction: str
+
+
+class Say(BaseModel):
+    text: str
+
+
+class Decide(BaseModel):
+    decision: str
+
+
+def register(app: FastAPI, ctx) -> None:
+    @app.post("/tasks")
+    def post_task(body: CreateTask) -> dict:
+        contract = TaskContract(
+            goal=body.goal,
+            success_criterion=body.success_criterion,
+            artifact_scope=body.artifact_scope,
+            output_schema=body.output_schema,
+        )
+        budget = Budget(
+            usd=body.budget_usd or ctx.config.limits.default_task_budget_usd,
+            seconds=body.budget_seconds or ctx.config.limits.default_task_budget_seconds,
+        )
+        task = create_task(ctx.conn, ctx.log, contract, budget)
+        out = {"task_id": task.id, "status": task.status.value}
+        if not contract.artifact_scope:
+            out["warning"] = ("no artifact_scope: this task may read or write no "
+                              "file (an empty scope permits nothing)")
+        return out
+
+    @app.get("/tasks/{task_id}")
+    def get_task(task_id: str) -> dict:
+        from ...who import who
+        from ..conversations import shown_answer
+
+        task = task_or_404(ctx, task_id)
+        plan = load_plan(ctx, task_id)
+        step = ctx.log.count(task_id, "model.called")
+        from ..conversations import conversation_of
+
+        answer = ctx.conn.execute(
+            "SELECT content FROM artifacts WHERE task_id=? AND kind='answer' "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
+        tokens = ctx.conn.execute(
+            "SELECT COALESCE(SUM(input_tokens),0) + COALESCE(SUM(output_tokens),0) "
+            "FROM calls WHERE task_id=?", (task_id,)).fetchone()[0]
+        return {
+            "task_id": task.id,
+            "status": task.status.value,
+            "goal": task.contract.goal,
+            "budget": json.loads(task.budget.model_dump_json()),
+            **spend_view(ctx.conn, task.id),
+            "current_step": step,
+            "plan_id": plan.id if plan else None,
+            "answer": answer[0] if answer else None,
+            "answer_shown": shown_answer(answer[0]) if answer else None,
+            "tokens": tokens,
+            "conversation_id": conversation_of(ctx.conn, task_id),
+            "who": who(ctx, task),
+            "pr": {"url": (pr := pr_state(ctx.conn, task_id)).url, "committed": pr.committed, "offerable": pr.offerable},
+        }
+
+    @app.get("/tasks/{task_id}/stream")
+    def stream(task_id: str, last_event_id: str | None = Header(default=None)) -> StreamingResponse:
+        task_or_404(ctx, task_id)
+        since = int(last_event_id) if last_event_id and last_event_id.isdigit() else -1
+        return StreamingResponse(
+            stream_events(ctx, task_id, since_seq=since, live=True),
+            media_type="text/event-stream",
+        )
+
+    @app.post("/tasks/{task_id}/plan")
+    def post_plan(task_id: str) -> dict:
+        task = task_or_404(ctx, task_id)
+        plan = draft_plan(ctx, task)
+        return {"plan_id": plan.id, "plan": plan.body(), "rendered": plan.render()}
+
+    @app.post("/tasks/{task_id}/plan/approve")
+    def post_approve(task_id: str, body: ApprovePlan) -> dict:
+        task = task_or_404(ctx, task_id)
+        plan = load_plan(ctx, task_id)
+        if plan is None or plan.id != body.plan_id:
+            raise HTTPException(409, "plan_id does not match the current draft")
+        approve_plan(ctx, task, plan, body.edits)
+        return {"plan_id": plan.id, "status": "approved"}
+
+    @app.post("/tasks/{task_id}/run")
+    def post_run(task_id: str, background: bool = True) -> dict:
+        task = task_or_404(ctx, task_id)
+        if ctx.config.autonomy.plan_required and ctx.approved_plan(task) is None:
+            raise HTTPException(409, "autonomy.plan_required: approve a plan first")
+
+        if not background:
+            result = run_task(ctx, task_id)
+            return {
+                "task_id": result.task_id, "status": result.status,
+                "answer": result.answer, "steps": result.steps,
+                "approval_id": result.approval_id,
+            }
+
+        with _runs_lock:
+            if _runs.get(task_id) and _runs[task_id].is_alive():
+                raise HTTPException(409, "this task is already running")
+
+            def _work() -> None:
+                try:
+                    run_task(ctx, task_id)
+                except Exception as e:  # noqa: BLE001
+                    ctx.log.append(task_id, "task.status_changed",
+                                   {"status": "failed", "reason": f"{type(e).__name__}: {e}"})
+
+            th = threading.Thread(target=_work, name=f"run-{task_id}", daemon=True)
+            _runs[task_id] = th
+            th.start()
+        return {"task_id": task_id, "status": "running", "background": True}
+
+    @app.post("/tasks/{task_id}/steer")
+    def post_steer(task_id: str, body: Steer) -> dict:
+        from ...kernel.tasks import steer
+
+        task_or_404(ctx, task_id)
+        child = steer(ctx.conn, ctx.log, task_id, body.correction)
+        return {"child_task_id": child.id, "parent_task_id": task_id}
+
+    @app.post("/tasks/{task_id}/message")
+    def post_task_message(task_id: str, body: Say) -> dict:
+        from ...execute.say import SayError, say
+
+        task_or_404(ctx, task_id)
+        try:
+            return say(ctx, task_id, body.text)
+        except SayError as e:
+            raise HTTPException(409, str(e)) from e
+
+    @app.post("/tasks/{task_id}/pause")
+    def post_pause(task_id: str) -> dict:
+        task = task_or_404(ctx, task_id)
+        set_status(ctx.conn, ctx.log, task, TaskStatus.PAUSED, "human requested")
+        return {"task_id": task_id, "status": "paused"}
+
+    @app.post("/tasks/{task_id}/pr")
+    def post_pr(task_id: str) -> dict:
+        from ...github.client import Gh
+        from ...github.pr import pr_open
+        from ...gitmode import GitModeError
+
+        try:
+            return pr_open(ctx, task_or_404(ctx, task_id), Gh(cwd=ctx.config.root))
+        except GitModeError as e:
+            raise HTTPException(409, str(e)) from e
+
+    @app.get("/approvals")
+    def get_approvals(task_id: str | None = None) -> dict:
+        return {"pending": ctx.pending_approvals(task_id)}
+
+    @app.post("/approvals/{approval_id}")
+    def post_approval(approval_id: str, body: Decide) -> dict:
+        if body.decision not in ("approve", "deny"):
+            raise HTTPException(400, "decision must be approve or deny")
+        try:
+            return ctx.resolve_approval(approval_id, body.decision == "approve")
+        except KeyError:
+            raise HTTPException(404, "no such approval") from None
+
+    @app.get("/alerts")
+    def get_alerts() -> dict:
+        from ...channel.telegram import recent_drops
+        from ..panels import integrity_findings
+
+        return {
+            "integrity": integrity_findings(ctx),
+            "monitor": monitor_flags(ctx.conn),
+            "channel_drops": recent_drops(ctx.conn, limit=25),
+        }
+
+    @app.get("/tasks")
+    def list_tasks(limit: int = 60, q: str = "", archived: bool | None = None, bench: bool = True,
+                   live: bool = False) -> dict:
+        from ...security.origin import BENCH
+
+        like = f"%{q.strip()}%"
+        rows = ctx.conn.execute(
+            """SELECT t.id, t.contract_json, t.status, t.created_at,
+                      (SELECT p.status FROM plans p WHERE p.task_id = t.id
+                       ORDER BY p.created_at DESC, p.rowid DESC LIMIT 1),
+                      t.updated_at, x.conversation_id, c.title, c.archived, c.pinned,
+                      (SELECT COUNT(*) FROM approvals a WHERE a.task_id = t.id AND a.status = 'pending')
+               FROM tasks t LEFT JOIN conversation_tasks x ON x.task_id = t.id
+                            LEFT JOIN conversations c ON c.id = x.conversation_id
+              WHERE t.parent_id IS NULL AND (? OR (t.origin != ? AND t.contract_json NOT LIKE '%[arm:%'))
+                AND (NOT ? OR t.status IN ('pending', 'running', 'paused'))
+                AND (? IS NULL OR COALESCE(c.archived, 0) = ?)
+                AND (? = '' OR t.contract_json LIKE ? OR c.title LIKE ?)
+              ORDER BY t.created_at DESC, t.rowid DESC LIMIT ?""",
+            (bench, BENCH, live, archived, archived, q.strip(), like, like, max(1, min(limit, 500)))
+        ).fetchall()
+        return {"tasks": [{"task_id": r[0], "goal": json.loads(r[1]).get("goal", ""),
+                           "status": r[2], "created_at": r[3], "plan_status": r[4], "updated_at": r[5],
+                           "spent_usd": spent_usd(ctx.conn, r[0]), "conversation_id": r[6],
+                           "conversation": r[7], "archived": bool(r[8]), "pinned": bool(r[9]), "pending": r[10]}
+                          for r in rows]}
+
+    @app.get("/tasks/{task_id}/plan")
+    def get_plan(task_id: str) -> dict:
+        task_or_404(ctx, task_id)
+        row = ctx.conn.execute(
+            "SELECT status FROM plans WHERE task_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (task_id,)).fetchone()
+        plan = load_plan(ctx, task_id)
+        if plan is None or row is None:
+            raise HTTPException(404, "no plan drafted for this task")
+        return {"plan_id": plan.id, "status": row[0], "plan": plan.body(),
+                "rendered": plan.render()}
+
+    @app.post("/tasks/{task_id}/plan/reject")
+    def post_reject(task_id: str, body: RejectPlan) -> dict:
+        task = task_or_404(ctx, task_id)
+        plan = load_plan(ctx, task_id)
+        if plan is None or plan.id != body.plan_id:
+            raise HTTPException(409, "plan_id does not match the current draft")
+        reject_plan(ctx, task, plan, body.comment)
+        return {"plan_id": plan.id, "status": "rejected"}

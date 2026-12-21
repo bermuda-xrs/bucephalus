@@ -10,7 +10,7 @@ PKG = Path(__file__).resolve().parents[1] / "src" / "agent"
 CONTROL = PKG / "control"
 UI = (CONTROL / "ui.js").read_text(encoding="utf-8")
 HTML = (CONTROL / "ui.html").read_text(encoding="utf-8")
-SERVER = (CONTROL / "server.py").read_text(encoding="utf-8")
+SERVER = "\n".join(p.read_text(encoding="utf-8") for p in sorted((CONTROL / "server").glob("*.py")))
 
 # what the console offered on 2026-11-07, before the Hermes reskin; a feature may move, never vanish
 PINNED_CALLS = {

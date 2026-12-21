@@ -424,8 +424,8 @@ src/agent/
   skills/      M9 store, retrieval, THE GATE (M11's generator is retired)
   delegate/    M10 five-gate contract test
   plan/        M13 plan artifact, planner, auto-review, deviation
-  control/     M12 FastAPI control plane + client event schema
-  cli.py       M13 terminal client
+  control/     M12 FastAPI control plane (server/: app and auth, one module per route group) + client event schema
+  cli.py       M13 terminal client: top-level parser and task commands; each package's cli.py registers its own
 bench/         Part 13 harness + a starter task suite (write your own)
 tests/         the spec's acceptance tests, per milestone, + source invariants
 ```

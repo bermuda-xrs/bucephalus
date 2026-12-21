@@ -10,6 +10,23 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## R6 split cli.py and control/server.py - 2026-12-21 (no HARNESS_VERSION change: no prompt bytes)
+
+- `cli.py` (1,123 lines) keeps the top-level parser, `main`, the task commands (`new`, `plan`, `approve`, `reject`,
+  `run`, `status`, `approvals`) and one `register(sub)` call per group. The groups live with their concept:
+  `assure/cli.py` (alerts, verify, monitor), `control/cli.py` (restore, serve), `tui/cli.py`, `memory/cli.py`,
+  `kernel/cli.py` (search, lineage, snapshot), `instrument/cli.py` (report, pareto, bench-local), `skills/cli.py`,
+  `execute/cli.py` (say, steer, exec, diff, rewind), `channel/cli.py` (channel, acp), `github/cli.py` (pr, github),
+  and `register` in `schedule.py` (schedule, supervise, notifications), `evals.py` (tune) and `siwc.py` (login,
+  logout). Theme helpers (`load_theme`, `banner`, `find_asset`, was `cli._asset`) moved to `tui/theme.py`.
+- `control/server.py` (1,446 lines) is the package `control/server/`: `app.py` (FastAPI, auth guard, `create_app`,
+  `serve`, `console_url`), `shared.py` (the run registry, `task_or_404`, `find_preset`), and route groups `tasks.py`,
+  `runs.py`, `conversations.py`, `settings.py`, `schedules.py`, `channels.py`, `console.py`, `suites.py`. The package
+  re-exports what callers import (`create_app`, `console_url`, `serve`, `GRACEFUL_SHUTDOWN_S`, `TRACE_EVENTS`, `_runs`).
+- No command, flag, help text, exit code, route, payload or status code changed; the only visible difference is the
+  order subcommands are listed in `--help`. `tests/test_r6_surface_snapshot.py` (committed before the split) pins the
+  whole CLI tree and the route table.
+
 ## R6 split the turn loop - 2026-12-21 (no HARNESS_VERSION change: no prompt bytes)
 
 - `execute/loop.py` (1,548 lines) is the package `execute/loop/`, functions moved whole: `turn` (run_task, open_run,
