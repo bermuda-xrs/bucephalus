@@ -119,7 +119,7 @@ def test_a_fresh_task_passes_the_door_trivially(tmp_path):
 
 
 def test_verification_happens_before_the_task_is_marked_running(tmp_path):
-    src = (ROOT / "src" / "agent" / "execute" / "loop.py").read_text(
+    src = (ROOT / "src" / "agent" / "execute" / "loop" / "turn.py").read_text(
         encoding="utf-8")
     i = src.index("def run_task")
     body = src[i:i + 3000]
@@ -139,7 +139,7 @@ def test_every_continuation_path_goes_through_run_task():
                 sites.append(f"{f.name}:{node.lineno}")
     assert sites, "run_task should have call sites"
 
-    loop = (ROOT / "src" / "agent" / "execute" / "loop.py").read_text(
+    loop = (ROOT / "src" / "agent" / "execute" / "loop" / "turn.py").read_text(
         encoding="utf-8")
     assert "resume(ctx.conn, task.id, ctx.log, ctx.anchor)" in loop, (
         "the door must be inside run_task, so every caller inherits it")

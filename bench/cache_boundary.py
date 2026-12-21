@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "bench"))
 
-import agent.execute.loop as loop  # noqa: E402
+import agent.execute.loop.turn as loop  # noqa: E402
 from agent.config import load_config  # noqa: E402
 from agent.context import AgentContext  # noqa: E402
 from agent.kernel import sessions  # noqa: E402

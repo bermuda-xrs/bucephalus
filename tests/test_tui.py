@@ -234,7 +234,8 @@ def test_the_banner_never_appears_in_any_prompt(tmp_path):
 
 
 def test_no_prompt_building_module_imports_the_theme():
-    for rel in ("ledger/prefix.py", "execute/loop.py", "plan/planner.py",
+    loop = [f"execute/loop/{p.name}" for p in sorted((ROOT / "src" / "agent" / "execute" / "loop").glob("*.py"))]
+    for rel in ("ledger/prefix.py", *loop, "plan/planner.py",
                 "security/taint.py"):
         text = (ROOT / "src" / "agent" / rel).read_text(encoding="utf-8")
         assert "tui" not in text.replace("intuition", ""), (

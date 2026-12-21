@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-import agent.execute.loop as loop
+import agent.execute.loop.turn as loop
 from agent.context import AgentContext
 from agent.execute.loop import run_task
 from agent.execute.tools.lookup import tool_expand, tool_find

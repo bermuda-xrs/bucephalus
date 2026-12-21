@@ -115,7 +115,7 @@ def test_a_run_code_before_the_change_does_not_count(full):
 
 
 def test_the_schema_note_names_the_kits_runner(ctx, small):
-    from agent.execute.loop import _verify_note
+    from agent.execute.loop.checks import _verify_note
 
     assert "run_code" in _verify_note(ctx) and "run_command" not in _verify_note(ctx)
     assert "run_command" in _verify_note(small)

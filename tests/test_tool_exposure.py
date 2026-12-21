@@ -85,7 +85,7 @@ def test_the_tool_stays_in_the_manual_so_the_refusal_is_observable(tmp_path):
 
 
 def test_exposure_is_checked_before_the_capability_gate(tmp_path):
-    src = (ROOT / "src" / "agent" / "execute" / "loop.py").read_text(
+    src = (ROOT / "src" / "agent" / "execute" / "loop" / "dispatch.py").read_text(
         encoding="utf-8")
     i = src.index("exposure_check(")
     j = src.index("gate_tool_call(ctx, task, tool, args", i - 2000)
