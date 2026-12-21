@@ -2,7 +2,7 @@ import os as _os
 
 __version__ = "0.1.0"
 
-HARNESS_VERSION = 29
+HARNESS_VERSION = 30
 
 
 TOOLSET_VERSION = 8

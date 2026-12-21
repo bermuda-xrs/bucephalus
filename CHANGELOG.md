@@ -10,6 +10,15 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Wave D close - 2026-12-21 (HARNESS_VERSION 30 for Wave D; prompt bytes identical to 29)
+
+- HARNESS_VERSION 30 closes Wave D: G-X isolation for untrusted code (#97) and G-D review and CI repair (#98). Neither
+  changed prompt bytes, so 29's numbers compare.
+- G-D's merge into `main` wired its checks to G-X's `run_isolated`. Until the user builds the base image (D102), a
+  round's checks are "not run" (D101).
+- G-E (self-hosted Actions runner) and G-F (read-only GitHub MCP server) are plans only, in X2 sections "G-E" and
+  "G-F". Nothing is built; D103 and D104 track them.
+
 ## G-D review and CI repair - 2026-12-21 (no HARNESS_VERSION change: no prompt template changed)
 
 - A review comment or a failed check on a `bucephalus/<task>` PR, from a trigger-listed actor with write access,
