@@ -28,6 +28,6 @@ def test_the_architect_plans_and_reviews_and_the_editor_steps(tmp_path):
 
 
 def test_the_evaluator_goes_through_the_router():
-    src = (ROOT / "src" / "agent" / "execute" / "loop.py").read_text(encoding="utf-8")
+    src = (ROOT / "src" / "agent" / "execute" / "loop" / "checks.py").read_text(encoding="utf-8")
     body = src.split("def _evaluate(", 1)[1].split("\ndef ", 1)[0]
     assert 'router.choose("evaluate"' in body

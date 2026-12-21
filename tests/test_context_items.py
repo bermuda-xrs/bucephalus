@@ -83,7 +83,7 @@ def test_c2_a_long_task_keeps_a_harness_written_progress_note(sm, task, workspac
 
 def test_c3_a_backend_can_set_its_own_compaction_ceiling(sm):
     from agent.config import fill_ratio
-    from agent.execute.loop import _inline_cap
+    from agent.execute.loop.observe import _inline_cap
 
     before = _inline_cap(sm)
     sm.backends["cloud"].cfg.context_fill_ratio = 0.6

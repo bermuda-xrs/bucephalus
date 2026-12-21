@@ -28,7 +28,7 @@ continue it, not to redesign it.
 4. **`INVARIANTS.md`** — the invariants, each with the test that catches each
    violation. This is the pre-commit checklist.
 
-Then read `src/agent/execute/loop.py`. It is the spine; everything else plugs
+Then read `src/agent/execute/loop/turn.py`. It is the spine; everything else plugs
 into it.
 
 ## What the project is

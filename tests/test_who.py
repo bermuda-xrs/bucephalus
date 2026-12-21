@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from agent.execute.loop import _git_commit
+from agent.execute.loop.outcome import _git_commit
 from agent.kernel.tasks import create_task
 from agent.kernel.types import Budget, TaskContract
 from agent.who import local_user, trailers, who

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-import agent.execute.loop as loop
+import agent.execute.loop.session as loop
 from agent.execute.tools import default_registry
 from agent.execute.tools.lookup import tool_expand, tool_find
 from agent.kernel import search as search_mod

@@ -159,7 +159,8 @@ def test_sweep_fires_on_max_steps(ctx, workspace, tmp_path, monkeypatch):
 
 
 def test_sweep_fires_on_an_unhandled_exception(ctx, workspace, tmp_path, monkeypatch):
-    from agent.execute import loop as loop_mod
+    from agent.execute.loop import turn as loop_mod
+    from agent.execute.loop.protocol import ParsedAction
     from agent.execute.loop import run_task
     from agent.kernel.tasks import create_task
     from agent.kernel.types import Budget, TaskContract
@@ -180,7 +181,7 @@ def test_sweep_fires_on_an_unhandled_exception(ctx, workspace, tmp_path, monkeyp
         calls["n"] += 1
         if calls["n"] > 1:
             raise RuntimeError("synthetic crash inside the loop")
-        return loop_mod.ParsedAction("none", raw="", error="keep going")
+        return ParsedAction("none", raw="", error="keep going")
 
     monkeypatch.setattr(loop_mod, "parse_action", boom)
     for name in ("cloud", "local", "review"):
@@ -200,7 +201,7 @@ def test_sweep_fires_on_an_unhandled_exception(ctx, workspace, tmp_path, monkeyp
 
 
 def test_an_integrity_halt_is_deliberately_not_swept(ctx, workspace, tmp_path, monkeypatch):
-    from agent.execute import loop as loop_mod
+    from agent.execute.loop import turn as loop_mod
     from agent.execute.loop import run_task
     from agent.kernel.integrity import IntegrityError
     from agent.kernel.tasks import create_task
@@ -239,7 +240,7 @@ def test_an_integrity_halt_is_deliberately_not_swept(ctx, workspace, tmp_path, m
 
 
 def test_a_human_park_is_not_swept(ctx, workspace, tmp_path, monkeypatch):
-    src = (ROOT_SRC / "loop.py").read_text(encoding="utf-8")
+    src = (ROOT_SRC / "loop" / "turn.py").read_text(encoding="utf-8")
     marker = "    except TaskPaused as p:"
     paused = src.index(marker)
     nxt = src.index(chr(10) + "    except ", paused + len(marker))

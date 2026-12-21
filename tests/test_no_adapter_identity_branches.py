@@ -105,7 +105,7 @@ def test_the_kind_list_is_read_from_the_model_not_retyped():
 
 
 def test_the_three_known_instances_are_actually_fixed():
-    loop = (ROOT / "src" / "agent" / "execute" / "loop.py").read_text(encoding="utf-8")
+    loop = (ROOT / "src" / "agent" / "execute" / "loop" / "protocol.py").read_text(encoding="utf-8")
     review = (ROOT / "src" / "agent" / "plan" / "review.py").read_text(encoding="utf-8")
     profiles = (ROOT / "src" / "agent" / "profiles.py").read_text(encoding="utf-8")
     assert "needs_action_envelope" in loop

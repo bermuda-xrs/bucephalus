@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from agent import gitmode
-from agent.execute.loop import _git_commit
+from agent.execute.loop.outcome import _git_commit
 from agent.github import client
 from agent.github.pr import pr_open
 from agent.gitmode import GitModeError

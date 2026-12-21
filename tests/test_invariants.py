@@ -9,7 +9,7 @@ import pytest
 SRC = Path(__file__).resolve().parents[1] / "src" / "agent"
 
 REPLAYABLE_MODULES = [
-    SRC / "execute" / "loop.py",
+    *sorted((SRC / "execute" / "loop").glob("*.py")),
     SRC / "ledger" / "compact.py",
     SRC / "ledger" / "prefix.py",
     SRC / "security" / "capabilities.py",
@@ -58,7 +58,7 @@ def test_prefix_builder_never_reads_the_clock():
 def test_monitor_is_not_imported_by_prompt_builders():
     prompt_builders = [
         SRC / "ledger" / "prefix.py",
-        SRC / "execute" / "loop.py",
+        *sorted((SRC / "execute" / "loop").glob("*.py")),
         SRC / "plan" / "planner.py",
         SRC / "plan" / "review.py",
     ]
@@ -97,7 +97,7 @@ def test_side_effecting_tools_route_through_execute_once():
     side_effecting = [t for t in reg._tools.values() if t.side_effecting]  # noqa: SLF001
     assert side_effecting, "no side-effecting tools registered"
 
-    loop_src = (SRC / "execute" / "loop.py").read_text(encoding="utf-8")
+    loop_src = (SRC / "execute" / "loop" / "dispatch.py").read_text(encoding="utf-8")
     code_src = (SRC / "execute" / "codeact.py").read_text(encoding="utf-8")
     assert "execute_once(" in loop_src
     assert "execute_once(" in code_src

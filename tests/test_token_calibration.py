@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-import agent.execute.loop as loop
+import agent.execute.loop.turn as loop
 from agent import tokens
 from agent.execute.loop import run_task
 

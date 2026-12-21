@@ -258,7 +258,7 @@ make room for its own duplicate.
 
 **45. Web content is UNTRUSTED at every stage, with no exception.**
 `web_fetch` and `web_search` stamp `UNTRUSTED` on output, which reaches both
-the artifact and the taint tracker by the one shared path in `loop.py`. A
+the artifact and the taint tracker by the one shared path in `execute/loop/dispatch.py`. A
 result list is a web page that happens to be shaped like data; titles and
 snippets are attacker-authored on any query an attacker can influence.
 *Caught by:* `tests/test_web_tools.py`, `tests/test_search_history.py`.

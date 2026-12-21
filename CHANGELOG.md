@@ -27,6 +27,17 @@ what still stands between here and a first iteration.
   order subcommands are listed in `--help`. `tests/test_r6_surface_snapshot.py` (committed before the split) pins the
   whole CLI tree and the route table.
 
+## R6 split the turn loop - 2026-12-21 (no HARNESS_VERSION change: no prompt bytes)
+
+- `execute/loop.py` (1,548 lines) is the package `execute/loop/`, functions moved whole: `turn` (run_task, open_run,
+  the step loop, park), `protocol` (action envelope and parsing), `checks` (holds on a final answer, evaluator),
+  `notes` (carry, progress, checklist, stuck warnings), `dispatch` (gate, approvals, tool run, receipts), `observe`
+  (output sizing and condensing), `session` (compaction boundary, memory flush, park and rewind seeds), `outcome`
+  (final sweep, git commit, finish). The largest file is `turn.py` at 429 lines.
+- `agent.execute.loop` still exports `run_task`, `open_run`, `TaskResult`, `parse_action` and the prompt constants
+  callers import; tests that patched or imported a private name now import it from its module, and tests that read
+  the loop's source read the module that holds the code (or the whole package, where they count sites).
+
 ## R2 one way to read events - 2026-12-21 (no HARNESS_VERSION change: no prompt bytes)
 
 - `kernel/events.EventLog` owns every query on the `events` table. Reads: `first`, `last`, `has`, `count` and

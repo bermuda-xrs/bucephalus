@@ -208,8 +208,8 @@ def test_the_registered_tool_is_read_only_and_untrusted():
 
 
 def test_search_output_taint_reaches_the_tracker_by_the_shared_path():
-    src = (ROOT / "src" / "agent" / "execute" / "loop.py").read_text(
-        encoding="utf-8")
+    src = "".join(p.read_text(encoding="utf-8")
+                  for p in sorted((ROOT / "src" / "agent" / "execute" / "loop").glob("*.py")))
     assert src.count("tool.output_taint") == 1, (
         "more than one taint-stamping site means a tool can be exempted")
     i = src.index("taint = tool.output_taint")
