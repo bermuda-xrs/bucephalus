@@ -297,6 +297,9 @@ class GithubConfig(_Section):
     poll_interval_s: int = 60
     check_interval_s: int = 30
     check_timeout_s: int = 7200
+    repair_rounds: int = Field(3, ge=1)
+    repair_checks: list[str] = Field(default_factory=lambda: ["python", "-m", "pytest", "-q"])
+    repair_timeout_s: int = Field(1800, ge=1)
     app_id: int | None = None
     installation_id: int | None = None
     notify: GithubNotifyConfig = Field(default_factory=GithubNotifyConfig)

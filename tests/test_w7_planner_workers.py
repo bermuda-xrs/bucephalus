@@ -66,7 +66,7 @@ def _commit(c, cid, text=None):
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text or f"item {_item_of(c, cid)}\n", encoding="utf-8")
     set_status(c.conn, c.log, child, TaskStatus.DONE)
-    loop._git_commit(c, child)
+    loop.git_commit(c, child)
     return TaskResult(cid, "done")
 
 

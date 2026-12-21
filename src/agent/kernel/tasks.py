@@ -36,7 +36,6 @@ def create_task(
     parent_id: str | None = None,
     task_id: str | None = None,
     origin: str = "local",
-    followup_root: str | None = None,
 ) -> Task:
     task_id = task_id or new_task_id()
     now = time.time()
@@ -48,8 +47,8 @@ def create_task(
             origin = row[0]
     conn.execute(
         """INSERT INTO tasks(id, parent_id, contract_json, status, budget_json,
-                             origin, created_at, updated_at, followup_root)
-           VALUES (?,?,?,?,?,?,?,?,?)""",
+                             origin, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?)""",
         (
             task_id,
             parent_id,
@@ -59,7 +58,6 @@ def create_task(
             origin,
             now,
             now,
-            followup_root,
         ),
     )
     conn.commit()
@@ -118,6 +116,16 @@ def spend(conn: sqlite3.Connection, log: EventLog, task: Task, seconds: float) -
     row = conn.execute("SELECT budget_json FROM tasks WHERE id=?", (task.id,)).fetchone()
     task.budget = Budget.model_validate_json(row[0])
     log.append(task.id, "task.budget_spent", {"seconds": round(seconds, 3)})
+
+
+def reopen(conn: sqlite3.Connection, log: EventLog, task: Task, note: str, budget: Budget) -> Task:
+    task.contract = task.contract.model_copy(update={"goal": f"{task.contract.goal}\n\n{note}"})
+    task.budget = budget
+    conn.execute("UPDATE tasks SET contract_json=?, budget_json=? WHERE id=?",
+                 (task.contract.model_dump_json(), budget.model_dump_json(), task.id))
+    log.append(task.id, "task.reopened", {"note": note, "budget": json.loads(budget.model_dump_json())})
+    set_status(conn, log, task, TaskStatus.PENDING, "reopened")
+    return task
 
 
 def steer(conn: sqlite3.Connection, log: EventLog, task_id: str, correction: str) -> Task:

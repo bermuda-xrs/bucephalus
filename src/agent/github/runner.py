@@ -11,6 +11,7 @@ from .client import Gh, Resp
 from .intake import handle, listed
 from .merge import merge
 from .pr import pr_push, pr_state, task_repo
+from . import repair
 
 POLL_EVENTS = {"IssuesEvent": "issues", "IssueCommentEvent": "issue_comment",
                "PullRequestReviewEvent": "pull_request_review",
@@ -61,15 +62,15 @@ class Poller:
             sleep(self.once())
 
 
-def run_pending(ctx, gh: Gh) -> list[dict]:
+def run_pending(ctx, gh: Gh, run_isolated: repair.RunIsolated | None = None) -> list[dict]:
     from .. import schedule as sched
     from ..execute import loop
-    from ..execute.tools import default_registry
     from ..kernel.tasks import load_task
     from ..plan import planner
     from ..who import local_user
 
     policy, out = ctx.config.github.policy, []
+    iso = run_isolated if run_isolated is not None else repair.isolator(ctx)
     for (tid,) in ctx.conn.execute("SELECT id FROM tasks WHERE origin=? AND status='pending' ORDER BY created_at, id",
                                    (GITHUB,)).fetchall():
         task = load_task(ctx.conn, tid)
@@ -83,13 +84,12 @@ def run_pending(ctx, gh: Gh) -> list[dict]:
         entry = {"task_id": tid, "status": r.status}
         if r.status == "paused" and r.approval_id:
             entry["notification"] = sched.notify_parked(ctx, tid, r.approval_id)
+        elif repair.round_open(ctx.log, tid):
+            entry.update(repair.finish_round(ctx, task, r, iso))
+            if "committed" in entry:
+                entry.update(_deliver(ctx, gh, task))
         elif r.status == "done" and pr_state(ctx.conn, tid).committed:
-            if not policy.push_asks:
-                entry.update(_push(ctx, gh, task))
-            else:
-                aid = ask(ctx.conn, tid, "pr_push", {}, render_preview(default_registry().get("pr_push"), {}),
-                          f"push bucephalus/{tid} and open a draft PR (github.mode is {policy.mode})", asker="harness")
-                entry.update({"approval_id": aid, "notification": sched.notify_parked(ctx, tid, aid)})
+            entry.update(_deliver(ctx, gh, task))
         out.append(entry)
     for a in answers(ctx.conn, asker="harness", question="pr_push", origin=GITHUB):
         consume(ctx.conn, ctx.log, a, "approved" if a.approved else "denied")
@@ -110,6 +110,18 @@ def run_pending(ctx, gh: Gh) -> list[dict]:
                                    a.by or local_user(ctx.config), auto=False))
         out.append(entry)
     return out
+
+
+def _deliver(ctx, gh: Gh, task) -> dict:
+    from .. import schedule as sched
+    from ..execute.tools import default_registry
+
+    policy = ctx.config.github.policy
+    if not policy.push_asks:
+        return _push(ctx, gh, task)
+    aid = ask(ctx.conn, task.id, "pr_push", {}, render_preview(default_registry().get("pr_push"), {}),
+              f"push bucephalus/{task.id} and open a draft PR (github.mode is {policy.mode})", asker="harness")
+    return {"approval_id": aid, "notification": sched.notify_parked(ctx, task.id, aid)}
 
 
 def _push(ctx, gh: Gh, task, by: str | None = None) -> dict:

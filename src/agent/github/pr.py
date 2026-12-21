@@ -46,12 +46,15 @@ def pr_body(ctx, task, w: dict) -> str:
             for n in ("progress", "verdict")}
     checks_run = [f"- {e['payload'].get('verifier')}: {e['type'].split('.')[1]}"
                   for e in ctx.log.events(task.id, "verify.passed", "verify.failed")]
+    repairs = [f"- round {e['payload'].get('round')}: {e['payload'].get('result')}; checks {e['payload'].get('checks')}; "
+               f"judge {e['payload'].get('judge')}" for e in ctx.log.events(task.id, "github.repaired")]
     m = ctx.telemetry.metrics(task.id)
     cost = f"${m.cost_usd:.4f} over {m.n_calls} model calls" if m.n_calls else None
     whos = [*trailers(w), f"Push-approved-by: {w['push_approved_by']}", f"GitHub-actor: {w.get('github_actor') or 'none'}"]
     body = (_section("Goal", task.contract.goal) + _section("Progress", read["progress"])
             + _section("Verdict", read["verdict"]) + _section("Checks", "\n".join(checks_run) or "none recorded")
-            + _section("Cost", cost) + _section("Who", "\n".join(f"- {x}" for x in whos))
+            + _section("Repair rounds", "\n".join(repairs)) + _section("Cost", cost)
+            + _section("Who", "\n".join(f"- {x}" for x in whos))
             + f"---\nOpened as a draft by Bucephalus. Merge setting: github.merge is {ctx.config.github.policy.merge}.\n")
     return body.replace("@", "\uff20")
 
@@ -83,6 +86,8 @@ def pr_push(ctx, task, gh: Gh, remote: str = "origin", branch: str | None = None
     top, default, branch, w, head = _checked_push(ctx, task, gh, remote, branch, by)
     gh = gh.at(str(top))
     if url := gh.open_pr(branch):
+        if ctx.log.has(task.id, "github.repaired"):
+            gh.run("pr", "edit", url, "--body-file", "-", stdin=pr_body(ctx, task, w))
         ctx.log.append(task.id, "pr.pushed", {"url": url, "branch": branch, "head": head, "who": w})
         out = {"url": url, "branch": branch, "who": w}
     else:

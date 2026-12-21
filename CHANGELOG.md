@@ -10,6 +10,23 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## G-D review and CI repair - 2026-12-21 (no HARNESS_VERSION change: no prompt template changed)
+
+- A review comment or a failed check on a `bucephalus/<task>` PR, from a trigger-listed actor with write access,
+  reopens that same task in its same worktree (`github/repair.py`, `kernel/tasks.reopen`). It used to start a new
+  fix task on a new branch, which would have opened a second PR. The event goes into the worktree's inbox as untrusted
+  data, and a failed check also brings the failed check runs' output; both feed the task's taint tracker, the cached
+  one included. A second event while the round still waits joins it.
+- Each round runs, in order: the fix (the normal loop, whose commit is held while a round is open), the PR's checks
+  through an injected `run_isolated(worktree, argv, *, timeout_s)` (`github.repair_checks`, `repair_timeout_s`), the
+  judge, the commit, and `pr_push` to the same branch per `github.mode`. A failed check or judge leaves the branch where
+  it was and notifies the owner. With no isolator (today, until G-X) the checks are "not run", and the task record and
+  the PR body's new "Repair rounds" section say so.
+- Caps: `github.repair_rounds` (default 3) per PR, then one "stopped" notification; each round gets the channel budget
+  clamp. `intake.CHECK_ROUNDS` and the `followup_root` chain are gone.
+- Never: no thread resolution, review request or merge call; `.github/workflows/` stays refused by `pr_push`; the
+  merge gate now asks a human after any repair round.
+
 ## R6 split cli.py and control/server.py - 2026-12-21 (no HARNESS_VERSION change: no prompt bytes)
 
 - `cli.py` (1,123 lines) keeps the top-level parser, `main`, the task commands (`new`, `plan`, `approve`, `reject`,

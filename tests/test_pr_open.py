@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from agent import gitmode
-from agent.execute.loop.outcome import _git_commit
+from agent.execute.loop.outcome import git_commit
 from agent.github import client
 from agent.github.pr import pr_open
 from agent.gitmode import GitModeError
@@ -71,7 +71,7 @@ def _committed(ctx, task, root, name="work/a.txt"):
     p = root / name
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("from the task\n", encoding="utf-8")
-    _git_commit(ctx, task)
+    git_commit(ctx, task)
     return f"bucephalus/{task.id}"
 
 
