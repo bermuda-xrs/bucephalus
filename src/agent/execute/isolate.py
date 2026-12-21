@@ -232,12 +232,19 @@ def _run(worktree: Path, argv: list[str], timeout_s: int, *, wsl: Wsl, image: Pa
          resolve: Callable[[str], list[str]]) -> IsolatedResult:
     if not image.is_file():
         raise IsolationUnavailable(f"no base image at {image}: {SETUP}")
-    _sweep(wsl)
-    name, root = _new_name(), Path(tempfile.mkdtemp(prefix=PREFIX))
-    finished = False
     try:
-        bundle = root / "bundle.tar"
+        _sweep(wsl)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise IsolationUnavailable(f"wsl.exe could not list distros: {e}") from e
+    root = Path(tempfile.mkdtemp(prefix=PREFIX))
+    bundle = root / "bundle.tar"
+    try:
         _bundle(bundle, worktree, argv, _egress(hosts, resolve))
+    except OSError as e:
+        shutil.rmtree(root, ignore_errors=True)
+        raise IsolationUnavailable(f"the worktree could not be copied: {e}") from e
+    name, finished = _new_name(), False
+    try:
         _must(wsl(["--import", name, str(root / "disk"), str(image), "--version", "2"], None, IMPORT_TIMEOUT),
               "importing the base image failed")
         try:

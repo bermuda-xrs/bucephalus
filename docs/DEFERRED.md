@@ -30,6 +30,7 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D100 | known: whether a model accepts disabled thinking comes from a per-id table, not the Models API |
 | D97 | open: the Copilot backend (S4) is built against a fake SDK client; no live call yet |
 | D99 | open: the Grok backend (S6) is built against a fake `grok`; no live call; limit message and some flags unverified |
+| D101 | open: G-D repair runs PR checks through G-X, which refuses until D102's base image exists; built against fakes |
 | D102 | open: G-X isolation is built against a fake `wsl`; the base image and the live run wait for the user |
 
 ---
@@ -112,6 +113,26 @@ refuses with `IsolationUnavailable`):
 **What closes it:** both live tests pass on this machine. The first checks the uid, GitHub reachable, `1.1.1.1:443`
 and `8.8.8.8:53` blocked, no `/mnt/c`, and a bare env. The second checks that a timeout leaves no distro behind.
 Then G-D can run untrusted checks through this seam.
+
+## D101 - review and CI repair: what is not wired yet (2026-12-21, G-D)
+
+G-D is built and tested against fakes; nothing has called GitHub or a model. Open:
+- The isolator is wired: `repair.isolator(ctx)` returns G-X's `execute.isolate.run_isolated`. Until the user
+  builds the base image (D102), it raises `IsolationUnavailable`, so a round runs none of the PR's tests: the judge
+  is told "not run: isolation is unavailable", and the task record (`github.repaired`) and the PR body's "Repair
+  rounds" section say so. GitHub's CI runs the checks after the push, and a failure re-enters within the cap.
+- The checks a round runs are `github.repair_checks` (default `python -m pytest -q`), one command for every repo.
+- A comment or failed check that arrives while a round runs, while the task waits on an approval or a push ask, or
+  after the task failed or halted, is dropped and the owner is notified; one that arrives while the round is still
+  pending joins it. A failed or halted task is not revived by GitHub; the owner restarts it.
+- A `pr_push` approval made before this change carries no head and is refused; nothing re-asks until the next round.
+- Failing-check text is the failed check runs' `output` (title, summary, text) from the API, up to 20,000 characters.
+  Full Actions job logs are not fetched.
+- Polling sees no check-suite or workflow-run events (D91), so without the webhook only review comments re-enter.
+- After any repair round the merge gate always asks a human (`when-green` never merges a repaired PR by itself).
+- Each round gets a fresh clamped channel budget, so a PR can spend at most `repair_rounds + 1` clamps.
+- `tasks.followup_root` is no longer written or read; the column stays until a schema cleanup.
+**What closes it:** D102 closed, and one live repair round on a real PR.
 
 ## D100 - one capability is not in the Models API (2026-12-21, M1)
 
@@ -561,8 +582,8 @@ G-B and G-N are built and tested against a fake client; nothing has called GitHu
   own pushes are covered by the watcher, which reports and starts no task; re-entering the task is G-D.
 - The watcher is a daemon thread of the process that pushed. If that process exits first, the report is lost.
 - Webhook deliveries create pending tasks; `bucephalus github run` (or `poll`, which runs them between polls) runs them.
-- A failed check starts a task only on `bucephalus/<an existing GitHub task id>`, at most 3 per original task, counted along the chain of fix tasks (the G-D cap,
-  fixed here); re-entering the same task and worktree is G-D.
+- A failed check or a review comment on `bucephalus/<an existing GitHub task id>` re-enters that task and worktree
+  (G-D, D101); it starts no new task.
 - In `manual` and `plan` the push is asked for after the task is done, as a `pr_push` approval on the finished task.
 - Only the stored notification carries the hourly "N more" summary; Telegram is not sent one.
 - The Telegram copy of a notification leaves out the link: `HttpTransport` is pinned until its first live call (D26),

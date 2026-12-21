@@ -1,0 +1,203 @@
+from __future__ import annotations
+
+import base64
+import json
+import re
+import time
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+
+from ..channel.telegram import send_to_allowed
+from ..execute.isolate import IsolatedResult, IsolationUnavailable, run_isolated
+from ..kernel.types import Budget, Taint, TaskStatus, VerifyResult
+from ..security.origin import GITHUB, clamp_budget
+from .checks import FAILED
+from .notify import insert, plain
+
+LOG_MAX = 20000
+SHA = re.compile(r"^[0-9a-f]{40}$")
+NOT_RUN = ("not run: no isolation (G-X) is wired, so the PR's tests were not run here; "
+           "GitHub's CI runs them after the push")
+
+
+RunIsolated = Callable[..., IsolatedResult]
+
+
+def isolator(ctx) -> RunIsolated | None:
+    return run_isolated
+
+
+def rounds(log, task_id: str) -> int:
+    return log.count(task_id, "github.repair")
+
+
+def round_open(log, task_id: str) -> bool:
+    row = log.last(task_id, "github.repair", "github.repaired")
+    return row is not None and row["type"] == "github.repair"
+
+
+def notify_owner(ctx, task_id: str, repo: str, kind: str, branch: str, url: str, result: str) -> None:
+    detail = {"repo": repo, "event": kind, "branch": branch, "result": result, "url": plain(url, 300)}
+    insert(ctx, "n_" + uuid.uuid4().hex[:12], "github.repair", detail, time.time(), task_id)
+    send_to_allowed(ctx, f"{repo} {branch}: {result}\n(link in bucephalus notifications)")
+
+
+def _capped_before(ctx, task_id: str) -> bool:
+    return ctx.conn.execute("SELECT 1 FROM notifications WHERE task_id=? AND kind='github.repair' "
+                            "AND json_extract(detail_json,'$.result') LIKE 'stopped%'", (task_id,)).fetchone() is not None
+
+
+def _not_ours(ctx, task_id: str, repo: str, kind: str, payload: dict) -> str | None:
+    row = ctx.log.last(task_id, "pr.opened", "pr.pushed")
+    if row is None:
+        return "the task has no pull request"
+    pr = row["payload"]
+    if kind == "review_comment":
+        p = payload.get("pull_request") or {}
+        head_repo = (((p.get("head") or {}).get("repo")) or {}).get("full_name")
+        number = p.get("number")
+        if str(head_repo or "").lower() != repo:
+            return f"the pull request's head is not in {repo}"
+        if not isinstance(number, int) or isinstance(number, bool) or \
+                str(pr.get("url") or "").rsplit("/", 1)[-1] != str(number):
+            return "the pull request is not the one Bucephalus opened for this task"
+        return None
+    run = payload.get("check_suite") or payload.get("workflow_run") or {}
+    if "workflow_run" in payload and str((payload.get("workflow_run", {}).get("head_repository") or {}).get(
+            "full_name") or "").lower() != repo:
+        return f"the run's head is not in {repo}"
+    if not pr.get("head") or run.get("head_sha") != pr.get("head"):
+        return "the failed check is not on the commit Bucephalus pushed"
+    return None
+
+
+def _push_asked(ctx, task_id: str) -> bool:
+    return ctx.conn.execute("SELECT 1 FROM approvals WHERE task_id=? AND tool='pr_push' AND consumed_at IS NULL "
+                            "AND status IN ('pending', 'approved')", (task_id,)).fetchone() is not None
+
+
+def _failing_checks(ctx, client, repo: str, payload: dict) -> list[dict]:
+    run = payload.get("check_suite") or payload.get("workflow_run") or {}
+    sha = str(run.get("head_sha") or "")
+    if not SHA.match(sha):
+        return []
+    r = ctx.config.github.policy.client(client, repo).api(f"repos/{repo}/commits/{sha}/check-runs")
+    runs = r.data.get("check_runs") if r.status == 200 and isinstance(r.data, dict) else None
+    out, left = [], LOG_MAX
+    for c in runs if isinstance(runs, list) else []:
+        if isinstance(c, dict) and c.get("conclusion") in FAILED and left > 0:
+            o = c.get("output") if isinstance(c.get("output"), dict) else {}
+            text = "\n".join(str(o.get(k) or "") for k in ("title", "summary", "text")).strip()[:left]
+            left -= len(text)
+            out.append({"name": str(c.get("name") or "?")[:200], "output": text})
+    return out
+
+
+def reenter(ctx, client, event: str, delivery: str, payload: dict, repo: str, actor: str, kind: str) -> dict:
+    from ..control import files
+    from ..kernel.asks import withdraw
+    from ..kernel.tasks import load_task, reopen
+    from ..ledger.artifacts import write_artifact
+    from . import intake
+
+    f = intake._facts(payload)
+    m = intake.TASK_BRANCH.match(str(f["branch"]))
+    row = m and ctx.conn.execute("SELECT id FROM tasks WHERE id=? AND origin=?", (m.group(1), GITHUB)).fetchone()
+    if not row:
+        return intake._drop(ctx, actor, f"a {kind} on a branch that is no GitHub task's", payload)
+    task, branch = load_task(ctx.conn, row[0]), m.group(0)
+    if why := _not_ours(ctx, task.id, repo, kind, payload):
+        return intake._drop(ctx, actor, why, payload)
+    n, cap = rounds(ctx.log, task.id), ctx.config.github.repair_rounds
+    joining = task.status == TaskStatus.PENDING and round_open(ctx.log, task.id)
+    refused = None
+    if not joining and task.status != TaskStatus.DONE:
+        refused = f"not repaired: the task is {task.status.value}"
+    elif not joining and _push_asked(ctx, task.id):
+        refused = "not repaired: a push of this task waits for an answer"
+    if refused:
+        notify_owner(ctx, task.id, repo, kind, branch, f["url"], refused)
+        return intake._drop(ctx, actor, refused, payload)
+    if not joining and n >= cap:
+        if not _capped_before(ctx, task.id):
+            notify_owner(ctx, task.id, repo, kind, branch, f["url"], f"stopped after {cap} repair rounds")
+        return intake._drop(ctx, actor, f"the task behind {branch} has had {cap} repair rounds", payload)
+    body = {**payload, "failing_checks": _failing_checks(ctx, client, repo, payload)} if kind == "check_failed" \
+        else payload
+    raw = json.dumps(body, indent=1, sort_keys=True)
+    rel = f"{task.contract.artifact_scope[0]}/{intake.INBOX}/{delivery}.json".removeprefix("./")
+    files.drop(ctx, task, rel, base64.b64encode(raw.encode()).decode())
+    aid = write_artifact(ctx.conn, task.id, "github.event", raw, Taint.UNTRUSTED, {"source": "github"})
+    ctx.log.append(task.id, "artifact.written", {"id": aid, "kind": "github.event", "taint": Taint.UNTRUSTED.value})
+    ctx.taint_tracker(task.id).observe(raw, Taint.UNTRUSTED)
+    number = f["number"] if isinstance(f["number"], int) and not isinstance(f["number"], bool) else "?"
+    ctx.log.append(task.id, "github.event", {"actor": actor, "kind": kind, "repo": repo, "event": event,
+                                             "number": number, "branch": branch, "delivery": delivery})
+    ctx.conn.execute("UPDATE webhook_deliveries SET task_id=? WHERE hook='github' AND delivery_id=?",
+                     (task.id, delivery))
+    if joining:
+        ctx.conn.commit()
+        return {"action": "joined", "task_id": task.id, "round": n}
+    note = f"[repair round {n + 1}] " + intake.GOALS[kind].format(repo=repo, number=number, branch=branch) \
+        + intake.SUFFIX.format(path=rel)
+    lim = ctx.config.limits
+    withdraw(ctx.conn, task.id, "pr_merge", ("pending", "approved"))
+    reopen(ctx.conn, ctx.log, task, note, clamp_budget(
+        Budget(usd=lim.default_task_budget_usd, seconds=lim.default_task_budget_seconds), lim, GITHUB))
+    ctx.log.append(task.id, "github.repair", {"round": n + 1, "kind": kind, "delivery": delivery, "actor": actor,
+                                              "branch": branch})
+    return {"action": "reopened", "task_id": task.id, "round": n + 1}
+
+
+def _checks(ctx, task, where: Path, run_isolated: RunIsolated | None) -> tuple[VerifyResult, str]:
+    from ..ledger.artifacts import write_artifact
+
+    cfg, why = ctx.config.github, NOT_RUN
+    if run_isolated is not None:
+        try:
+            r = run_isolated(where, list(cfg.repair_checks), timeout_s=cfg.repair_timeout_s)
+        except IsolationUnavailable as e:
+            why = f"not run: isolation is unavailable ({plain(str(e))})"
+        else:
+            out = str(r.output)[-LOG_MAX:]
+            aid = write_artifact(ctx.conn, task.id, "github.checks_log", out, Taint.UNTRUSTED, {"source": "isolated"})
+            ctx.log.append(task.id, "artifact.written", {"id": aid, "kind": "github.checks_log",
+                                                         "taint": Taint.UNTRUSTED.value})
+            ctx.taint_tracker(task.id).observe(out, Taint.UNTRUSTED)
+            ok = r.exit_code == 0 and not r.timed_out
+            label = "passed" if ok else "timed out" if r.timed_out else f"failed (exit {r.exit_code})"
+            return VerifyResult(passed=ok, score=1.0 if ok else 0.0, verifier_id="pr_checks",
+                                observation=f"{' '.join(cfg.repair_checks)}: {label}\n{out[-1500:]}"), label
+    return VerifyResult(passed=True, score=0.0, observation=why, verifier_id="pr_checks_not_run"), why
+
+
+def finish_round(ctx, task, result, run_isolated: RunIsolated | None) -> dict:
+    from ..assure.judge import JudgeVerifier
+    from ..execute.loop.outcome import git_commit
+    from ..gitmode import task_branch_where
+    from .pr import task_repo
+
+    n = rounds(ctx.log, task.id)
+    _, where, scopes = task_branch_where(ctx, task)
+    record = {"round": n, "checks": "not reached", "judge": "not reached", "sha": None}
+    sha = None
+    if result.status != "done":
+        outcome = f"the fix ended {result.status}"
+    else:
+        check, record["checks"] = _checks(ctx, task, Path(where), run_isolated)
+        j = JudgeVerifier(ctx).check(str(result.answer or ""), task.contract.model_copy(
+            update={"artifact_scope": scopes}), root=where, task=task, mechanical=[check])
+        ctx.log.append(task.id, "verify.passed" if j.passed else "verify.failed",
+                       {"verifier": j.verifier_id, "score": round(j.score, 4), "detail": j.observation})
+        record["judge"] = "pass" if j.passed else "fail"
+        sha = git_commit(ctx, task) if j.passed else None
+        outcome = "committed" if sha else "checks failed" if not check.passed else \
+            "judge failed" if not j.passed else "nothing to commit"
+    ctx.log.append(task.id, "github.repaired", {**record, "sha": sha, "result": outcome})
+    if sha:
+        return {"round": n, "committed": sha}
+    row = ctx.log.last(task.id, "github.repair")
+    notify_owner(ctx, task.id, task_repo(ctx.conn, task.id), row["payload"]["kind"], f"bucephalus/{task.id}", "",
+                 f"repair round {n} not pushed: {outcome}")
+    return {"round": n, "repair": outcome}

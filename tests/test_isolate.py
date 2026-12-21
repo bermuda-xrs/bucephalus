@@ -534,3 +534,28 @@ def test_live_a_timeout_throws_the_distro_away(tmp_path, real_wsl):
     assert got.timed_out
     listing = subprocess.run([isolate._platform.wsl_exe(), "--list", "--quiet"], capture_output=True, env=isolate.host_env())
     assert isolate.PREFIX not in isolate.decode(listing.stdout)
+
+
+class SweepFails(FakeWsl):
+    def __call__(self, args, stdin=None, timeout=None):
+        if args[:2] == ["--list", "--quiet"]:
+            raise OSError("wsl.exe is busy")
+        return super().__call__(args, stdin, timeout)
+
+
+def test_wsl_failing_during_the_sweep_is_unavailable_never_a_raw_error(tree, image):
+    wsl = SweepFails()
+    with pytest.raises(IsolationUnavailable, match="busy"):
+        go(tree, image, wsl)
+    assert wsl.imported() == []
+
+
+def test_a_worktree_that_cannot_be_copied_is_unavailable_and_nothing_is_imported(tree, image, monkeypatch):
+    def unreadable(*a, **k):
+        raise PermissionError("locked by another process")
+
+    monkeypatch.setattr(isolate, "_bundle", unreadable)
+    wsl = FakeWsl()
+    with pytest.raises(IsolationUnavailable, match="locked"):
+        go(tree, image, wsl)
+    assert wsl.imported() == []

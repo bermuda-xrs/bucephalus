@@ -25,7 +25,6 @@ DELIVERY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 WRITE = frozenset({"admin", "maintain", "write"})
 NOTIFY_KINDS = frozenset({"assigned", "labelled", "issue", "mention", "comment", "review", "review_comment"})
 TASK_BRANCH = re.compile(r"^bucephalus/(t_[0-9a-f]{16})$")
-CHECK_ROUNDS = 3
 MAX_PENDING = 5
 INBOX = ".bucephalus-inbox"
 GOALS = {
@@ -123,8 +122,9 @@ def _facts(p: dict) -> dict:
     item = p.get("issue") or p.get("pull_request") or {}
     said = p.get("comment") or p.get("review") or item
     run = p.get("check_suite") or p.get("workflow_run") or {}
+    head = ((p.get("pull_request") or {}).get("head") or {}).get("ref")
     return {"number": item.get("number"), "title": str(item.get("title") or ""), "text": str(said.get("body") or ""),
-            "url": said.get("html_url") or item.get("html_url") or "", "branch": run.get("head_branch") or ""}
+            "url": said.get("html_url") or item.get("html_url") or "", "branch": run.get("head_branch") or head or ""}
 
 
 def _drop(ctx, actor: str, why: str, payload: dict) -> dict:
@@ -169,7 +169,7 @@ def handle(ctx, client, event: str, delivery: str, payload: dict) -> dict:
             return _drop(ctx, actor, str(e), payload)
         if not writes:
             return _drop(ctx, actor, "the actor has no write access", payload)
-        return _start(ctx, event, delivery, payload, repo, actor, kind)
+        return _start(ctx, client, event, delivery, payload, repo, actor, kind)
     if cfg.me and actor == cfg.me.lower():
         return _drop(ctx, actor, "own event", payload)
     if kind not in NOTIFY_KINDS:
@@ -188,7 +188,7 @@ def _checkout(ctx) -> str:
     return m.group(1).lower() if m else ""
 
 
-def _start(ctx, event: str, delivery: str, payload: dict, repo: str, actor: str, kind: str) -> dict:
+def _start(ctx, client, event: str, delivery: str, payload: dict, repo: str, actor: str, kind: str) -> dict:
     from ..control import files
     from ..kernel.tasks import create_task, load_task, new_task_id
     from ..ledger.artifacts import write_artifact
@@ -198,22 +198,15 @@ def _start(ctx, event: str, delivery: str, payload: dict, repo: str, actor: str,
     if ctx.conn.execute("SELECT COUNT(*) FROM tasks WHERE origin=? AND status='pending'", (GITHUB,)).fetchone()[0] \
             >= MAX_PENDING:
         return _drop(ctx, actor, f"{MAX_PENDING} github tasks are waiting", payload)
+    if kind in ("review_comment", "check_failed"):
+        from .repair import reenter
+
+        return reenter(ctx, client, event, delivery, payload, repo, actor, kind)
     f = _facts(payload)
     number = f["number"] if isinstance(f["number"], int) and not isinstance(f["number"], bool) else "?"
-    branch, root = "", None
-    if kind == "check_failed":
-        m = TASK_BRANCH.match(str(f["branch"]))
-        row = m and ctx.conn.execute("SELECT COALESCE(followup_root, id) FROM tasks WHERE id=? AND origin=?",
-                                     (m.group(1), GITHUB)).fetchone()
-        if not row:
-            return _drop(ctx, actor, "a failed check on a branch that is no GitHub task's", payload)
-        branch, root = m.group(0), row[0]
-        if ctx.conn.execute("SELECT COUNT(*) FROM tasks WHERE followup_root=?", (root,)).fetchone()[0] >= CHECK_ROUNDS:
-            return _drop(ctx, actor, f"the task behind {branch} has had {CHECK_ROUNDS} fix rounds", payload)
     tid, scope, worktree = new_task_id(), ctx.config.github.scope, None
     if ctx.config.git_mode:
-        path, rel, ident = gitmode.add_worktree(ctx.config.root, tid, f"bucephalus/{tid}",
-                                                f"refs/heads/{branch}" if branch else "HEAD")
+        path, rel, ident = gitmode.add_worktree(ctx.config.root, tid, f"bucephalus/{tid}")
         inner = os.path.normpath(os.path.join(rel, scope))
         worktree = {"path": str(path), "scopes": [inner], "branch": f"bucephalus/{tid}", "identity": ident}
         scope = os.path.join(gitmode.WORKTREES, tid, inner).replace(os.sep, "/")
@@ -222,16 +215,15 @@ def _start(ctx, event: str, delivery: str, payload: dict, repo: str, actor: str,
             with exclude.open("a", encoding="utf-8") as fh:
                 fh.write(f"{INBOX}/\n")
     rel_path = f"{scope}/{INBOX}/{delivery}.json".removeprefix("./")
-    goal = GOALS[kind].format(repo=repo, number=number, branch=branch) + SUFFIX.format(path=rel_path)
+    goal = GOALS[kind].format(repo=repo, number=number) + SUFFIX.format(path=rel_path)
     lim = ctx.config.limits
     task = create_task(ctx.conn, ctx.log, TaskContract(goal=goal, success_criterion="always_pass", artifact_scope=[scope]),
                        clamp_budget(Budget(usd=lim.default_task_budget_usd, seconds=lim.default_task_budget_seconds),
-                                    lim, GITHUB), task_id=tid, origin=GITHUB, followup_root=root)
+                                    lim, GITHUB), task_id=tid, origin=GITHUB)
     if worktree is not None:
         ctx.log.append(tid, "git.worktree", worktree)
     ctx.log.append(tid, "github.event", {"actor": actor, "kind": kind, "repo": repo, "event": event,
-                                         "number": number, "branch": branch,
-                                         "delivery": delivery})
+                                         "number": number, "delivery": delivery})
     raw = json.dumps(payload, indent=1, sort_keys=True)
     files.drop(ctx, load_task(ctx.conn, tid), rel_path, base64.b64encode(raw.encode()).decode())
     aid = write_artifact(ctx.conn, tid, "github.event", raw, Taint.UNTRUSTED, {"source": "github"})

@@ -11,6 +11,7 @@ from .client import Gh, Resp
 from .intake import handle, listed
 from .merge import merge
 from .pr import pr_push, pr_state, task_repo
+from . import repair
 
 POLL_EVENTS = {"IssuesEvent": "issues", "IssueCommentEvent": "issue_comment",
                "PullRequestReviewEvent": "pull_request_review",
@@ -61,15 +62,15 @@ class Poller:
             sleep(self.once())
 
 
-def run_pending(ctx, gh: Gh) -> list[dict]:
+def run_pending(ctx, gh: Gh, run_isolated: repair.RunIsolated | None = None) -> list[dict]:
     from .. import schedule as sched
     from ..execute import loop
-    from ..execute.tools import default_registry
     from ..kernel.tasks import load_task
     from ..plan import planner
     from ..who import local_user
 
     policy, out = ctx.config.github.policy, []
+    iso = run_isolated if run_isolated is not None else repair.isolator(ctx)
     for (tid,) in ctx.conn.execute("SELECT id FROM tasks WHERE origin=? AND status='pending' ORDER BY created_at, id",
                                    (GITHUB,)).fetchall():
         task = load_task(ctx.conn, tid)
@@ -83,19 +84,19 @@ def run_pending(ctx, gh: Gh) -> list[dict]:
         entry = {"task_id": tid, "status": r.status}
         if r.status == "paused" and r.approval_id:
             entry["notification"] = sched.notify_parked(ctx, tid, r.approval_id)
+        elif repair.round_open(ctx.log, tid):
+            entry.update(repair.finish_round(ctx, task, r, iso))
+            if "committed" in entry:
+                entry.update(_deliver(ctx, gh, task))
         elif r.status == "done" and pr_state(ctx.conn, tid).committed:
-            if not policy.push_asks:
-                entry.update(_push(ctx, gh, task))
-            else:
-                aid = ask(ctx.conn, tid, "pr_push", {}, render_preview(default_registry().get("pr_push"), {}),
-                          f"push bucephalus/{tid} and open a draft PR (github.mode is {policy.mode})", asker="harness")
-                entry.update({"approval_id": aid, "notification": sched.notify_parked(ctx, tid, aid)})
+            entry.update(_deliver(ctx, gh, task))
         out.append(entry)
     for a in answers(ctx.conn, asker="harness", question="pr_push", origin=GITHUB):
         consume(ctx.conn, ctx.log, a, "approved" if a.approved else "denied")
         entry = {"task_id": a.task_id, "status": "approved" if a.approved else "denied"}
         if a.approved:
-            entry.update(_push(ctx, gh, load_task(ctx.conn, a.task_id), a.by or local_user(ctx.config)))
+            entry.update(_push(ctx, gh, load_task(ctx.conn, a.task_id), a.by or local_user(ctx.config),
+                               asked_head=a.args.get("head") or "?"))
         out.append(entry)
     for a in answers(ctx.conn, asker="harness", question="pr_merge", origin=GITHUB):
         consume(ctx.conn, ctx.log, a, "approved" if a.approved else "denied")
@@ -112,7 +113,29 @@ def run_pending(ctx, gh: Gh) -> list[dict]:
     return out
 
 
-def _push(ctx, gh: Gh, task, by: str | None = None) -> dict:
+def _deliver(ctx, gh: Gh, task) -> dict:
+    from .. import schedule as sched
+    from ..execute.tools import default_registry
+
+    policy = ctx.config.github.policy
+    if not policy.push_asks:
+        return _push(ctx, gh, task)
+    aid = ask(ctx.conn, task.id, "pr_push", {"head": _head(ctx, task)}, render_preview(default_registry().get("pr_push"), {}),
+              f"push bucephalus/{task.id} and open a draft PR (github.mode is {policy.mode})", asker="harness")
+    return {"approval_id": aid, "notification": sched.notify_parked(ctx, task.id, aid)}
+
+
+def _head(ctx, task) -> str:
+    from ..gitmode import git, task_branch_where, toplevel
+
+    top = toplevel(task_branch_where(ctx, task)[1])
+    r = git(top, "rev-parse", "--verify", "-q", f"refs/heads/bucephalus/{task.id}", check=False) if top else None
+    return r.stdout.strip() if r is not None and r.returncode == 0 else ""
+
+
+def _push(ctx, gh: Gh, task, by: str | None = None, asked_head: str | None = None) -> dict:
+    if asked_head is not None and asked_head != _head(ctx, task):
+        return {"push_refused": f"bucephalus/{task.id} moved since the push was asked for; nothing was pushed"}
     try:
         r = pr_push(ctx, task, gh, approved_by=by)
     except GitModeError as e:

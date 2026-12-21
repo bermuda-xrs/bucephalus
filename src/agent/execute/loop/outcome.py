@@ -29,9 +29,9 @@ class TaskResult:
     approval_id: str | None = None
 
 
-def _git_commit(ctx, task) -> None:
+def git_commit(ctx, task) -> str | None:
     if not ctx.config.git_mode:
-        return
+        return None
     from ...gitmode import GitModeError, commit_scope, task_branch_where
     from ...who import plain, trailers, who
 
@@ -43,9 +43,10 @@ def _git_commit(ctx, task) -> None:
                            + "\n".join(trailers(w)), expect=wt.get("identity") if wt else None)
     except (GitModeError, OSError, subprocess.TimeoutExpired) as e:
         ctx.log.append(task.id, "git.skipped", {"why": str(e)[:300]})
-        return
+        return None
     if sha:
         ctx.log.append(task.id, "git.committed", {"branch": branch, "sha": sha, "who": w})
+    return sha
 
 
 def _keep_final_state(ctx, task) -> None:
@@ -85,8 +86,11 @@ def _verify(ctx, task, artifact: str):
 def finish(
     ctx, task, status: str, answer: Any = None, steps: int = 0
 ) -> TaskResult:
+    from ...github.repair import round_open
+
     _keep_final_state(ctx, task)
-    _git_commit(ctx, task)
+    if not round_open(ctx.log, task.id):
+        git_commit(ctx, task)
     mapping = {
         "done": TaskStatus.DONE,
         "done_unannounced": TaskStatus.DONE,

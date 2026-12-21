@@ -35,8 +35,6 @@ KNOWN_INERT = {
     "_Text.handle_data": "HTMLParser callback, invoked by the stdlib.",
     "_Text.handle_starttag": "HTMLParser callback, invoked by the stdlib.",
     "_Text.handle_endtag": "HTMLParser callback, invoked by the stdlib.",
-    "run_isolated": "the G-X seam (execute/isolate.py). G-D, built in parallel, takes it as its injected check "
-                    "runner; it leaves this list in the PR that wires it.",
 
 
 }

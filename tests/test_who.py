@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from agent.execute.loop.outcome import _git_commit
+from agent.execute.loop.outcome import git_commit
 from agent.kernel.tasks import create_task
 from agent.kernel.types import Budget, TaskContract
 from agent.who import local_user, trailers, who
@@ -67,7 +67,7 @@ def test_commits_carry_the_trailers_for_each_origin(ctx, workspace, origin, requ
     t = create_task(ctx.conn, ctx.log, TaskContract(goal="g", artifact_scope=["work"]), Budget(usd=1, seconds=60),
                     origin=origin)
     (workspace / "a.txt").write_text("x\n", encoding="utf-8")
-    _git_commit(ctx, t)
+    git_commit(ctx, t)
     msg = _git(root, "log", "-1", "--format=%B", f"bucephalus/{t.id}")
     assert f"Requested-by: {requester}" in msg and "Approved-by: none" in msg and "Agent: Bucephalus" in msg
     got = _git(root, "log", "-1", "--format=%(trailers:key=Requested-by,valueonly)", f"bucephalus/{t.id}")

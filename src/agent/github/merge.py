@@ -52,6 +52,8 @@ def gate(ctx, task_id: str, gh, url: str) -> Gate:
         gh, "pr", "checks", url, "--json", "name,bucket")
     if not isinstance(runs, list) or not runs or any(c.get("bucket") not in PASSED for c in runs):
         blocks.append("a required check has not passed")
+    if EventLog(ctx.conn).has(task_id, "github.repair"):
+        blocks.append("a repair round changed this PR after review or a failed check; a human decides the merge")
     if not judged(ctx.conn, task_id):
         blocks.append("the judge has not passed this task")
     files = [str(f.get("path", "")) for f in view.get("files") or []]
