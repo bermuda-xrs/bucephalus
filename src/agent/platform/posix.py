@@ -300,6 +300,10 @@ def background_popen_flags() -> dict:
     return {}
 
 
+def wsl_exe() -> str | None:
+    return None
+
+
 def hold_awake(on: bool) -> None:
     return None
 

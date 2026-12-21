@@ -4,6 +4,7 @@ import ctypes
 import msvcrt
 import threading
 from ctypes import wintypes
+from pathlib import Path
 
 from . import LimitsRefused
 
@@ -273,6 +274,13 @@ def has_data_streams() -> bool:
 
 def background_popen_flags() -> dict:
     return {"creationflags": 0x08000000}
+
+
+def wsl_exe() -> str | None:
+    buf = ctypes.create_unicode_buffer(260)
+    n = ctypes.WinDLL("kernel32", use_last_error=True).GetSystemDirectoryW(buf, 260)
+    exe = Path(buf.value) / "wsl.exe"
+    return str(exe) if 0 < n < 260 and exe.is_file() else None
 
 
 def lock_file(fh) -> None:
