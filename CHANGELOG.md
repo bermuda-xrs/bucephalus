@@ -10,6 +10,21 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## G-X isolation for untrusted code - 2026-12-21 (no HARNESS_VERSION change: no prompt bytes)
+
+- `execute/isolate.py` is the seam G-D calls: `run_isolated(worktree, argv, *, timeout_s) -> IsolatedResult`
+  (`exit_code`, `output`, `timed_out`). It raises `IsolationUnavailable` with the setup step when it cannot isolate,
+  and never runs anything on the host.
+- Each run imports a fresh WSL2 distro from `<data dir>\isolation\base.tar` into a temp folder. The worktree goes
+  in as a tar on stdin, without `.git` or secret files. The run script checks as root that no drive, host share or
+  interop is left. The command runs as a fresh uid with no capabilities and `no_new_privs`, under `env -i`, in its
+  own network namespace. Only TCP 443 to the resolved addresses of GitHub and `allow.txt` hosts gets out; there is
+  no DNS. The distro is unregistered in a `finally` after success, failure, timeout or a crash. A distro left by a
+  dead process is swept by the next run. Only `bucephalus-iso-<pid>-<hex>` names are ever unregistered.
+- `bucephalus isolation setup <alpine-minirootfs.tar.gz>` builds the base image once, in a throwaway distro.
+- The platform layer gains `wsl_exe()` (the path of `wsl.exe` on Windows, `None` elsewhere).
+- The test sandbox denies `wsl`. The live tests (`--live`) wait for the user's image (D102).
+
 ## R6 split cli.py and control/server.py - 2026-12-21 (no HARNESS_VERSION change: no prompt bytes)
 
 - `cli.py` (1,123 lines) keeps the top-level parser, `main`, the task commands (`new`, `plan`, `approve`, `reject`,

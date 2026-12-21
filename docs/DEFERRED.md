@@ -30,8 +30,80 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D100 | known: whether a model accepts disabled thinking comes from a per-id table, not the Models API |
 | D97 | open: the Copilot backend (S4) is built against a fake SDK client; no live call yet |
 | D99 | open: the Grok backend (S6) is built against a fake `grok`; no live call; limit message and some flags unverified |
+| D102 | open: G-X isolation is built against a fake `wsl`; the base image and the live run wait for the user |
 
 ---
+
+## D102 - G-X isolation has not run live (2026-12-21, G-X)
+
+`execute/isolate.run_isolated(worktree, argv, *, timeout_s)` is tested only with a fake `wsl` (`tests/test_isolate.py`);
+`wsl` is on the test sandbox's denylist.
+
+**Why WSL2.** This machine is Windows 11 Home, so Windows Sandbox is not available. Docker and Podman are not
+installed. WSL2 is installed (2.7.11, kernel 6.18). Each run imports a fresh distro from a clean Alpine image into a
+temp folder and unregisters it in a `finally`. A run left behind by a killed process is swept by the next run once
+the pid in its name is dead. Only names matching `bucephalus-iso-<pid>-<8 hex>` are ever unregistered. The user's
+Debian is never started, exported or unregistered.
+
+**What a run guarantees** (checked by the run script as root before the command starts; if a check fails, the run
+refuses with `IsolationUnavailable`):
+- The worktree is copied in as a tar on stdin, not mounted. `.git`, `.ssh`, `.claude`, `.codex`, `.aws`, `.config/gh`
+  and similar folders are left out, and so are `.env*` (but not `.env.example`), `.netrc`, `.git-credentials`,
+  `.pypirc`, `.npmrc`, `keys.json`, `credentials.json`, `id_*`, `*.pem`, `*.key`, `*.p12` and `*.pfx`. Symlinks
+  are copied as links and never followed. No set-id bits.
+- No Windows drive or host share. drvfs, 9p and virtiofs mounts and `/mnt/wsl` are unmounted, and the run refuses if
+  any remain. The image's `wsl.conf` turns off automount, interop, the Windows `PATH` and GPU. The run refuses if an
+  interop socket or `WSL_INTEROP` is present.
+- No secrets. `wsl.exe` gets `SystemRoot`, `WSL_UTF8=1` and an empty `WSLENV`, so no Windows variable crosses.
+  The command runs under `env -i` with only `HOME`, `PATH` and `LANG`. The keystore, `~/.claude`, `~/.codex`, `gh`
+  config and SSH keys are never read.
+- The command runs as a fresh uid (60000-64999) through `setpriv`, with no groups, no capabilities (bounding set
+  emptied) and `no_new_privs`. Set-id bits are stripped from the image first, so there is no way back to root
+  short of a kernel exploit.
+- Network: the command runs in its own network namespace with a private loopback. Its one link is a veth pair to the
+  WSL VM. On that link, `FORWARD` accepts only TCP 443 to the IPv4 addresses that GitHub (`github.com`,
+  `api.github.com`, `codeload.github.com`, `raw.githubusercontent.com`, `objects.githubusercontent.com`) and the
+  hosts in `<data dir>\isolation\allow.txt` resolve to on the host at run start. Everything else is rejected.
+  `INPUT` rejects everything from the link, so the VM's own services and the other distros' localhost are out of
+  reach. The run refuses unless `iptables -C` finds both rules. `/etc/resolv.conf` is emptied and `/etc/hosts`
+  holds the allowed names, so there is no DNS. There is no IPv6. The rules are keyed to this run's link and are
+  removed after the run.
+- Limits: at most 2,048 processes for the uid and 4 GB per file. Output is capped at the last 16,000 characters.
+
+**What it does not guarantee:**
+- The allowlist is by IP, not by name. A host on a shared CDN address lets the run reach other sites on that
+  address. GitHub itself is reachable, so the run can send the copied tree there (it holds no secrets).
+- The run's link, chain and NAT rule live in the WSL VM's network namespace, which every distro shares. They name
+  only this run's interface and are removed afterwards. If `ip_forward` was off, it is turned on for the run and
+  turned off after it (two runs at once can race on that).
+- Memory and disk are bounded only by the WSL VM (`.wslconfig`) and the host disk the VHD grows on. Unprivileged
+  user namespaces stay available, because turning them off is VM-wide.
+- It does not protect against a kernel exploit, or against WSL itself.
+- Packages are only what the image holds (python3, pip, git): PyPI is not on the allowlist.
+- Hyper-V firewall rules are not used. They apply to the whole WSL VM, so they would cut the user's Debian too, and
+  they need admin rights. The in-VM rules need neither.
+
+**[user] steps** (no admin rights needed):
+1. Download `alpine-minirootfs-3.25.1-x86_64.tar.gz` (3,722,961 bytes) from
+   `https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-minirootfs-3.25.1-x86_64.tar.gz`, then check
+   it against the `.sha256` file published beside it:
+   ```powershell
+   $u = "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-minirootfs-3.25.1-x86_64.tar.gz"
+   $f = "$env:USERPROFILE\Downloads\alpine-minirootfs-3.25.1-x86_64.tar.gz"
+   Invoke-WebRequest $u -OutFile $f
+   (Invoke-WebRequest "$u.sha256").Content
+   (Get-FileHash $f -Algorithm SHA256).Hash
+   ```
+2. Build the base image once. This runs `apk add python3 py3-pip git iproute2 iptables util-linux setpriv` in a
+   throwaway distro, writes `wsl.conf`, exports `<data dir>\isolation\base.tar` and unregisters the distro:
+   `.\bucephalus.ps1 isolation setup "$env:USERPROFILE\Downloads\alpine-minirootfs-3.25.1-x86_64.tar.gz"`
+3. Optional: put the model endpoint's host name in `<data dir>\isolation\allow.txt`, one host per line (on this
+   machine, `C:\Users\char1\AppData\Local\bucephalus\bucephalus\isolation\allow.txt`).
+4. Run the live tests: `python -m pytest -n 0 -q tests/test_isolate.py --live -k live`.
+
+**What closes it:** both live tests pass on this machine. The first checks the uid, GitHub reachable, `1.1.1.1:443`
+and `8.8.8.8:53` blocked, no `/mnt/c`, and a bare env. The second checks that a timeout leaves no distro behind.
+Then G-D can run untrusted checks through this seam.
 
 ## D100 - one capability is not in the Models API (2026-12-21, M1)
 

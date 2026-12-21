@@ -636,6 +636,11 @@ def test_tune_searches_dev_and_confirms_on_heldout(cli):
     assert json.loads((out / "tune.json").read_text(encoding="utf-8"))["heldout"]["n"] == 1
 
 
+def test_isolation_setup_names_a_missing_root_filesystem(cli):
+    r = cli("isolation", "setup", str(cli.root / "no-such-rootfs.tar.gz"), expect=1)
+    assert "no root filesystem" in r.stdout
+
+
 def test_every_subcommand_is_entered_by_a_test_here():
     from agent.cli import build_parser
 

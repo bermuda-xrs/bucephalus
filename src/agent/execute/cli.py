@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 
 from ..kernel.tasks import create_task
 from ..kernel.types import Budget, TaskContract
@@ -146,6 +147,18 @@ def cmd_exec(ctx, args, console) -> int:
         return 1
 
 
+def cmd_isolation_setup(ctx, args, console) -> int:
+    from .isolate import IsolationUnavailable, setup
+
+    try:
+        image = setup(Path(args.rootfs))
+    except IsolationUnavailable as e:
+        console.print(f"[red]{e}[/red]")
+        return 1
+    console.print(f"base image ready: {image}")
+    return 0
+
+
 def register(sub) -> None:
     sy = sub.add_parser("say", help="tell a running task something; it arrives as your words at its next step")
     sy.add_argument("task_id")
@@ -180,3 +193,9 @@ def register(sub) -> None:
     rw.add_argument("--what", choices=["code", "conversation", "both"], default="both")
     rw.add_argument("--undo", action="store_true", help="put the files back as before the last rewind")
     rw.set_defaults(fn=cmd_rewind)
+
+    iso = sub.add_parser("isolation", help="a throwaway WSL2 distro per run, for code Bucephalus did not write")
+    isub = iso.add_subparsers(dest="isolation_cmd", required=True)
+    iss = isub.add_parser("setup", help="build the base image once from an Alpine minirootfs you downloaded")
+    iss.add_argument("rootfs", help="alpine-minirootfs-<version>-x86_64.tar.gz")
+    iss.set_defaults(fn=cmd_isolation_setup)

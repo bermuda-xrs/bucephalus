@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import msvcrt
+import shutil
 import threading
 from ctypes import wintypes
 
@@ -273,6 +274,10 @@ def has_data_streams() -> bool:
 
 def background_popen_flags() -> dict:
     return {"creationflags": 0x08000000}
+
+
+def wsl_exe() -> str | None:
+    return shutil.which("wsl.exe")
 
 
 def lock_file(fh) -> None:
