@@ -57,8 +57,10 @@ def toplevel(root) -> Path | None:
 
 
 def git_dirs(where) -> tuple[Path, Path]:
-    gitdir = Path(git(where, "rev-parse", "--absolute-git-dir").stdout.strip()).resolve()
-    common = Path(git(where, "rev-parse", "--git-common-dir").stdout.strip())
+    out = git(where, "rev-parse", "--absolute-git-dir", "--git-common-dir").stdout.splitlines()
+    if len(out) != 2:
+        raise GitModeError(f"git did not name one git directory and one common directory for {where}")
+    gitdir, common = Path(out[0].strip()).resolve(), Path(out[1].strip())
     return gitdir, (common if common.is_absolute() else Path(where) / common).resolve()
 
 
@@ -67,8 +69,8 @@ def _dotgit(top: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "dir"
 
 
-def identity(top: Path) -> dict:
-    gitdir, common = git_dirs(top)
+def identity(top: Path, dirs: tuple[Path, Path] | None = None) -> dict:
+    gitdir, common = dirs or git_dirs(top)
     return {"gitdir": str(gitdir), "common": str(common), "dotgit": _dotgit(top)}
 
 
@@ -76,9 +78,9 @@ def commit_scope(root, scopes: list[str], branch: str, message: str, expect: dic
     top = toplevel(root)
     if top is None or not scopes:
         return None
-    if expect is not None and identity(top) != expect:
-        raise GitModeError("the worktree no longer points at the repository it was made from")
     gitdir, common = git_dirs(top)
+    if expect is not None and identity(top, (gitdir, common)) != expect:
+        raise GitModeError("the worktree no longer points at the repository it was made from")
     for s in scopes:
         p = (Path(root).resolve() / s).resolve()
         for guarded in (gitdir, common, top / ".git"):
