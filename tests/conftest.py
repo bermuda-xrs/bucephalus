@@ -28,6 +28,7 @@ pytest_plugins = ["pytester"]
 
 def pytest_addoption(parser):
     parser.addoption("--live", action="store_true", help="run the tests marked live: real services, real keys, real money")
+    parser.addoption("--shard", metavar="K/N", help="run the K-th of N equal parts of the suite")
 
 
 def pytest_configure(config):
@@ -39,6 +40,14 @@ def pytest_configure(config):
 
 
 def pytest_collection_modifyitems(config, items):
+    if config.getoption("--shard"):
+        import shards
+
+        try:
+            items[:], dropped = shards.split(items, *shards.parse(config.getoption("--shard")))
+        except ValueError as e:
+            raise pytest.UsageError(str(e)) from e
+        config.hook.pytest_deselected(items=dropped)
     if sandbox.live(config):
         return
     skip = pytest.mark.skip(reason="live test: run with --live or BUCEPHALUS_LIVE=1")
