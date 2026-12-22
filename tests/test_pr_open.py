@@ -182,13 +182,15 @@ def test_the_body_has_progress_and_verdict_when_present(ctx, task, repo, gh):
     d = ctx.config.resolve_state("runs") / task.id
     d.mkdir(parents=True)
     (d / "progress.md").write_text("- [x] item one\n", encoding="utf-8")
-    (d / "verdict.md").write_text("pass: all checks hold\n", encoding="utf-8")
+    ctx.log.append(task.id, "verify.failed", {"verifier": "judge", "score": 0.0, "detail": "judge: fail, too early"})
+    ctx.log.append(task.id, "verify.passed", {"verifier": "judge", "score": 1.0, "detail": "judge: pass, all checks hold"})
     ctx.log.append(task.id, "verify.passed", {"verifier": "pytest", "score": 1.0, "detail": ""})
     pr_open(ctx, task, gh.client)
     body = _body(gh)
-    for want in ("test goal", "## Progress", "item one", "## Verdict", "all checks hold", "## Checks", "pytest: passed",
+    for want in ("test goal", "## Progress", "item one", "## Verdict", "judge: pass", "## Checks", "pytest: passed",
                  "## Who", "Requested-by: alice", "Agent: Bucephalus", "Bucephalus"):
         assert want in body, want
+    assert "too early" not in body and "all checks hold" not in body
 
 
 def test_the_body_omits_progress_and_verdict_cleanly_when_absent(ctx, task, repo, gh):

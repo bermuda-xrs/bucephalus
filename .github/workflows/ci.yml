@@ -14,7 +14,7 @@ on:
   # A push that only adds benchmark results (runs/, normally gitignored and
   # committed with -f on a results branch) has no code to test. Push runs only
   # on main: a PR branch is tested by pull_request, and testing it on push as
-  # well doubled the minutes (a private repo; macOS counts 10x, Windows 2x).
+  # well doubled the minutes.
   push:
     branches: [main]
     paths-ignore:
