@@ -42,8 +42,8 @@ def pr_body(ctx, task, w: dict) -> str:
     from ..who import trailers
 
     runs = ctx.config.resolve_state("runs") / task.id
-    read = {n: (runs / f"{n}.md").read_text(encoding="utf-8", errors="replace") if (runs / f"{n}.md").is_file() else None
-            for n in ("progress", "verdict")}
+    progress = (runs / "progress.md").read_text(encoding="utf-8", errors="replace") if (runs / "progress.md").is_file() else None
+    judged = ctx.log.last(task.id, "verify.passed", "verify.failed", match={"verifier": "judge"})
     checks_run = [f"- {e['payload'].get('verifier')}: {e['type'].split('.')[1]}"
                   for e in ctx.log.events(task.id, "verify.passed", "verify.failed")]
     repairs = [f"- round {e['payload'].get('round')}: {e['payload'].get('result')}; checks {e['payload'].get('checks')}; "
@@ -51,8 +51,8 @@ def pr_body(ctx, task, w: dict) -> str:
     m = ctx.telemetry.metrics(task.id)
     cost = f"${m.cost_usd:.4f} over {m.n_calls} model calls" if m.n_calls else None
     whos = [*trailers(w), f"Push-approved-by: {w['push_approved_by']}", f"GitHub-actor: {w.get('github_actor') or 'none'}"]
-    body = (_section("Goal", task.contract.goal) + _section("Progress", read["progress"])
-            + _section("Verdict", read["verdict"]) + _section("Checks", "\n".join(checks_run) or "none recorded")
+    body = (_section("Goal", task.contract.goal) + _section("Progress", progress)
+            + _section("Verdict", ("judge: pass" if judged["type"] == "verify.passed" else "judge: fail") if judged else None) + _section("Checks", "\n".join(checks_run) or "none recorded")
             + _section("Repair rounds", "\n".join(repairs)) + _section("Cost", cost)
             + _section("Who", "\n".join(f"- {x}" for x in whos))
             + f"---\nOpened as a draft by Bucephalus. Merge setting: github.merge is {ctx.config.github.policy.merge}.\n")

@@ -6,7 +6,8 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 |---|---|
 | D2 | open: diagnosis, no measurement at risk |
 | D16 | open: checked at run start and in the console for Ollama-served backends; not for other servers |
-| D26 | open: needs a bot token and an API key (the user's); D25 and D31 close with it, and M1's first live tier resolution |
+| D26 | open: needs a bot token and an API key (the user's); D31 closes with it, and M1's first live tier resolution |
+| D31 | open: the Anthropic adapter's stall detection has seen no live call; closes with D26 |
 | D27 | open: the bot's queue, with D26 |
 | D32 | known and accepted |
 | D33 | open: a HARNESS_VERSION change; its criterion is measured at zero |
@@ -18,7 +19,7 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D87 | open: `claude_cli` has made no live call; `scripts/measure_claude_cli_cache.py --yes` (the user's Pro plan) decides the relay |
 | D82 | known: a schedule added before 2026-11-08 is sealed as it stands at its first tick |
 | D89 | open: W2 recall is built; its needle and cache-hit measurement waits for the user |
-| D86 | open: G-A and G-H local part built; the desktop does not offer the PR, and the progress and verdict paths wait on W1 and W5 |
+| D86 | open: rulesets are not read before a push; the merge commit's names wait on D96 |
 | D85 | known: a plan-limit switch lasts for the process; a subscription run has no token cap yet |
 | D84 | known: the run board's limits (one session per item; parallel workers are threads in one process) |
 | D91 | open: G-B and G-N built against fakes; no live GitHub call yet, and the tunnel is the user's |
@@ -34,6 +35,7 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D102 | open: G-X isolation is built against a fake `wsl`; the base image and the live run wait for the user |
 | D103 | open: G-E self-hosted Actions runner is planned, not built |
 | D104 | open: G-F read-only GitHub MCP server is planned, not built |
+| D90 | open: search is BM25 only, and `run` has no writer yet |
 
 ---
 
@@ -314,34 +316,6 @@ SPEC-DELTA C29.
 
 ---
 
-## D25 — the Anthropic adapter accepts `on_chunk` and ignores it (UNDER D26: one decision unblocks both)
-
-**Found:** 2026-09-07, while wiring B5 through every adapter.
-
-`AnthropicBackend.complete` takes the `on_chunk` argument so the `Backend`
-protocol stays honest, and does nothing with it: that adapter does not stream,
-and making it stream means rewriting a request path that has NEVER MADE A LIVE
-CALL. Its module docstring already carries the UNVERIFIED banner.
-
-**Consequence:** a `--profile mixed` run shows nothing on any surface until a
-turn completes. Local runs — which is every run this project has done — are
-unaffected.
-
-**Why deferred:** rewriting an unexercised path to add a feature nobody can
-test is how an adapter acquires a second unverified claim. It should be done
-in the same session as the first real Anthropic call, so the streaming path
-and the request shape are verified together.
-
-**What would make it urgent:** any surface work aimed at a cloud tier, or the
-G1 measurement, which needs a paid backend anyway.
-
-**CLOSED 2026-09-13.** The adapter now streams through `messages.stream()`,
-forwarding text deltas to `on_chunk`, on ONE path - which also removes a defect
-found on the way (C46: the SDK refuses a large non-streaming request outright).
-Tested against a fake client only; there is no key. Verification is D26's now.
-
----
-
 ## D26 — the Telegram transport has never made a live call
 
 **Found:** 2026-09-08, by instruction. Phase 8 carries a STOP before a real
@@ -355,7 +329,7 @@ the re-verification, the finality guard — is driven end to end through
 **Consequence:** the shape of Telegram's `getUpdates` response, the exact
 `inline_keyboard` payload, and the callback_data round trip are asserted
 against my reading of the API rather than against the API. Same standing as
-the Anthropic adapter (D25), marked the same way in the module docstring.
+the Anthropic adapter (D31), marked the same way in the module docstring.
 
 **Why deferred:** running it needs a real bot token, which is the user's
 decision, not mine.
@@ -393,8 +367,8 @@ one would be untested code on the one path that talks to strangers. It waits
 with D26 for a token; the lock no longer stands in its way.
 
 **D26 now holds TWO unexercised live paths, 2026-09-13**, by instruction: the
-Telegram transport, and the Anthropic adapter's streaming path (D25, closed as
-a gap, open as a claim). They close together whenever a token and a key appear.
+Telegram transport, and the Anthropic adapter's streaming path (built; no live
+call yet). They close together whenever a token and a key appear.
 The Anthropic half needs one trivial `--profile mixed` task: confirm tokens
 reach a surface while the turn is running, that `cache_read_input_tokens` is
 non-zero on the second call, and that a refusal is reported rather than
@@ -409,7 +383,7 @@ falls below 25% of its running median is a `ModelStall`, an SDK timeout is one t
 reaches it. Tested only against a fake stream (`tests/test_anthropic_streaming.py`). **Still open:** one live call
 confirms the rate keys on real chunks; it closes with D26.
 
-**Found:** 2026-09-13, writing D25.
+**Found:** 2026-09-13, writing the entry for the adapter's missing streaming (since built).
 
 `StallWatch` protects the OpenAI-protocol adapters. The Anthropic adapter never
 had it, streaming or not. Wiring it is small, but it would be the second
@@ -630,8 +604,6 @@ G-C is built and tested against a fake transport and a test RSA key; nothing has
 `bucephalus pr <task>` (G-A) and the who record (G-H, local part) are built. Still open:
 - The offer is a line after `bucephalus run`, a button in the console, and a line after the editor's answer
   (closed 2026-12-14).
-- The PR body reads `runs/<task-id>/progress.md` and `runs/<task-id>/verdict.md` under the state folder when they
-  exist. W1 and W5 are written against a run id, so the two paths must be checked when those land.
 - A protected branch is found with `gh api repos/{owner}/{repo}/branches/<branch>`; a 404 (a new branch) counts as
   unprotected, and rulesets are not read. GitHub still enforces them at push time.
 - `github_actor` is filled for GitHub-started tasks (G-B) and is the requester there; the merge commit's names

@@ -47,6 +47,11 @@ def run_dir(ctx, task_id: str) -> Path:
 def _write(p: Path, text: str) -> None:
     tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(text, encoding="utf-8")
+    for attempt in range(60):  # Windows refuses to replace a file that a reader has open
+        try:
+            return os.replace(tmp, p)
+        except PermissionError:
+            time.sleep(min(0.005 * attempt, 0.05))
     os.replace(tmp, p)
 
 

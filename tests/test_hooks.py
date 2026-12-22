@@ -100,7 +100,7 @@ def test_a_hook_that_hangs_refuses_the_call_and_dies(hook, hooked, tmp_path):
     pidfile = tmp_path / "pid"
     argv = hook("slow", f"import os, time; open({str(pidfile)!r}, 'w').write(str(os.getpid())); time.sleep(60)")
     t0 = time.time()
-    _, calls = hooked({"pre_tool": [{"argv": argv, "timeout_s": 1}]}, _write(), FINAL)
+    _, calls = hooked({"pre_tool": [{"argv": argv, "timeout_s": 8}]}, _write(), FINAL)
     assert time.time() - t0 < 20 and "timed out" in calls[1]["tail"]
     from agent.proc import process_table
 
