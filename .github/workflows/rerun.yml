@@ -1,0 +1,31 @@
+# GitHub sometimes never gives a macOS job a machine, and the pull request then waits for someone to rerun it.
+# This waits 5, 15 and 30 minutes between tries and reruns only jobs that never started; a real failure stays failed.
+# workflow_run uses the copy of this file and of the script on main, never a pull request's.
+name: rerun
+
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+concurrency:
+  group: rerun-${{ github.event.workflow_run.id }}
+
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 scripts/rerun_unassigned.py "$RUN_ID"
