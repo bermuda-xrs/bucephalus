@@ -62,6 +62,9 @@ measurement.
   overclaiming in a commit message contradicts the thing being built.
 - **Commit as you go**, and keep the tree clean. `git log --oneline` is the
   project's memory.
+- **A changelog entry or a new DEFERRED item is its own file** under
+  `changes/`, never an edit to the top of `CHANGELOG.md` or `docs/DEFERRED.md`.
+  `changes/README.md` says how; the wave close folds them in.
 
 ## Environment quirks that will waste your time if you skip them
 
