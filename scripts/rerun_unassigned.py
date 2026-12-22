@@ -9,6 +9,7 @@ WAITS = (5, 15, 30)
 LONGEST_RUN = 60
 POLL = 60
 NO_RUNNER = "was not acquired by Runner"
+GATE = "test (windows-latest)"
 
 
 def github(path: str, method: str = "GET"):
@@ -49,7 +50,8 @@ def watch(api, run_id: int, sleep) -> str:
     while run and run["status"] == "completed" and run["conclusion"] == "failure":
         attempt = run["run_attempt"]
         bad = [j for j in api(f"actions/runs/{run_id}/jobs?per_page=100")["jobs"]
-               if j["conclusion"] not in ("success", "skipped")]
+               if j["conclusion"] not in ("success", "skipped")
+               and (j["name"], j["conclusion"]) != (GATE, "failure")]
         if not bad or not all(unassigned(api, j) for j in bad):
             return "a job really failed or was cancelled; not rerunning"
         names = ", ".join(j["name"] for j in bad)

@@ -12,6 +12,8 @@ spec.loader.exec_module(rerun)
 OK = {"id": 1, "name": "test (ubuntu-latest)", "conclusion": "success", "steps": [{}]}
 LOST = {"id": 2, "name": "test (macos-latest)", "conclusion": "cancelled", "steps": []}
 BROKE = {"id": 3, "name": "windows 1/4", "conclusion": "failure", "steps": [{}]}
+PART = {"id": 2, "name": "windows 1/4", "conclusion": "cancelled", "steps": []}
+GATE = {"id": 4, "name": "test (windows-latest)", "conclusion": "failure", "steps": [{}]}
 NO_RUNNER = "The job was not acquired by Runner of type hosted even after multiple attempts"
 
 
@@ -65,6 +67,26 @@ def test_it_stops_once_a_rerun_passes():
 @pytest.mark.parametrize("jobs", [[OK, BROKE], [LOST, BROKE], [OK]])
 def test_a_real_failure_is_never_rerun(jobs):
     assert go(GitHub(jobs))[0] == []
+
+
+def test_a_windows_part_with_no_machine_is_rerun_though_its_gate_failed():
+    assert go(GitHub([OK, PART, GATE], [OK]))[0] == [5, "rerun"]
+
+
+@pytest.mark.parametrize("jobs", [[OK, GATE], [BROKE, GATE], [PART, BROKE, GATE], [LOST, BROKE, GATE]])
+def test_a_failed_gate_never_hides_a_real_failure(jobs):
+    assert go(GitHub(jobs))[0] == []
+
+
+def test_a_gate_that_got_no_machine_itself_is_rerun():
+    assert go(GitHub([OK, GATE | {"id": 2, "conclusion": "cancelled", "steps": []}], [OK]))[0] == [5, "rerun"]
+
+
+def test_the_gate_is_a_job_in_ci_that_only_sums_up_the_parts():
+    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    gate, = [j for j in ci["jobs"].values() if j.get("name") == rerun.GATE]
+    assert gate["needs"] == "windows"
+    assert [s["run"] for s in gate["steps"]] == ['test "${{ needs.windows.result }}" = success']
 
 
 def test_a_rerun_that_really_fails_is_not_rerun_again():
