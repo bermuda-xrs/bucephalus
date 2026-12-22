@@ -6,7 +6,7 @@ from .spec import _STR, _s, reader
 
 
 def tool_web_fetch(ctx, task, url: str) -> dict:
-    fetcher = getattr(ctx, "web_fetcher", None)
+    fetcher = ctx.web_fetcher
     if fetcher is not None:
         return {"ok": True, "url": url, "content": fetcher(url)}
 
@@ -27,7 +27,7 @@ WEB_FETCH = reader(
 
 
 def tool_web_search(ctx, task, query: str, limit: int = 5) -> dict:
-    searcher = getattr(ctx, "web_searcher", None)
+    searcher = ctx.web_searcher
     if searcher is not None:
         results = searcher(query, limit)
         return {"ok": True, "query": query, "results": results,

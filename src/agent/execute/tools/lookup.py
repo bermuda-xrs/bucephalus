@@ -32,7 +32,7 @@ def tool_memory_write(ctx, task, text: str, tier: str = "memory") -> dict:
 
     if tier not in MemoryStore.FILES:
         return {"ok": False, "error": f"unknown memory tier {tier!r}"}
-    if getattr(ctx.config, "isolate_retrieval", False):
+    if ctx.config.isolate_retrieval:
         return {"ok": False,
                 "error": ("persistent memory is disabled for measurement "
                           "runs: a fact written by one arm of a paired trial "
@@ -78,7 +78,7 @@ def tool_memory_consolidate(ctx, task, tier: str = "memory") -> dict:
 
     if tier not in MemoryStore.FILES:
         return {"ok": False, "error": f"unknown memory tier {tier!r}"}
-    if getattr(ctx.config, "isolate_retrieval", False):
+    if ctx.config.isolate_retrieval:
         return {"ok": False, "error": "persistent memory is disabled for "
                                       "measurement runs"}
     out = ctx.memory.consolidate(tier)

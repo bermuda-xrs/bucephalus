@@ -76,6 +76,7 @@ class AgentContext:
         self.executing_backend: str | None = None
         self.plan_switch: dict[str, str] = {}
         self.web_fetcher = None
+        self.web_searcher = None
 
         self._tool_policy: dict[str, object] = {}
         self._origin: dict[str, str] = {}
@@ -186,7 +187,7 @@ class AgentContext:
     def _snapshot_memory(self, task_id: str) -> dict:
         from .memory.store import INTACT, check_fingerprint, tier1_snapshot
 
-        isolated = bool(getattr(self.config, "isolate_retrieval", False))
+        isolated = bool(self.config.isolate_retrieval)
         state = check_fingerprint(self.memory)
         if state != INTACT:
             self.log.append(task_id, "memory.tampered",
@@ -443,7 +444,7 @@ class AgentContext:
             "'human.denied','deviation.detected','artifact.written') ORDER BY seq DESC LIMIT ?",
             (task_id, limit),
         )
-        held_out = bool(getattr(self.config, "grader_held_out", False))
+        held_out = bool(self.config.grader_held_out)
         lines = []
         for t, p in reversed(rows):
             payload = json.loads(p)

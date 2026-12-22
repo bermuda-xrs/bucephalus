@@ -270,7 +270,7 @@ class UserStore:
         suite = self.get_suite_by_name(name) or self.create_suite(name, f"imported from {folder.name}")
         for t in tasks:
             self.upsert_task(suite.id, t)
-        return self.get_suite(suite.id)  # type: ignore[return-value]
+        return self.get_suite(suite.id)
 
     def get_active_policy(self) -> str | None:
         row = self.conn.execute(
@@ -322,7 +322,7 @@ class UserStore:
             (did, kind, name, self.owner, body, now, now),
         )
         self.conn.commit()
-        return self.get_document(kind, name)  # type: ignore[return-value]
+        return self.get_document(kind, name)
 
     def get_document(self, kind: str, name: str) -> dict | None:
         row = self.conn.execute(

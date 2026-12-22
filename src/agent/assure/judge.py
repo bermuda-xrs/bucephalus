@@ -67,7 +67,7 @@ class JudgeVerifier:
     def _ask(self, artifact, contract, root, task, mechanical):
         scope = contract.artifact_scope or ["."]
         shown = written_files(self.ctx, task)[0] if task is not None else []
-        held = getattr(self.ctx.config, "grader_held_out", False)
+        held = self.ctx.config.grader_held_out
         checks = "".join(f"\n- {m.verifier_id} passed" + ("" if held else f":\n{m.observation[-1500:]}")
                          for m in mechanical)
         n = secrets.token_hex(8)

@@ -83,11 +83,9 @@ class ReviewDecision(BaseModel):
 
 
 def load_policy(ctx) -> str:
-    store = getattr(ctx, "userdata", None)
-    if store is not None:
-        body = store.get_active_policy()
-        if body and body.strip():
-            return body
+    body = ctx.userdata.get_active_policy()
+    if body and body.strip():
+        return body
 
     p = Path(ctx.config.resolve(ctx.config.autonomy.auto_review_policy))
     if p.exists():

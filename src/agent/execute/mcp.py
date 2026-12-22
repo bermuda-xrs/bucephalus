@@ -256,6 +256,6 @@ def _caller(server: McpServer, tool: str, originals: dict[str, str]):
 
 
 def close_all(ctx) -> None:
-    for s in getattr(ctx, "mcp_servers", []):
+    for s in ctx.mcp_servers:
         s.close()
 

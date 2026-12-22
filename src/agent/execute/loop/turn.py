@@ -381,8 +381,8 @@ def _run_task(ctx, task_id: str) -> TaskResult:
     except ModelStall as e:
         ctx.log.append(task.id, "task.model_stalled",
                        {"error": f"{type(e).__name__}: {e}",
-                        "observed_tok_s": getattr(e, "observed_rate", None),
-                        "median_tok_s": getattr(e, "median_rate", None)})
+                        "observed_tok_s": e.observed_rate,
+                        "median_tok_s": e.median_rate})
         spend(ctx.conn, ctx.log, task, seconds=time.time() - started)
 
         swept = _final_sweep(ctx, task, "model_stalled", best_answer, 0)

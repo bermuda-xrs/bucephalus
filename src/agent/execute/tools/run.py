@@ -66,7 +66,7 @@ def tool_parallel(ctx, task, calls: list | None = None, step: int = 0) -> dict:
     calls = list(calls or [])
     if not calls:
         return {"ok": False, "error": "parallel needs a non-empty `calls` list"}
-    width = max(1, int(getattr(ctx.config.limits, "max_parallel_tools", 4)))
+    width = max(1, ctx.config.limits.max_parallel_tools)
     if len(calls) > MAX_PARALLEL_CALLS:
         return {"ok": False,
                 "error": (f"{len(calls)} calls exceeds the cap of "

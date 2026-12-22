@@ -38,7 +38,7 @@ def scope_widens(parent_scope: list[str], child_scope: list[str]) -> list[str]:
 
 
 def may_delegate(ctx, task, subtask_plan: SubtaskPlan) -> tuple[bool, str]:
-    if getattr(task, "parent_id", None):
+    if task.parent_id:
         return False, ("a delegated child may not delegate further; "
                        "unbounded depth is how a coordination failure becomes "
                        "a fork bomb")

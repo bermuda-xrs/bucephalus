@@ -27,7 +27,7 @@ class VerificationMesh:
                 verifier_id="missing",
             )
         elif (inspects(verifier) == "nothing"
-              and getattr(self.ctx.config, "grader_held_out", False)):
+              and self.ctx.config.grader_held_out):
             r = VerifyResult(
                 passed=False, score=0.0,
                 observation=f"{name} inspects nothing, so under measurement it "
@@ -47,7 +47,7 @@ class VerificationMesh:
                     verifier_id=name,
                 )
         self._log(task, r)
-        if r.passed and inspects(verifier) != "nothing" and getattr(self.ctx.config.autonomy, "judge", False):
+        if r.passed and inspects(verifier) != "nothing" and self.ctx.config.autonomy.judge:
             r = self.judge.check(artifact, task.contract, root=self.ctx.config.root, task=task, mechanical=[r])
             self._log(task, r)
         return r
@@ -61,7 +61,7 @@ class VerificationMesh:
         )
 
     def feedback_for_model(self, r: VerifyResult) -> str:
-        if getattr(self.ctx.config, "grader_held_out", False):
+        if self.ctx.config.grader_held_out:
             return ("Verification failed. The grader is held out under "
                     "measurement, so you are told only that the answer did "
                     "not pass - not why. Check your work against the task "

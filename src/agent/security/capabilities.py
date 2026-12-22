@@ -9,7 +9,6 @@ import stat
 import time
 from pathlib import Path
 
-from ..github.policy import GithubPolicy
 from ..kernel.types import GateDecision, Taint
 from .origin import GITHUB, is_unattended
 
@@ -248,11 +247,8 @@ def _path_strings(key: str, value, extra: frozenset = frozenset(), by_value=Fals
 
 def _effective_args(tool, args: dict) -> dict:
     eff = dict(args)
-    fn = getattr(tool, "fn", None)
-    if fn is None:
-        return eff
     try:
-        params = inspect.signature(fn).parameters
+        params = inspect.signature(tool.fn).parameters
     except (TypeError, ValueError):
         return eff
     for name, prm in params.items():
@@ -375,8 +371,8 @@ def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateD
         return d
 
     eff = _effective_args(tool, args)
-    extra = frozenset(getattr(tool, "path_args", ()))
-    by_value = getattr(tool, "path_values", False)
+    extra = frozenset(tool.path_args)
+    by_value = tool.path_values
     state = None
     for key, value in eff.items():
         for v in _path_strings(key, value, extra, by_value, ctx.config.root):
@@ -392,14 +388,14 @@ def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateD
                     "may read or write"
                 )
 
-    glob_key = _GLOB_ARGS.get(getattr(tool, "name", ""))
+    glob_key = _GLOB_ARGS.get(tool.name)
     pattern = eff.get(glob_key) if glob_key else None
     if isinstance(pattern, str) and _escapes(pattern):
         return GateDecision.deny(
             f"{glob_key}={pattern!r} leaves its directory: a file pattern may "
             "not contain '..' or be absolute, because pathlib follows it")
 
-    if getattr(tool, "name", "") in ("run_code", "run_command"):
+    if tool.name in ("run_code", "run_command"):
         state = state or task_state_paths(ctx, task)
         for s in task.contract.artifact_scope:
             if is_protected(s, ctx.config.root, state):
@@ -417,17 +413,17 @@ def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateD
             preview=render_preview(tool, args),
         )
 
-    if getattr(tool, "always_ask", ""):
+    if tool.always_ask:
         return GateDecision.needs_approval(tool.always_ask, preview=render_preview(tool, args))
 
-    gh = getattr(getattr(ctx.config, "github", None), "policy", None) or GithubPolicy()
-    if tool.side_effecting and getattr(task, "origin", None) == GITHUB and gh.ask_each_step:
+    gh = ctx.config.github.policy
+    if tool.side_effecting and task.origin == GITHUB and gh.ask_each_step:
         return GateDecision.needs_approval(f"{tool.name}: github.mode is {gh.mode}, so every gated step asks",
                                            preview=render_preview(tool, args))
 
     if tool.side_effecting and arg_taint != Taint.TRUSTED:
-        if (getattr(ctx.config.autonomy, "approve_scoped_writes", False)
-                and not is_unattended(getattr(task, "origin", None))
+        if (ctx.config.autonomy.approve_scoped_writes
+                and not is_unattended(task.origin)
                 and arg_taint.level <= Taint.USER.level
                 and task.contract.artifact_scope):
             return GateDecision.allow_(
