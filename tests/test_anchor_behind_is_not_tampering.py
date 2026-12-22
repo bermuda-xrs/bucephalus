@@ -121,11 +121,16 @@ def test_an_agreeing_anchor_reports_nothing(rig):
     assert verify_all(conn, log, anchor) == []
 
 
-def test_the_live_database_has_an_empty_critical_channel():
+def test_the_live_database_has_an_empty_critical_channel(tmp_path):
+    import shutil
+
     db = ROOT / "agent.local.db"
     if not db.exists():
         pytest.skip("no local database in this checkout")
-    findings = _live_findings(db, ROOT / "anchor" / "chain.local.anchor")
+    for f in (db, db.with_name("agent.local.db-wal")):
+        if f.exists():
+            shutil.copyfile(f, tmp_path / f.name)
+    findings = _live_findings(tmp_path / db.name, ROOT / "anchor" / "chain.local.anchor")
     assert critical(findings) == [], (
         f"the critical channel must be empty: {critical(findings)[:3]}")
 
