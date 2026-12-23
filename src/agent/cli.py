@@ -210,7 +210,7 @@ def cmd_approvals(ctx, args, console) -> int:
         t.add_row(a["id"], a["task_id"][:12], a["tool"], a["preview"][:60], a["reason"][:40])
     console.print(t)
     for a in pend:
-        if len(a["preview"]) > 300:  # copied text is shown whole: a person is asked to read it
+        if len(a["preview"]) > 60:  # the table cut it
             console.print(f"\n{a['id']}  {a['preview']}", markup=False, highlight=False)
     return 0
 

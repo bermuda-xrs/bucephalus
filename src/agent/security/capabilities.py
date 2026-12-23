@@ -432,11 +432,15 @@ def learn_call(ctx, scope: list[str], tracker, tool_name: str, result: dict, tex
     tracker.trust_named(found_files(ctx.config.root, scope, tool_name, result))
 
 
-def _quotes_the_sender(task, args: dict, over: list[str]) -> bool:
-    if not is_channel(task.origin):
+def _quotes_the_sender(ctx, task, args: dict, over: list[str]) -> bool:
+    from ..kernel.scope import run_root
+    from ..kernel.tasks import load_task
+
+    root = load_task(ctx.conn, run_root(ctx.conn, task.id))
+    if not is_channel(root.origin):
         return False
     sender = TaintTracker()
-    sender.observe(task.contract.goal, Taint.UNTRUSTED)
+    sender.observe(root.contract.goal, Taint.UNTRUSTED)
     return sender.args_taint({k: args[k] for k in over}) == Taint.UNTRUSTED
 
 
@@ -450,7 +454,7 @@ def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateD
         )
 
     over = sorted(k for k, t in rated.items() if t.level > tool.max_arg_taint.level)
-    copied = bool(over) and set(over) <= set(COPIED_IN.get(tool.name, ())) and not _quotes_the_sender(task, args, over)
+    copied = bool(over) and set(over) <= set(COPIED_IN.get(tool.name, ())) and not _quotes_the_sender(ctx, task, args, over)
     if arg_taint.level > tool.max_arg_taint.level and not copied:
         d = GateDecision.deny(
             f"{tool.name} requires <={tool.max_arg_taint.value} arguments, "
