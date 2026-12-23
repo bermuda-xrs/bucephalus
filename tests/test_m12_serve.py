@@ -104,7 +104,7 @@ def test_task_lifecycle_over_http(server):
 
 def test_alerts_and_approvals_are_separate_endpoints(server):
     a = _get(server + "/alerts", timeout=10).json()
-    assert set(a) == {"integrity", "monitor", "channel_drops"}
+    assert set(a) == {"integrity", "monitor", "channel_drops", "retries"}
 
     p = _get(server + "/approvals", timeout=10).json()
     assert "pending" in p and "integrity" not in p
