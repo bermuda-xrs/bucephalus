@@ -648,10 +648,10 @@ def init_schema(conn: sqlite3.Connection) -> None:
     if "approvals.asker" in _add_missing_columns(conn):
         conn.execute("UPDATE approvals SET asker='harness' WHERE consumed_at IS NULL AND (tool='plan_limit' OR "
                      "(tool='pr_push' AND task_id IN (SELECT id FROM tasks WHERE status='done')))")
+    _search_index_has_layer(conn)  # first: a trigger that names a missing column stops every table rename
     _calls_allow_unreturned(conn)
     _plans_keyed_by_task(conn)
     _search_indexes_no_grader(conn)
-    _search_index_has_layer(conn)
     try:
         _search_indexes_actions(conn)
         _search_indexes_ledger(conn)
