@@ -20,7 +20,7 @@ let RETURN_FOCUS = null;           // where focus goes back when a dialog closes
 const S = {conv: null, thread: null, loose: null, archived: false, streams: new Map(), trails: new Map(),
            drafting: new Set(), answers: new Map(), filesTask: null, filesPath: "", pane: "memory",
            lastSide: "", rewind: null, changes: null, callsLoaded: new Set(), toldRetries: new Set(), traceTask: null, trace: null, traceSel: null,
-           run: null, focus: null, unsafe: false, typed: new Map()};
+           run: null, focus: null, unsafe: false, typed: new Map(), nav: 0, sending: false};
 
 function toast(msg, bad) {
   const t = $("#toast"); t.textContent = msg; t.className = "show" + (bad ? " bad" : "");
@@ -211,7 +211,7 @@ $("#convSearch").addEventListener("input", () => { clearTimeout(searchTimer);
   searchTimer = setTimeout(() => { S.lastSide = ""; loadSide(); }, 200); });
 
 async function newConversation() {
-  showPage(false); closeStreams(); S.conv = null; S.thread = null; S.loose = null; S.run = null; S.focus = null; clearTrace();
+  S.nav++; showPage(false); closeStreams(); S.conv = null; S.thread = null; S.loose = null; S.run = null; S.focus = null; clearTrace();
   $("#convTitle").textContent = "New run";
   renderWelcome(); S.lastSide = ""; loadSide(); updateRing(null); $("#ask").focus();
   closeSideOnPhone();
@@ -225,15 +225,17 @@ function renderWelcome() {
     <p>A follow-up in the same conversation is a new task, with its own plan.</p></div>`;
 }
 async function selectConversation(id, run) {
-  showPage(false);
+  S.nav++; showPage(false);
   if (id !== S.conv) { closeStreams(); S.traceTask = null; S.trace = null; }
   S.conv = id; S.loose = null; S.run = run || null; S.lastSide = "";
   await refreshThread(true); loadSide(); closeSideOnPhone();
 }
 async function refreshThread(scroll) {
   if (!S.conv) return;
+  const id = S.conv;
   let th;
-  try { th = await api("/conversations/" + S.conv); } catch (e) { toast(e.message, true); return; }
+  try { th = await api("/conversations/" + id); } catch (e) { if (S.conv === id) toast(e.message, true); return; }
+  if (S.conv !== id) return;
   S.thread = th;
   $("#convTitle").textContent = th.conversation.title;
   $("#archBtn").textContent = th.conversation.archived ? "Unarchive" : "Archive";
@@ -348,9 +350,26 @@ function renderItems(items) {
   if (it && TERMINAL(it.status)) markSeen(focus);
   if (S.focus !== focus) { S.focus = focus; S.lastSide = ""; loadSide(); }
   const open = new Set($$("#items details.earlier[open]").map(d => d.id));
-  $("#items").innerHTML = note + items.map(x => x.task_id === focus || waiting(x) ? renderItem(x)
+  drawItems(note + items.map(x => x.task_id === focus || waiting(x) ? renderItem(x)
     : `<details class="earlier" id="e-${esc(x.task_id)}" ${open.has("e-" + x.task_id) ? "open" : ""}>
-        <summary>${esc(firstLine(x.goal))}, ${esc(statusWord(x.status).toLowerCase())}</summary>${renderItem(x)}</details>`).join("");
+        <summary>${esc(firstLine(x.goal))}, ${esc(statusWord(x.status).toLowerCase())}</summary>${renderItem(x)}</details>`).join(""));
+}
+function drawItems(html) {
+  const box = $("#items"), at = document.activeElement;
+  const typed = $$("#items .sendback:not([hidden]) input").map(i => [i.id, i.value]);
+  const focus = box.contains(at) && {id: at.id, action: at.dataset.action, args: at.dataset.args, confirm: at.dataset.for,
+                                     from: at.selectionStart, to: at.selectionEnd};
+  box.innerHTML = html;
+  for (const [id, value] of typed) {
+    const i = document.getElementById(id);
+    if (i) { i.value = value; i.closest(".sendback").hidden = false; }
+  }
+  if (!focus) return;
+  const same = $$("#items input, #items button, #items select").find(e => focus.id ? e.id === focus.id
+    : focus.confirm ? e.dataset.for === focus.confirm : focus.action && e.dataset.action === focus.action && e.dataset.args === focus.args);
+  if (!same) return;
+  same.focus({preventScroll: true});
+  if (focus.from != null && same.setSelectionRange) same.setSelectionRange(focus.from, focus.to);
 }
 function renderItem(it) {
   return `<article class="exchange" id="t-${esc(it.task_id)}" aria-label="${esc(firstLine(it.goal))}">
@@ -375,6 +394,8 @@ function stateCard(it) {
   if (p && p.status === "rejected" && it.status === "pending") return `<div class="card"><h3>Sent back</h3>
       <p class="note">The plan was sent back with your comment on the record.</p>
       <button class="btn" data-action="draft" ${args(it.task_id)}>Draft again</button></div>`;
+  if (it.status === "pending" && p.status === "approved") return `<div class="card"><h3>Signed, not started</h3>
+      <button class="btn primary" data-action="resumeTask" ${args(it.task_id)}>Run</button></div>`;
   return runCard(it);
 }
 function planCard(it) {
@@ -471,7 +492,7 @@ async function openPr(taskId) {
   catch (e) { toast(e.message, true); }
 }
 async function resumeTask(taskId) {
-  try { await post(`/tasks/${taskId}/run`); toast("Resumed."); await afterChange(); openStream(taskId); }
+  try { await post(`/tasks/${taskId}/run`); toast("Running."); await afterChange(); openStream(taskId); }
   catch (e) { toast(e.message, true); }
 }
 function changesBody() {
@@ -615,15 +636,21 @@ async function send(given) {
     if (!c) return toast(`No command ${text}. /help lists them; anything else is sent as a request.`, true);
     $("#ask").value = ""; return c[1]();
   }
+  if (S.sending) return;
+  S.sending = true; $("#composer [type=submit]").disabled = true;
+  const typed = $("#ask").value;
+  let m;
   try {
     if (!S.conv) { const c = await post("/conversations", {}); S.conv = c.id; }
     const usd = $("#budUsd").value;
-    const m = await post(`/conversations/${S.conv}/messages`, {text,
+    m = await post(`/conversations/${S.conv}/messages`, {text,
       artifact_scope: [$("#scope").value.trim() || "work"], budget_usd: usd === "" ? null : Number(usd), preset: S.preset});
-    if (typeof given !== "string") $("#ask").value = "";
-    S.run = m.task_id; S.lastSide = ""; loadSide();
-    await draft(m.task_id);
-  } catch (err) { toast(err.message, true); }
+    const now = $("#ask").value;
+    if (typeof given !== "string" && now.startsWith(typed)) $("#ask").value = now.slice(typed.length).trimStart();
+  } catch (err) { return toast(err.message, true); }
+  finally { S.sending = false; $("#composer [type=submit]").disabled = false; }
+  S.run = m.task_id; S.lastSide = ""; loadSide();
+  await draft(m.task_id);
 }
 async function draft(taskId) {
   S.drafting.add(taskId);
@@ -643,7 +670,7 @@ async function sign(taskId, planId) {
     await post(`/tasks/${taskId}/run`);
     toast("Signed. It's running.");
     setTimeout(async () => { await afterChange(); openStream(taskId); }, 650);
-  } catch (e) { toast(e.message, true); }
+  } catch (e) { toast(e.message, true); afterChange(); }
 }
 async function sendBack(taskId, planId) {
   try {
@@ -655,21 +682,26 @@ async function decide(id, d, taskId) {
   if (S.unsafe && d === "approve") return toast("The record does not verify. Nothing can be allowed until that is explained.", true);
   if (d === "approve" && !confirmed(id)) return toast("Type the tool's name first.", true);
   try {
-    await post("/approvals/" + id, {decision: d});
+    const r = await post("/approvals/" + id, {decision: d});
+    if (r.already_decided) {
+      toast(`Already ${{approved: "allowed", denied: "refused"}[r.decision] || "closed"}. Your answer was not used.`, true);
+      return afterChange();
+    }
     try { await post(`/tasks/${taskId}/run`); } catch (e) { if (e.status !== 409) throw e; }
     toast(d === "approve" ? "Allowed once. It carries on." : "Refused. It carries on without it.");
-    afterChange(); if (S.conv) setTimeout(() => openStream(taskId), 400);
+    afterChange(); setTimeout(() => { if (S.conv || S.loose === taskId) openStream(taskId); }, 400);
   } catch (e) { toast(e.message, true); }
 }
 async function afterChange() {
   S.lastSide = ""; loadSide();
   if (S.conv) return refreshThread();
-  if (S.loose) return openTaskAlone(S.loose);
+  if (S.loose) return refreshLoose();
 }
 
 async function openTaskOf(taskId) {
+  const nav = ++S.nav;
   const t = await api("/tasks/" + taskId).catch(e => { toast(e.message, true); return null; });
-  if (!t) return;
+  if (!t || nav !== S.nav) return;
   S.run = taskId;
   if (t.conversation_id) { await selectConversation(t.conversation_id, taskId);
     const el = $("#t-" + taskId); if (el) el.scrollIntoView({block: "center"}); return; }
@@ -684,21 +716,32 @@ async function looseItem(taskId) {
           budget: t.budget, spent_usd: t.spent_usd, task_usd: t.task_usd, plan, approvals: gates.pending, answer: t.answer_shown, who: t.who, pr: t.pr, retries: t.retries};
 }
 async function openTaskAlone(taskId) {
+  const nav = ++S.nav;
   showPage(false); closeStreams(); S.conv = null; S.thread = null; S.loose = taskId;
-  const it = await looseItem(taskId);
+  const it = await looseItem(taskId).catch(e => { toast(e.message, true); return null; });
+  if (!it || nav !== S.nav) return;
   S.looseGoal = it.goal;
   if (TERMINAL(it.status)) markSeen(taskId);
   if (S.focus !== taskId) { S.focus = taskId; S.lastSide = ""; loadSide(); }
   $("#convTitle").textContent = firstLine(it.goal);
-  $("#items").innerHTML = renderItem(it);
+  drawItems(renderItem(it));
   S.traceTask = taskId; S.trace = null; loadTrace();
   updateRing(taskId); loadFiles(taskId, "");
   if (it.status === "running") openStream(taskId);
   closeSideOnPhone();
 }
+async function refreshLoose() {
+  const taskId = S.loose, it = await looseItem(taskId).catch(() => null);
+  if (!it || S.loose !== taskId) return;
+  if (TERMINAL(it.status)) markSeen(taskId);
+  drawItems(renderItem(it)); updateRing(taskId);
+  if (it.status === "running") openStream(taskId);
+}
 async function openLooseList() {
+  const nav = ++S.nav;
   showPage(false); closeStreams(); S.conv = null; S.loose = null; clearTrace();
   const d = await api("/tasks");
+  if (nav !== S.nav) return;
   const loose = [];
   for (const t of d.tasks.filter(t => !t.conversation_id)) loose.push(`<button class="side-item" data-action="openTaskAlone" ${args(t.task_id)}>
       <span class="t">${esc(firstLine(t.goal))}</span><span class="s">${esc(statusWord(t.status))}, ${ago(t.created_at)}</span></button>`);
@@ -1499,8 +1542,10 @@ async function traceNode(i) {
 function closeTraceDetail() { S.traceSel = null; $("#traceDetail").hidden = true; $$("#traceBody .sel").forEach(e => e.classList.remove("sel")); }
 
 async function updateRing(taskId) {
+  S.ringFor = taskId;
   let m;
   try { m = await api("/context" + (taskId ? "?task_id=" + taskId : "")); } catch { return; }
+  if (S.ringFor !== taskId) return;
   const used = Math.min(100, 100 * m.used / m.window), ceil = 100 * m.ceiling / m.window;
   const u = $("#ringUsed");
   u.style.strokeDasharray = `${used} 100`;
@@ -1524,13 +1569,16 @@ function filesPage() { return S.pane === "files" && !$("#control").hidden; }
 const F = id => $("#" + id + (filesPage() ? "Pg" : ""));
 async function loadFiles(taskId, path) {
   if (filesPage()) return ideOpen(taskId, path);
-  S.filesTask = taskId;
+  S.filesTask = taskId; S.filesWant = path;
+  const left = () => S.filesTask !== taskId || S.filesWant !== path || filesPage();
   let d;
   try { d = await api(`/tasks/${taskId}/files?path=${encodeURIComponent(path)}`); }
   catch (e) {
+    if (left()) return;
     F("filePath").textContent = e.status === 404 ? "Nothing here yet." : e.message;
     F("fileList").innerHTML = ""; return;
   }
+  if (left()) return;
   F("removeFile").hidden = d.kind === "dir";
   if (d.kind === "dir") {
     S.filesPath = d.path;
@@ -1589,6 +1637,7 @@ function codeView(text, path) {
 const cursorUrl = abs => "cursor://file/" + encodeURI(String(abs).replace(/\\/g, "/"));
 function ideReset(task) { S.ide = {task, kids: new Map(), open: new Set(), tabs: [], tab: null, base: "", abs: "", n: 0}; }
 async function ideOpen(taskId, path) {
+  if (S.ide && S.ide.task !== taskId && !ideMayLeave()) return;
   if (!S.ide || S.ide.task !== taskId) ideReset(taskId);
   S.filesTask = taskId;
   const I = S.ide;
@@ -1676,6 +1725,13 @@ function ideDir(p) {
   if (I.kids.has(p)) { I.open.add(p); S.filesPath = p; return ideRender(); }
   ideOpen(I.task, p);
 }
+function ideMayLeave() {
+  const lost = (S.ide ? S.ide.tabs : []).filter(t => t.draft ? t.text : ideDirty(t)).map(t => t.draft ? t.name || "a new file" : t.path);
+  return !lost.length || confirm(`Discard your changes to ${lost.join(", ")}? They are not saved.`);
+}
+window.addEventListener("beforeunload", e => {
+  if (S.ide && S.ide.tabs.some(t => t.draft ? t.text : ideDirty(t))) e.preventDefault();
+});
 function ideFile(p) { ideOpen(S.ide.task, p); }
 function ideTab(p) { S.ide.tab = p; ideRender(); }
 function ideTabOf(p) { return S.ide.tabs.find(x => x.path === p); }
@@ -1785,13 +1841,16 @@ function openControl() { openPane(S.pane); }
 function closeControl() { dropMap(); showPage(false); }
 function restoreFocus() { const r = RETURN_FOCUS; RETURN_FOCUS = null; if (r && r.focus && r.offsetParent !== null) r.focus(); }
 async function openPane(name) {
-  dropMap();
+  S.nav++; dropMap();
   S.pane = name; showPage(true); closeSideOnPhone();
   $$(".pages [data-pane]").forEach(b => b.setAttribute("aria-current", String(b.dataset.pane === name)));
   $$(".pages details[open]").forEach(d => { d.open = false; });
   const body = $("#ccBody");
   body.innerHTML = `<p class="note"><span class="spin"></span> Loading</p>`;
-  try { body.innerHTML = await PANES[name](); } catch (e) { body.innerHTML = `<p class="caveat">${esc(e.message)}</p>`; }
+  let html;
+  try { html = await PANES[name](); } catch (e) { html = `<p class="caveat">${esc(e.message)}</p>`; }
+  if (S.pane !== name) return;
+  body.innerHTML = html;
   body.focus({preventScroll: true});
   $("#control").scrollTop = 0;
   if (name === "suites") loadSuites();
@@ -2263,6 +2322,7 @@ function exportOne(id, title) {
 function sessArchived() { S.sessArch = !S.sessArch; openPane("sessions"); }
 function filesBench() { S.filesBench = !S.filesBench; openPane("files"); }
 function pickWorkspace(id) {
+  if (filesPage() && !ideMayLeave()) return;
   S.filesPath = "";
   $$(".task-list .side-item").forEach(b => b.setAttribute("aria-current", String(b.dataset.args === JSON.stringify([id]))));
   if (filesPage()) ideReset(id); else F("filePreview").textContent = "";
@@ -2992,13 +3052,13 @@ new MutationObserver(() => document.querySelectorAll("i[data-pct]").forEach(i =>
   } catch { $("#health").hidden = false; $("#health").textContent = "Can't reach the control plane"; }
   loadAlerts(); loadModels(); await loadSide(); updateRing(null);
   if (OPEN.theme === "light" || OPEN.theme === "dark") setTheme(OPEN.theme);
-  if (OPEN.task) openTaskOf(OPEN.task);
-  else if (OPEN.conv) selectConversation(OPEN.conv);
+  if (OPEN.task) await openTaskOf(OPEN.task);
+  else if (OPEN.conv) await selectConversation(OPEN.conv);
   else if (OPEN.conv !== "") {
     const first = $("#convList [data-action=openTaskOf]");
-    if (first) openTaskOf(JSON.parse(first.dataset.args)[0]);
+    if (first) await openTaskOf(JSON.parse(first.dataset.args)[0]);
   }
   if (OPEN.pane && PANES[OPEN.pane]) openPane(OPEN.pane);
   setInterval(loadModels, 20000);
-  setInterval(() => { loadAlerts(); loadSide(); if (S.conv && !S.streams.size && !S.drafting.size && !S.rewind && !S.changes && !$("[data-confirm]:focus")) refreshThread(); }, 6000);
+  setInterval(() => { loadAlerts(); loadSide(); if (!S.streams.size && !S.drafting.size && !S.rewind && !S.changes) { if (S.conv) refreshThread(); else if (S.loose) refreshLoose(); } }, 6000);
 })();

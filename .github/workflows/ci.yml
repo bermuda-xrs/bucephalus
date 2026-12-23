@@ -51,6 +51,14 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: python -m pytest -q
+      - name: Test the console in a real browser
+        if: matrix.os == 'ubuntu-latest'
+        env:
+          PYTHONUTF8: "1"
+          BUCEPHALUS_BROWSER: "1"
+        run: |
+          python -m pip install "playwright>=1.60"
+          python -m pytest -q -n 2 --dist load tests/test_browser_console.py
 
   # Windows starts processes about ten times slower, so its suite is split. windows-all keeps the check name that the
   # ruleset on main requires, and passes only when every part passed.
