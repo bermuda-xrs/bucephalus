@@ -145,3 +145,78 @@ def test_a_snapshot_refuses_to_overwrite_evidence(ctx, tmp_path):
     with pytest.raises(FileExistsError):
         snapshot(ctx.conn, dest)
     assert dest.read_text(encoding="utf-8") == "earlier evidence"
+
+
+@pytest.fixture
+def copied(tmp_path, copy_mode):
+    src = tmp_path / "work"
+    (src / "sub").mkdir(parents=True)
+    (src / "a.txt").write_text("old", encoding="utf-8")
+    (src / "sub" / "b.txt").write_text("old", encoding="utf-8")
+    entry = sandbox.link_into(str(tmp_path / "box"), str(src))
+    return src, Path(entry["dest"]), entry
+
+
+def test_a_file_saved_during_the_run_keeps_what_was_saved(copied):
+    src, box, entry = copied
+    (src / "a.txt").write_text("saved by a person", encoding="utf-8")
+    (box / "sub" / "b.txt").write_text("from the program", encoding="utf-8")
+    kept = []
+    assert sandbox._copy_back([entry], kept) == [str(src / "sub" / "b.txt")]
+    assert (src / "a.txt").read_text(encoding="utf-8") == "saved by a person"
+    assert (src / "sub" / "b.txt").read_text(encoding="utf-8") == "from the program" and kept == []
+
+
+def test_a_file_both_sides_changed_keeps_the_outside_one_and_says_so(copied):
+    src, box, entry = copied
+    (src / "a.txt").write_text("saved by a person", encoding="utf-8")
+    (box / "a.txt").write_text("from the program", encoding="utf-8")
+    (src / "new.txt").write_text("made by a person", encoding="utf-8")
+    (box / "new.txt").write_text("made by the program", encoding="utf-8")
+    kept = []
+    assert sandbox._copy_back([entry], kept) == []
+    assert (src / "a.txt").read_text(encoding="utf-8") == "saved by a person"
+    assert (src / "new.txt").read_text(encoding="utf-8") == "made by a person"
+    assert sorted(kept) == [str(src / "a.txt"), str(src / "new.txt")]
+
+
+def test_a_file_deleted_outside_during_the_run_stays_deleted(copied):
+    src, _, entry = copied
+    (src / "a.txt").unlink()
+    sandbox._copy_back([entry], [])
+    assert not (src / "a.txt").exists()
+
+
+def test_an_untouched_database_keeps_the_journal_written_outside(copied, tmp_path):
+    src, _, entry = copied
+    (src / "a.txt-wal").write_bytes(b"rows written during the run")
+    sandbox._copy_back([entry], [])
+    assert (src / "a.txt-wal").read_bytes() == b"rows written during the run"
+
+
+def test_a_run_reports_the_files_it_did_not_replace(tmp_path, copy_mode):
+    import threading
+    import time
+
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "a.txt").write_text("old", encoding="utf-8")
+
+    def save_when_running():
+        for _ in range(600):
+            if (work / "up.txt").exists():
+                break
+            time.sleep(0.05)
+        (work / "a.txt").write_text("saved by a person", encoding="utf-8")
+        (work / "go.txt").write_text("", encoding="utf-8")
+
+    t = threading.Thread(target=save_when_running)
+    t.start()
+    up, go = str(work / "up.txt"), str(work / "go.txt")
+    r = sandbox.run_sandboxed(f"import os, time\nopen({up!r}, 'w').close()\n"
+                              f"while not os.path.exists({go!r}): time.sleep(0.05)\n"
+                              "open('work/a.txt', 'w').write('from the program')", [str(work)], timeout_s=60)
+    t.join()
+    assert r["returncode"] == 0, r["stderr"]
+    assert (work / "a.txt").read_text(encoding="utf-8") == "saved by a person"
+    assert any("a.txt" in n and "changed outside" in n for n in r["notes"])
