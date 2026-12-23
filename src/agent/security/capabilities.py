@@ -9,8 +9,9 @@ import stat
 import time
 from pathlib import Path
 
-from ..kernel.types import GateDecision, Taint
-from .origin import GITHUB, is_unattended
+from ..kernel.types import GateDecision, Taint, join_taint
+from .origin import GITHUB, is_channel, is_unattended
+from .taint import MAX_PATHS, TaintTracker, path_tokens
 
 PROTECTED_DIRS = ("anchor", "skills_store")
 PROTECTED_FILES = ("config.yaml", "policy.md", ".env")
@@ -140,8 +141,8 @@ def _modules(argv: list[str]) -> list[str]:
 
 def task_state_paths(ctx, task) -> tuple[Path, ...]:
     out = state_paths(ctx)
-    grader = getattr(getattr(task, "contract", None), "grader_dir", None)
-    if grader:
+    contract = getattr(task, "contract", None)
+    for grader in filter(None, (getattr(contract, "grader_dir", None), getattr(contract, "grader_copy", None))):
         out += (Path(os.path.abspath(ctx.config.resolve(grader))),)
     return out
 
@@ -257,7 +258,7 @@ def _effective_args(tool, args: dict) -> dict:
     return eff
 
 
-_GLOB_ARGS = {"glob": "pattern", "grep": "glob"}
+_GLOB_ARGS = {"glob": "pattern", "grep": "glob", "search": "glob"}
 
 
 def _escapes(pattern: str) -> bool:
@@ -348,26 +349,118 @@ def _under_root(v, root):
         return v
 
 
-def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateDecision:
+# the arguments that hold text for a file in scope or for the sandbox: a person may allow a copy there
+COPIED_IN = {"write_file": ("content",), "edit_file": ("old", "new"), "apply_patch": ("patch",), "edit_lines": ("content",),
+             "run_code": ("code",)}
+
+
+def _passages_there(ctx, task, tracker, tool_name: str, path):
+    from ..execute.evidence import WRITERS
+
+    root = ctx.config.root
+    if (tool_name not in WRITERS or not isinstance(path, str) or not tracker.untrusted_blobs
+            or not within_scope({"path": path}, task.contract.artifact_scope, root)[0]
+            or is_protected(path, root, task_state_paths(ctx, task))):
+        return frozenset(), ""
+    try:
+        text = Path(root, path).read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        text = ""
+    return tracker.passages_of_file(path, text), text
+
+
+def rate_args(ctx, task, tool, args: dict) -> dict[str, Taint]:
     tracker = ctx.taint_tracker(task.id)
     # a line anchor (12:a3) only names a line the tool then checks against the file; it is copied from the read output
     named = {k: v for k, v in args.items() if not (tool.name == "edit_lines" and k in ("start", "end") and _ANCHOR.fullmatch(str(v)))}
     # read_file echoes the absolute path; an absolute path inside the root is the same file as its relative form
     named = {k: _under_root(v, ctx.config.root) if k in _PATH_KEYS else v for k, v in named.items()}
-    arg_taint = tracker.args_taint(named)
+    # text the file already holds is not brought there by this call: else no file could be read, changed and written back
+    there, holds = _passages_there(ctx, task, tracker, tool.name, named.get("path"))
+    texts = COPIED_IN.get(tool.name, ())
+    return {k: tracker.args_taint({k: v}, there, holds if k in texts else "") for k, v in named.items()}
+
+
+def call_taint(tool, rated: dict[str, Taint]) -> Taint:
+    # a tool that takes only trusted arguments is made to be called without any, and then nothing in the call is chosen
+    if not rated and tool.max_arg_taint == Taint.TRUSTED:
+        return Taint.TRUSTED
+    return join_taint(Taint.USER, *rated.values())
+
+
+_LISTERS = ("list_dir", "glob", "grep", "search")
+
+
+def _calls(tool_name: str, args: dict, result: dict):
+    if tool_name != "parallel" or not result.get("results"):
+        return [(tool_name, args, result)]
+    return [(r["tool"], r["args"], r["result"]) for r in result["results"]]
+
+
+def found_files(root: str, scope: list[str], tool_name: str, result: dict) -> set[str]:
+    out = set()
+    for name, _, r in _calls(tool_name, {}, result):
+        if name in ("run_code", "run_command"):
+            named = path_tokens(f"{r.get('stdout')} {r.get('stderr')}")
+        elif name in _LISTERS:
+            named = [m["file"] if isinstance(m, dict) else m for m in r.get("matches") or r.get("entries") or []]
+        else:
+            continue
+        for n in list(dict.fromkeys(named))[:MAX_PATHS]:
+            rel = _under_root(os.path.normpath(os.path.join(root, r.get("path") or "", n)), root)
+            # lexically inside first: a network path in the output must not even be looked at
+            if not os.path.isabs(rel) and within_scope({"path": rel}, scope, root)[0] and os.path.isfile(os.path.join(root, rel)):
+                out.add(rel)
+    return out
+
+
+def observe_call(ctx, task, tool_name: str, args: dict, result: dict, text: str, taint: Taint) -> dict:
+    tracker = ctx.taint_tracker(task.id)
+    paths, failed = set(), set()
+    for _, a, r in _calls(tool_name, args, result):
+        if r.get("ok", True):
+            paths |= tracker.trust_paths(a)
+        else:
+            failed |= tracker.own_paths(a)
+    learn_call(ctx, task.contract.artifact_scope, tracker, tool_name, result, text, taint, paths, failed)
+    return {k: sorted(v) for k, v in (("paths", paths), ("failed_paths", failed)) if v}
+
+
+def learn_call(ctx, scope: list[str], tracker, tool_name: str, result: dict, text: str, taint: Taint, paths, failed) -> None:
+    tracker.observe(text, taint, failed_paths=failed)
+    tracker.trust_named(paths)
+    tracker.trust_named(found_files(ctx.config.root, scope, tool_name, result))
+
+
+def _quotes_the_sender(ctx, task, args: dict, over: list[str]) -> bool:
+    from ..kernel.scope import run_root
+    from ..kernel.tasks import load_task
+
+    root = load_task(ctx.conn, run_root(ctx.conn, task.id))
+    if not is_channel(root.origin):
+        return False
+    sender = TaintTracker()
+    sender.observe(root.contract.goal, Taint.UNTRUSTED)
+    return sender.args_taint({k: args[k] for k in over}) == Taint.UNTRUSTED
+
+
+def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateDecision:
+    rated = rate_args(ctx, task, tool, args)
+    arg_taint = call_taint(tool, rated)
 
     if phase == "plan" and tool.side_effecting:
         return GateDecision.deny(
             f"{tool.name} is a write tool and the plan phase is read-only"
         )
 
-    if arg_taint.level > tool.max_arg_taint.level:
+    over = sorted(k for k, t in rated.items() if t.level > tool.max_arg_taint.level)
+    copied = bool(over) and set(over) <= set(COPIED_IN.get(tool.name, ())) and not _quotes_the_sender(ctx, task, args, over)
+    if arg_taint.level > tool.max_arg_taint.level and not copied:
         d = GateDecision.deny(
             f"{tool.name} requires <={tool.max_arg_taint.value} arguments, "
             f"args are {arg_taint.value}"
         )
-        d.detail = {"untrusted_args": sorted(k for k, v in named.items()
-                                             if tracker.args_taint({k: v}).level > tool.max_arg_taint.level)}
+        d.detail = {"untrusted_args": over}
         return d
 
     eff = _effective_args(tool, args)
@@ -388,12 +481,12 @@ def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateD
                     "may read or write"
                 )
 
-    glob_key = _GLOB_ARGS.get(tool.name)
-    pattern = eff.get(glob_key) if glob_key else None
-    if isinstance(pattern, str) and _escapes(pattern):
-        return GateDecision.deny(
-            f"{glob_key}={pattern!r} leaves its directory: a file pattern may "
-            "not contain '..' or be absolute, because pathlib follows it")
+    patterns = {_GLOB_ARGS.get(tool.name)} | ({"pattern"} if tool.name == "search" and eff.get("names") else set())
+    for key in sorted(patterns & eff.keys()):
+        if isinstance(eff[key], str) and _escapes(eff[key]):
+            return GateDecision.deny(
+                f"{key}={eff[key]!r} leaves its directory: a file pattern may "
+                "not contain '..' or be absolute, because pathlib follows it")
 
     if tool.name in ("run_code", "run_command"):
         state = state or task_state_paths(ctx, task)
@@ -406,6 +499,19 @@ def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateD
     ok, why = within_scope(eff, task.contract.artifact_scope, ctx.config.root, extra, by_value)
     if not ok:
         return GateDecision.deny(why)
+
+    if copied:
+        shown = _shown_whole(tool, args, over)
+        if len(shown) > COPY_SHOWN:
+            d = GateDecision.deny(f"{tool.name} copies more text the agent read than a person can check at once "
+                                  f"({len(shown)} characters, at most {COPY_SHOWN}): copy it in smaller parts")
+            d.detail = {"untrusted_args": over}
+            return d
+        d = GateDecision.needs_approval(
+            f"{tool.name} copies text the agent read ({', '.join(over)}) to a new place, and it may come from outside: "
+            "read it before you allow it", preview=shown)
+        d.detail = {"copied": over}
+        return d
 
     if tool.required_capability == "trusted":
         return GateDecision.needs_approval(
@@ -436,6 +542,15 @@ def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateD
         )
 
     return GateDecision.allow_()
+
+
+COPY_SHOWN = 20_000
+
+
+def _shown_whole(tool, args: dict, over: list[str]) -> str:
+    text = tool.name + "".join(f"\n{k}: {v}" for k, v in sorted(args.items()) if k not in over)
+    text += "".join(f"\n{k}:\n{args[k]}" for k in over)
+    return "".join(c if c.isprintable() or c in "\n\t" else c.encode("unicode_escape").decode() for c in text.replace("\r\n", "\n"))
 
 
 def render_preview(tool, args: dict, limit: int = 300) -> str:

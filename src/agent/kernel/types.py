@@ -47,6 +47,7 @@ class TaskContract(BaseModel):
     success_criterion: str = "always_pass"
     artifact_scope: list[str] = Field(default_factory=list)
     grader_dir: str | None = None
+    grader_copy: str | None = None  # the same folder inside this task's own git worktree
 
 
 class TokenUsage(BaseModel):

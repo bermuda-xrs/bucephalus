@@ -4,7 +4,8 @@ import json
 import os
 
 from ..kernel.receipts import execute_once, idempotency_key, run_epoch
-from ..security.capabilities import gate_tool_call, render_preview
+from ..kernel.types import Taint
+from ..security.capabilities import gate_tool_call, observe_call, render_preview
 from ..security.exposure import ToolNotExposed
 from ..security.exposure import check as exposure_check
 from .sandbox import TOOLCALL_MARKER, run_sandboxed
@@ -32,6 +33,12 @@ class ToolCallDenied(RuntimeError):
 
 
 def make_tool_handler(ctx, task, step: int = 0):
+    from .loop.dispatch import _render_result
+
+    def seen(spec, args, result) -> dict:
+        taint = Taint.UNTRUSTED if "removed" in result else spec.output_taint
+        return observe_call(ctx, task, spec.name, args, result, _render_result(result), taint)
+
     def handler(name: str, args: dict) -> dict:
         spec = ctx.tools.get(name)
         if spec is None:
@@ -56,6 +63,7 @@ def make_tool_handler(ctx, task, step: int = 0):
             allowed, why = run_hooks(ctx, task, "pre_tool", name, args=args)
             if not allowed:
                 ctx.log.append(task.id, "hook.denied", {"tool": name, "step": step, "why": why[:300]})
+                ctx.taint_tracker(task.id).observe(why, Taint.UNTRUSTED)
                 raise ToolCallDenied(f"a hook configured by the user refused {name}: {why}")
 
         if spec.side_effecting:
@@ -72,16 +80,18 @@ def make_tool_handler(ctx, task, step: int = 0):
             ctx.log.append(
                 task.id, "tool.receipt",
                 {"tool": name, "key": key, "ok": bool(result.get("ok", True)),
-                 "via": "code"},
+                 "via": "code", **seen(spec, args, result)},
             )
         else:
             result = spec.fn(ctx, task, **args)
+            seen(spec, args, result)
 
         if ctx.config.hooks.post_tool and isinstance(result, dict):
             from .hooks import run_hooks
 
             _, text = run_hooks(ctx, task, "post_tool", name, args=args, result=json.dumps(result, default=str)[:2000])
             if text:
+                ctx.taint_tracker(task.id).observe(text, Taint.UNTRUSTED)
                 result = {**result, "hook_output_untrusted": text}
         return result
 

@@ -29,6 +29,10 @@ class ToolPolicy:
             denied_prefixes=self.denied_prefixes,
         )
 
+    @classmethod
+    def of(cls, described: dict) -> "ToolPolicy":
+        return cls(frozenset(described["denied"]), described["reason"], tuple(described["denied_prefixes"]))
+
     def describe(self) -> dict:
         return {"denied": sorted(self.denied), "reason": self.reason, "denied_prefixes": list(self.denied_prefixes)}
 
