@@ -36,6 +36,7 @@ dev = ["pytest>=8.0,<9.2",  # 9.2 keeps node ids where pytest-xdist 3.8 cannot
        "httpx2>=2.18",  # starlette.testclient wants it; with plain httpx it warns on every run
        "scipy>=1.13",   # only to check skills/gate.binom_greater against binomtest
        "ruff>=0.6"]     # CI lint, bug rules only (tool.ruff below)
+browser = ["playwright>=1.60"]   # tests/test_browser_console.py: drives the console in the Chrome or Edge already installed
 desktop = ["pywebview>=5.0"]   # src/agent/desktop.py; the frozen app bundles it
 ide = ["agent-client-protocol>=1.1,<2"]   # src/agent/channel/acp.py: `bucephalus acp` for Zed and JetBrains
 copilot = ["microsoft-copilot-sdk>=2,<3"]   # src/agent/models/copilot.py: kind: copilot, imported only when used
