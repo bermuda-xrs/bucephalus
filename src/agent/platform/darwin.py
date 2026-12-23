@@ -8,8 +8,9 @@ import time
 
 from . import posix
 from .posix import (  # noqa: F401
-    WATCH_INTERVAL_S, background_popen_flags, exit_note, has_data_streams, hold_awake, kill_tree_signal,
-    link_names, lock_file, over_limits, spawn_denied_processes, spawn_tree, swap_in, unlock_file, wsl_exe)
+    WATCH_INTERVAL_S, background_popen_flags, exit_note, forks_unseen, has_data_streams, hold_awake, kill_tree_signal,
+    link_names, lock_file, null_names, over_limits, spawn_denied_processes, spawn_tree, stdlib_data, swap_in,
+    unlock_file, wsl_exe)
 
 RUSAGE_INFO_V4 = 4
 FOOTPRINT_OFFSET = 16 + 7 * 8

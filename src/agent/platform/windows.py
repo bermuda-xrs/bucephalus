@@ -272,6 +272,18 @@ def has_data_streams() -> bool:
     return True
 
 
+def null_names() -> list[str]:
+    return ["nul", "\\dev\\null"]
+
+
+def stdlib_data() -> list[str]:
+    return []
+
+
+def forks_unseen() -> bool:
+    return False
+
+
 def background_popen_flags() -> dict:
     return {"creationflags": 0x08000000}
 

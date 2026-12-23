@@ -256,9 +256,7 @@ _INTERP_ROOTS = sorted({{_os.path.realpath(p) for p in (
     # FILE, not its directory: the equivalent allowance and no wider.
     + ([_sys.executable] if getattr(_sys, "frozen", False) else [])
     # The standard library reads these on POSIX: zoneinfo and mimetypes.
-    + (["/usr/share/zoneinfo", "/usr/lib/zoneinfo", "/usr/share/lib/zoneinfo",
-        "/etc/zoneinfo", "/etc/mime.types", "/etc/apache2/mime.types"]
-       if _os.name == "posix" else [])) if p}})
+    + {stdlib_data!r}) if p}})
 _READ_ROOTS = [_WORKDIR] + _ROOTS + _INTERP_ROOTS
 # A2-4. What this program touched, for the record: every open, listing,
 # database and filesystem change outside the interpreter's own paths, refusals
@@ -311,9 +309,7 @@ def _allowed(path, entry=False):
 
 
 def _null(path):
-    if _os.name == "nt":
-        return str(path).lower() in (_os.devnull.lower(), "nul", "/dev/null")
-    return str(path) == _os.devnull
+    return _os.path.normcase(str(path)) in {null_names!r}
 
 
 def _is_protected(path):
@@ -612,7 +608,7 @@ if _DENY_SPAWN or _READ_FENCE:
 
 # multiprocessing starts its children on POSIX through this function, which
 # raises no audit event of its own.
-if _DENY_SPAWN and _os.name == "posix":
+if _DENY_SPAWN and {forks_unseen!r}:
     import _posixsubprocess as _ps
 
     def _no_fork_exec(*a, **k):
@@ -781,6 +777,9 @@ def run_sandboxed(
             deny_spawn=not allow_programs,
             spawn_hint=programs_hint,
             streams=_platform.has_data_streams(),
+            stdlib_data=_platform.stdlib_data(),
+            null_names=_platform.null_names(),
+            forks_unseen=_platform.forks_unseen(),
             read_fence=not allow_reads,
             readable=[str(p) for p in readable_paths],
             touch_path=touch_path,
