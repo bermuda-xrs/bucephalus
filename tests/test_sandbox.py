@@ -230,8 +230,8 @@ def test_live_tests_are_skipped_without_live(pytester):
 
 def _inner(pytester, **env):
     pytester.makeconftest((ROOT / "tests" / "conftest.py").read_text(encoding="utf-8"))
-    (pytester.path / "sandbox.py").write_text((ROOT / "tests" / "sandbox.py").read_text(encoding="utf-8"),
-                                              encoding="utf-8")
+    for name in ("sandbox.py", "browser_console.py"):
+        (pytester.path / name).write_text((ROOT / "tests" / name).read_text(encoding="utf-8"), encoding="utf-8")
     mp = pytest.MonkeyPatch()
     for k, v in {**env, "PYTHONPATH": os.pathsep.join([str(ROOT / "src"), str(pytester.path)])}.items():
         mp.setenv(k, v)
