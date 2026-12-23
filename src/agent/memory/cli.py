@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 
+def _print_other(ctx, tier: str, console) -> None:
+    for line in ctx.memory.other_lines(tier):
+        console.print(f"  not a memory line, but the model reads it: {line}", markup=False)
+
+
 def cmd_memory(ctx, args, console) -> int:
     from .store import INTACT, MemoryChangedOutside, MemoryStore, check_fingerprint, forget, record_fingerprint
 
@@ -20,6 +25,7 @@ def cmd_memory(ctx, args, console) -> int:
         for tier in sorted(MemoryStore.FILES):
             for e in ctx.memory.entries(tier):
                 console.print(f"  [dim][{e.taint.value}][/dim] {e.text}")
+            _print_other(ctx, tier, console)
         fp = record_fingerprint(ctx.memory)
         console.print(f"[green]accepted[/green] (was {before}) {fp[:16]}")
         return 0
@@ -42,6 +48,7 @@ def cmd_memory(ctx, args, console) -> int:
                       f"{chars}/{ctx.memory.cap(tier)} chars")
         for e in entries:
             console.print(f"  [dim][{e.taint.value}][/dim] {e.text}")
+        _print_other(ctx, tier, console)
     console.print(f"[dim]{ctx.memory.root}[/dim]")
     return 0
 

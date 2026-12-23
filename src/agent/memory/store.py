@@ -75,6 +75,9 @@ class MemoryStore:
     def entries(self, tier: str) -> list[MemoryEntry]:
         return _parse(self.read_raw(tier))
 
+    def other_lines(self, tier: str) -> list[str]:
+        return [ln.strip() for ln in self.read_raw(tier).splitlines() if ln.strip() and not _parse(ln)]
+
     def lock(self) -> RunLock:
         return RunLock(self.root.with_name(self.root.name + ".lock"), label="memory", wait_s=10)
 
@@ -176,7 +179,7 @@ def forget(store: MemoryStore, text: str) -> list[str]:
                 store.path(tier).write_text(_render([e for e in entries if e not in gone]),
                                             encoding="utf-8")
                 removed += [f"{tier}: {e.text}" for e in gone]
-        if removed and (accepted or not any(store.entries(t) for t in store.FILES)):
+        if removed and (accepted or not any(store.read_raw(t).strip() for t in store.FILES)):
             _bless(store)
     return removed
 

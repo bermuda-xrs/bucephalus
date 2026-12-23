@@ -2055,7 +2055,8 @@ const PANES = {
       ${m.tiers.map(t => `<h4>${esc(t.file)}, ${t.chars} of ${t.cap} characters</h4>
         ${t.entries.map(e => `<div class="entry"><span class="taint">${esc(e.taint)}</span> ${esc(e.text)}
           <button class="quiet" data-action="forgetMemory" ${args(e.text)}>Forget</button></div>`).join("")
-          || '<div class="empty">Empty.</div>'}`).join("")}
+          || (t.other.length ? "" : '<div class="empty">Empty.</div>')}${t.other.map(x => `<div class="entry">
+          <span class="taint">not a memory line, but the model reads it</span> ${esc(x)}</div>`).join("")}`).join("")}
       <h4>Accept what is here</h4><p class="note">Same as <code>bucephalus memory --accept</code>. Forget removes a
       line. It does not accept the others.</p>
       <button class="btn" data-action="acceptMemory">Accept this memory</button>`;

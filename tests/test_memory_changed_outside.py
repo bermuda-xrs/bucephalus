@@ -73,6 +73,17 @@ def test_forgetting_one_line_does_not_accept_the_others(changed):
     assert check_fingerprint(changed.memory) == TAMPERED
 
 
+def test_text_that_is_not_a_memory_line_still_waits_and_is_shown(changed):
+    from agent.control import panels
+
+    changed.memory.path("user").write_text("free text nobody here wrote\n", encoding="utf-8")
+    assert _memory(changed, "--forget", "a line nobody")[0] == 0
+    assert check_fingerprint(changed.memory) == TAMPERED
+    assert "free text nobody here wrote" in _memory(changed)[1]
+    assert {t["tier"]: t["other"] for t in panels.memory(changed)["tiers"]} == {"user": ["free text nobody here wrote"], "memory": []}
+    assert "free text nobody here wrote" in _memory(changed, "--accept")[1]
+
+
 def test_the_console_says_when_memory_still_waits_after_forgetting(changed):
     from fastapi.testclient import TestClient
 
