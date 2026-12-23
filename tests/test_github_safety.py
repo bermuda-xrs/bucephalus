@@ -191,11 +191,28 @@ def test_an_approved_push_that_fails_is_kept_and_made_later(ctx, repo, gh, watch
     for ahead in (130, 400):
         monkeypatch.setattr(runner.time, "time", lambda ahead=ahead: now + ahead)
         runner.run_pending(ctx, gh.client)
-    assert len(gh("pr", "list")) == n + 2 and len(trouble(ctx)) == 1, "the user is told once"
+    assert len(gh("pr", "list")) == n + 2 and [f"retry {i} of 3" in t for i, t in enumerate(trouble(ctx), 1)] == [True] * 3, "told at every retry"
     gh.set()
     out = runner.run_pending(ctx, gh.client, hurry=True)
     assert out[0]["pushed"] == "https://github.example/o/r/pull/8" and consumed(ctx, aid)
     assert runner.run_pending(ctx, gh.client) == [] and len(gh("pr", "create")) == 1
+
+
+@pytest.mark.parametrize("limit", [0, 2])
+def test_an_approved_push_is_retried_up_to_the_users_limit_then_asked_again(ctx, repo, gh, watchers, limit):
+    ctx.config.limits.max_retries = limit
+    t, aid = approved_push(ctx, repo, gh)
+    gh.set(down=True)
+    for _ in range(limit):
+        runner.run_pending(ctx, gh.client, hurry=True)
+        assert not consumed(ctx, aid)
+    out = runner.run_pending(ctx, gh.client, hurry=True)[0]
+    assert consumed(ctx, aid) and "not tried again" in trouble(ctx)[-1]
+    n = len(gh("pr", "list"))
+    assert runner.run_pending(ctx, gh.client, hurry=True) == [] and len(gh("pr", "list")) == n
+    gh.set()
+    ctx.resolve_approval(out["approval_id"], True)
+    assert runner.run_pending(ctx, gh.client)[0]["pushed"]
 
 
 def test_a_push_refused_for_good_uses_the_approval_and_tells_the_user(ctx, repo, gh, watchers):

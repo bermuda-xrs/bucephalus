@@ -3,7 +3,7 @@
 - Only a pull request from our own repository is updated, offered for merge or merged. The address stored for the task is
   used first, and the branch name only after that. Every `gh` call of a push names the repository of the remote.
 - The checks on `.github` look at the old and the new place of a moved file, at the push and at the merge.
-- An approved push stays approved until it worked. A failure is told once and tried again with growing waits. When a run
+- An approved push stays approved until it worked. You are told of every retry, up to `limits.max_retries`, then you are asked again. When a run
   stopped in the middle, so nobody knows whether the push happened, you are asked again. An approved merge is kept while
   GitHub cannot be read. An automatic push that fails becomes a question instead of being lost.
 - `bucephalus github poll` keeps running after an error. A repository that cannot be read waits by itself, with growing

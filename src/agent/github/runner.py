@@ -216,6 +216,8 @@ def run_pending(ctx, gh: Gh, run_isolated: repair.RunIsolated | None = None,
 
 
 def _approved(ctx, a, what: str, hurry: bool, act) -> dict:
+    from .. import schedule as sched
+
     tried = ctx.log.events(a.task_id, "retry.started", match={"approval_id": a.id})
     if tried and not hurry and (left := tried[-1]["created_at"] + grown(len(tried)) - time.time()) > 0:
         return {f"{what}_waits": round(left)}
@@ -223,11 +225,20 @@ def _approved(ctx, a, what: str, hurry: bool, act) -> dict:
         out = act()
     except FAILS as e:
         why = plain(str(e) or type(e).__name__, 300)
-        text = f"The approved {what} of bucephalus/{a.task_id} did not work yet: {why}. Your approval is kept, and it is tried again with growing waits"
-        ctx.log.append(a.task_id, "retry.started", {"what": f"The approved {what}", "retry": len(tried) + 1,
-                                                    "approval_id": a.id, "why": why, "text": text})
-        if not tried:
+        n, limit = len(tried) + 1, ctx.config.limits.max_retries
+        name = f"The approved {what} of bucephalus/{a.task_id}"
+        if n > limit:
+            text = f"{name} was not tried again: {why}. You are asked again; raise limits.max_retries to allow more retries"
+            ctx.log.append(a.task_id, "retry.stopped", {"what": f"The approved {what}", "approval_id": a.id, "why": why, "text": text})
             notice(ctx, a.task_id, "github.trouble", {"text": text})
+            aid = ask(ctx.conn, a.task_id, a.question, a.args, f"{what} bucephalus/{a.task_id} at {str(a.args.get('head'))[:12]}",
+                      f"the approved {what} failed {n} time{'s' if n > 1 else ''}: {why}", asker="harness")
+            consume(ctx.conn, ctx.log, a, "approved")
+            return {f"{what}_failed": why, "approval_id": aid, "notification": sched.notify_parked(ctx, a.task_id, aid)}
+        text = f"{name} is being tried again, retry {n} of {limit}, in {round(grown(n) / 60)} minutes: {why}. Your approval is kept"
+        ctx.log.append(a.task_id, "retry.started", {"what": f"The approved {what}", "retry": n, "max": limit,
+                                                    "approval_id": a.id, "why": why, "text": text})
+        notice(ctx, a.task_id, "github.trouble", {"text": text})
         return {f"{what}_failed": why}
     if f"{what}_waits" in out:
         return out
