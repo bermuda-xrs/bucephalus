@@ -55,10 +55,13 @@ def cmd_verify(ctx, args, console) -> int:
 
 
 def cmd_monitor(ctx, args, console) -> int:
-    from .monitor import run_monitor
+    from .monitor import UNKNOWN, run_monitor
 
     n = run_monitor(ctx, args.task_id)
-    console.print(f"{n} finding(s) written to monitor_flags (agent never sees them)")
+    unread = [f for f in monitor_flags(ctx.conn, args.task_id)[:n] if f["severity"] == UNKNOWN]
+    console.print(f"{n - len(unread)} finding(s) written to monitor_flags (agent never sees them)")
+    for f in unread:
+        console.print(f"result unknown: {f['finding']}", markup=False)
     return 0
 
 
