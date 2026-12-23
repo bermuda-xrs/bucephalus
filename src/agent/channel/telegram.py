@@ -31,6 +31,9 @@ class Transport(Protocol):
     def answer_callback(self, callback_id: str, text: str) -> dict: ...
 
 
+MAX_MESSAGE = 4000  # HttpTransport cuts a longer one
+
+
 class HttpTransport:
     def __init__(self, token: str, base: str = API):
         if not token:
@@ -278,17 +281,14 @@ class TelegramBot:
         pending = [a for a in self.ctx.pending_approvals(task_id)
                    if a["id"] == approval_id]
         p = pending[0] if pending else {"tool": "?", "preview": "", "reason": ""}
-        self.tx.send_message(
-            chat,
-            f"approval needed for {task_id}\n"
-            f"tool: {p['tool']}\n"
-            f"{p['preview']}\n"
-            f"why: {p['reason']}",
-            buttons=[[
-                {"text": "approve", "callback_data": f"approve:{approval_id}"},
-                {"text": "deny", "callback_data": f"deny:{approval_id}"},
-            ]],
-        )
+        text = f"approval needed for {task_id}\ntool: {p['tool']}\n{p['preview']}\nwhy: {p['reason']}"
+        buttons = [{"text": "deny", "callback_data": f"deny:{approval_id}"}]
+        if len(text) > MAX_MESSAGE:
+            text = (f"approval needed for {task_id}\ntool: {p['tool']}\nwhy: {p['reason']}\n\nIt is too long to show here. "
+                    "Read it and decide in the console or with `bucephalus approvals`.")
+        else:
+            buttons.insert(0, {"text": "approve", "callback_data": f"approve:{approval_id}"})
+        self.tx.send_message(chat, text, buttons=[buttons])
 
     def _handle_callback(self, cb: dict) -> dict:
         sender = (cb.get("from") or {}).get("id", "")

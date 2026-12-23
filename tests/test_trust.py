@@ -650,3 +650,44 @@ def _again(ctx, task):
 
     set_status(ctx.conn, ctx.log, task, TaskStatus.PAUSED, "test")
     return task.id
+
+
+FILLER = "".join(f"line_{i} = {i}\n" for i in range(600))
+
+
+def test_a_copy_is_shown_whole_with_its_place_first(ctx, read):
+    d = read("write_file", content=LOAD + FILLER + "the_end = \u202e1\n", path="work/b.py")
+    assert d.verdict == "needs_approval" and "path: work/b.py" in d.preview.split("\n")[1]
+    assert LOAD in d.preview and "line_599 = 599" in d.preview and "the_end = \\u202e1" in d.preview
+
+
+def test_a_copy_too_long_to_show_is_refused_with_the_way_out(ctx, read):
+    d = read("write_file", content=LOAD + FILLER * 5, path="work/b.py")
+    assert d.verdict == "deny" and "smaller" in d.reason
+
+
+def _parked(ctx, read, content):
+    ctx.backends["cloud"].queue(act("write_file", path="work/b.py", content=content))
+    return run_task(ctx, _again(ctx, read.task)).approval_id
+
+
+def test_telegram_offers_no_approve_button_for_what_it_cannot_show(ctx, read, monkeypatch):
+    from agent.channel.telegram import FakeTransport, TelegramBot
+
+    bot = TelegramBot(ctx, transport=FakeTransport())
+    monkeypatch.setattr(bot, "_chat", lambda task_id: 7)
+    bot._ask(read.task.id, _parked(ctx, read, LOAD + FILLER))
+    sent = bot.tx.sent[-1]
+    assert [b["text"] for b in sent["buttons"][0]] == ["deny"] and "bucephalus approvals" in sent["text"]
+
+
+def test_the_command_line_shows_the_whole_copy(ctx, read, capsys):
+    from types import SimpleNamespace
+
+    from rich.console import Console
+
+    from agent.cli import cmd_approvals
+
+    _parked(ctx, read, LOAD + FILLER)
+    cmd_approvals(ctx, SimpleNamespace(decide=None, yes=False), Console(width=200))
+    assert "line_599 = 599" in capsys.readouterr().out

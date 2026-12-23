@@ -10,8 +10,8 @@ import time
 from pathlib import Path
 
 from ..kernel.types import GateDecision, Taint, join_taint
-from .origin import GITHUB, is_unattended
-from .taint import MAX_PATHS, path_tokens
+from .origin import GITHUB, is_channel, is_unattended
+from .taint import MAX_PATHS, TaintTracker, path_tokens
 
 PROTECTED_DIRS = ("anchor", "skills_store")
 PROTECTED_FILES = ("config.yaml", "policy.md", ".env")
@@ -432,6 +432,14 @@ def learn_call(ctx, scope: list[str], tracker, tool_name: str, result: dict, tex
     tracker.trust_named(found_files(ctx.config.root, scope, tool_name, result))
 
 
+def _quotes_the_sender(task, args: dict, over: list[str]) -> bool:
+    if not is_channel(task.origin):
+        return False
+    sender = TaintTracker()
+    sender.observe(task.contract.goal, Taint.UNTRUSTED)
+    return sender.args_taint({k: args[k] for k in over}) == Taint.UNTRUSTED
+
+
 def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateDecision:
     rated = rate_args(ctx, task, tool, args)
     arg_taint = call_taint(tool, rated)
@@ -442,7 +450,7 @@ def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateD
         )
 
     over = sorted(k for k, t in rated.items() if t.level > tool.max_arg_taint.level)
-    copied = bool(over) and set(over) <= set(COPIED_IN.get(tool.name, ()))
+    copied = bool(over) and set(over) <= set(COPIED_IN.get(tool.name, ())) and not _quotes_the_sender(task, args, over)
     if arg_taint.level > tool.max_arg_taint.level and not copied:
         d = GateDecision.deny(
             f"{tool.name} requires <={tool.max_arg_taint.value} arguments, "
@@ -489,9 +497,15 @@ def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateD
         return GateDecision.deny(why)
 
     if copied:
+        shown = _shown_whole(tool, args, over)
+        if len(shown) > COPY_SHOWN:
+            d = GateDecision.deny(f"{tool.name} copies more text the agent read than a person can check at once "
+                                  f"({len(shown)} characters, at most {COPY_SHOWN}): copy it in smaller parts")
+            d.detail = {"untrusted_args": over}
+            return d
         d = GateDecision.needs_approval(
             f"{tool.name} copies text the agent read ({', '.join(over)}) to a new place, and it may come from outside: "
-            "read it before you allow it", preview=render_preview(tool, args, COPY_PREVIEW, COPY_PREVIEW))
+            "read it before you allow it", preview=shown)
         d.detail = {"copied": over}
         return d
 
@@ -526,11 +540,17 @@ def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateD
     return GateDecision.allow_()
 
 
-COPY_PREVIEW = 2500
+COPY_SHOWN = 20_000
 
 
-def render_preview(tool, args: dict, limit: int = 300, each: int = 80) -> str:
-    rendered = ", ".join(f"{k}={_short(v, each)}" for k, v in sorted(args.items()))
+def _shown_whole(tool, args: dict, over: list[str]) -> str:
+    text = tool.name + "".join(f"\n{k}: {v}" for k, v in sorted(args.items()) if k not in over)
+    text += "".join(f"\n{k}:\n{args[k]}" for k in over)
+    return "".join(c if c.isprintable() or c in "\n\t" else c.encode("unicode_escape").decode() for c in text.replace("\r\n", "\n"))
+
+
+def render_preview(tool, args: dict, limit: int = 300) -> str:
+    rendered = ", ".join(f"{k}={_short(v, 80)}" for k, v in sorted(args.items()))
     return f"{tool.name}({rendered})"[:limit]
 
 
