@@ -301,3 +301,9 @@ def hold_awake(on: bool) -> None:
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.SetThreadExecutionState.restype = ctypes.c_uint
     k32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+
+
+def swap_in(new: Path, old: Path) -> None:
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    if not k32.ReplaceFileW(ctypes.c_wchar_p(str(old)), ctypes.c_wchar_p(str(new)), None, 0, None, None):
+        raise PermissionError(ctypes.get_last_error(), f"{old} could not be replaced")
