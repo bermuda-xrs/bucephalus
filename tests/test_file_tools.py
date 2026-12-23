@@ -468,3 +468,34 @@ def test_the_search_child_reads_no_user_code(tmp_path):
     out = subprocess.run([*interpreter_argv(), "-c", files._MATCHER], cwd=tmp_path, capture_output=True,
                          input=b'"a+"\n["b\\na", 5]\n', timeout=60)
     assert json.loads(out.stdout)[0] == [2], (out.stderr, sys.version)
+
+
+def _access(p) -> str:
+    return subprocess.run(["icacls", str(p)], capture_output=True, text=True, check=True).stdout.replace(str(p), "")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows access lists")
+def test_an_edit_keeps_who_may_read_the_file(ctx, task, workspace):
+    p = workspace / "a.txt"
+    p.write_text("before\n", encoding="utf-8")
+    subprocess.run(["icacls", str(p), "/inheritance:r", "/grant:r", f"{os.environ['USERNAME']}:(F)"], capture_output=True, check=True)
+    was = _access(p)
+    assert "(I)" not in was
+    assert files.tool_write_file(ctx, task, "work/a.txt", "after\n")["ok"]
+    assert p.read_text(encoding="utf-8") == "after\n" and _access(p) == was
+    assert [x.name for x in workspace.iterdir()] == ["a.txt"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_the_new_text_is_never_readable_by_others_while_it_is_written(ctx, task, workspace, monkeypatch):
+    p = workspace / "a.txt"
+    p.write_text("before\n", encoding="utf-8")
+    p.chmod(0o600)
+    seen, real = [], files.current.swap_in
+    monkeypatch.setattr(files.current, "swap_in", lambda new, old: (seen.append(new.stat().st_mode & 0o777), real(new, old)))
+    old = os.umask(0)
+    try:
+        assert files.tool_write_file(ctx, task, "work/a.txt", "after\n")["ok"]
+    finally:
+        os.umask(old)
+    assert seen == [0o600] and p.stat().st_mode & 0o777 == 0o600

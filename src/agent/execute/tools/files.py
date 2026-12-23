@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import threading
 import uuid
@@ -61,12 +60,14 @@ def _save(p: Path, text: str) -> int:
         open(p, "r+b").close()  # on POSIX a replace would succeed over a read-only file
     tmp = p.with_name(f".{uuid.uuid4().hex}.part")
     try:
-        with open(tmp, "xb") as fh:
+        # private until it has the old file's access rights
+        with open(tmp, "xb", opener=(lambda f, flags: os.open(f, flags, 0o600)) if existed else None) as fh:
             fh.write(data)
         if existed:
-            shutil.copymode(p, tmp)
-        os.replace(tmp, p)
-    except PermissionError:  # the folder takes no new file, or on Windows another program has this one open
+            current.swap_in(tmp, p)
+        else:
+            os.replace(tmp, p)
+    except PermissionError:  # no new file allowed here, another program has it open, or its access rights would be lost
         if not existed:
             raise
         with open(p, "r+b") as fh:
