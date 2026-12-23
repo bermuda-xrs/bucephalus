@@ -316,7 +316,7 @@ OFF = 'lint.ignore = ["ALL"]\n'
 
 @pytest.mark.parametrize("name,text", [
     ("ruff.toml", OFF), (".ruff.toml", OFF), ("pyproject.toml", "[tool.ruff]\n" + OFF),
-    ("deep/ruff.toml", OFF), ("ruff.toml", 'exclude = ["m.py"]\n'), (".ignore", "m.py\n"), (".gitignore", "m.py\n"),
+    ("deep/ruff.toml", OFF), ("ruff.toml", 'exclude = ["m.py"]\n'), (".ignore", "m.py\n"), (".gitignore", "m.py\n"), (".GitIgnore", "m.py\n"),
     (".git/info/exclude", "m.py\n")])
 def test_lint_settings_in_the_tasks_own_folder_are_not_obeyed(lint, name, text):
     r = lint({"work/ok.py": "X = 1\n", "work/deep/m.py": UNUSED, f"work/{name}": text})

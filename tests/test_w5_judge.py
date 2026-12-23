@@ -266,6 +266,35 @@ def test_a_new_file_is_shown_when_the_project_is_a_folder_inside_a_repository(ct
 
 
 @needs_git
+def test_a_new_file_git_ignores_is_named(ctx, task, repo):
+    (repo / ".gitignore").write_text("quiet*\n", encoding="utf-8")
+    (repo / "quiet.py").write_text("HIDDEN_TEXT = 1\n", encoding="utf-8")
+    (repo / "quiet_dir").mkdir()
+    (repo / "quiet_dir" / "x.py").write_text("HIDDEN_TEXT = 1\n", encoding="utf-8")
+    diff = _judged_on(ctx, task)
+    assert "ignored by git, not shown: work/quiet.py, work/quiet_dir/" in diff and "HIDDEN_TEXT" not in diff
+
+
+@needs_git
+def test_a_changed_file_with_a_secret_name_is_named_but_not_shown(ctx, task, repo):
+    (repo / ".env").write_text("KEY=before\n", encoding="utf-8")
+    _git(ctx.config.root, "add", "-f", "work")
+    _git(ctx.config.root, "commit", "-q", "-m", "a tracked secret")
+    (repo / ".env").write_text("KEY=HIDDEN-VALUE\n", encoding="utf-8")
+    (repo / "old.txt").write_text("after\n", encoding="utf-8")
+    diff = _judged_on(ctx, task)
+    assert "+after" in diff and "HIDDEN-VALUE" not in diff and "KEY=" not in diff
+    assert "work/.env\nchanged, not shown" in diff
+
+
+@needs_git
+def test_a_long_diff_says_that_it_was_cut(ctx, task, repo):
+    (repo / "old.txt").write_text("".join(f"line {i}\n" for i in range(3000)), encoding="utf-8")
+    diff = _judged_on(ctx, task)
+    assert "+line 2999" in diff and diff.startswith("[cut here: the first ") and len(diff) < 7000
+
+
+@needs_git
 def test_a_folder_without_git_still_has_no_diff(ctx, task, workspace):
     (workspace / "new.txt").write_text("fresh\n", encoding="utf-8")
     assert _judged_on(ctx, task) == "none\n"

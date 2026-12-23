@@ -27,6 +27,7 @@ JUDGE_SCHEMA = {"type": "object", "required": ["verdict", "reasons"], "propertie
         "check": {"type": "string", "maxLength": 200}, "why": {"type": "string", "maxLength": 400}}}}}}
 _THINK = re.compile(r"<(think|thinking|reasoning)>.*?</\1>", re.S | re.I)
 _FENCE = re.compile(r"```\w*\s*(.*?)\s*```", re.S)
+DIFF_CHARS = 6000
 NEW_FILE_CHARS = 3000
 NEW_FILES_CHARS = 6000
 NEW_NAMES = 50
@@ -50,19 +51,27 @@ def _new_file(path: Path, name: str, hidden: bool) -> str:
     return f"{head}\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1,{len(lines)} @@" + "".join(f"\n+{x}" for x in lines) + cut
 
 
-def _new_files(ctx, task, top: Path, root: str, scope: list[str]) -> str:
-    listed = git(root, "ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", *scope).stdout
-    names, state = [n for n in listed.split("\0") if n], task_state_paths(ctx, task)
-    out, left = [], NEW_FILES_CHARS
+def _names(root: str, *args: str) -> list[str]:
+    return [n for n in git(root, *args).stdout.split("\0") if n]
+
+
+def _listed(what: str, names: list[str]) -> str:
+    return (f"{what}: " + ", ".join(n[:200] for n in names[:NEW_NAMES])
+            + (f" and {len(names) - NEW_NAMES} more new files" if len(names) > NEW_NAMES else ""))
+
+
+def _new_files(root: str, top: Path, scope: list[str], hidden) -> list[str]:
+    listing = ("ls-files", "--others", "--exclude-standard", "--full-name", "-z")
+    names, out, left = _names(root, *listing, "--", *scope), [], NEW_FILES_CHARS
     while names and left > 0:
-        path = top / names[0]
-        secret = _SECRET.match(path.name) and path.name not in _NOT_SECRET
-        out.append(_new_file(path, names.pop(0), bool(secret) or is_protected(str(path), root, state)))
+        name = names.pop(0)
+        out.append(_new_file(top / name, name, hidden(name)))
         left -= len(out[-1])
     if names:
-        out.append("new files, not shown for length: " + ", ".join(n[:200] for n in names[:NEW_NAMES])
-                   + (f" and {len(names) - NEW_NAMES} more new files" if len(names) > NEW_NAMES else ""))
-    return "\n".join(out)
+        out.append(_listed("new files, not shown for length", names))
+    if ignored := _names(root, *listing, "--ignored", "--directory", "--", *scope):  # the task can write ignore rules
+        out.append(_listed("ignored by git, not shown", ignored))
+    return out
 
 
 def _diff(ctx, task, root: str, scope: list[str]) -> str:
@@ -70,9 +79,20 @@ def _diff(ctx, task, root: str, scope: list[str]) -> str:
         top = toplevel(root)
         if top is None:
             return ""
+        state = task_state_paths(ctx, task)
+
+        def hidden(name: str) -> bool:
+            base = Path(name).name
+            return bool(_SECRET.match(base) and base not in _NOT_SECRET) or is_protected(str(top / name), root, state)
+
         # the helper drops the user's autocrlf, so a CRLF checkout would show every line as changed
-        changed = git(root, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-cr-at-eol", "--", *scope)
-        return changed.stdout[-6000:] + _new_files(ctx, task, top, root, scope)
+        diff = ("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-cr-at-eol")
+        kept_back = [n for n in _names(root, *diff, "--name-only", "-z", "--", *scope) if hidden(n)]
+        text = git(root, *diff, "--", *scope, *(f":(exclude,top,literal){n}" for n in kept_back)).stdout
+        cut = f"[cut here: the first {len(text) - DIFF_CHARS} characters of the diff]\n" if len(text) > DIFF_CHARS else ""
+        return cut + text[-DIFF_CHARS:] + "\n".join(
+            [f"diff --git a/{n} b/{n}\nchanged, not shown: protected, or a secret by its name" for n in kept_back]
+            + _new_files(root, top, scope, hidden))
     except (OSError, subprocess.SubprocessError, GitModeError) as e:
         return f"the diff could not be read, so changes may be missing here: {e}"
 

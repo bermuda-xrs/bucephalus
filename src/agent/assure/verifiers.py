@@ -103,7 +103,7 @@ def _ruff_config(writable: list[Path]) -> Path | None:
 
 
 def _has_ignore_files(writable: list[Path]) -> bool:
-    return any(n in (".gitignore", ".ignore", ".git") for w in writable for _, dirs, files in os.walk(w)
+    return any(n.lower() in (".gitignore", ".ignore", ".git") for w in writable for _, dirs, files in os.walk(w)
                for n in (*dirs, *files))
 
 
