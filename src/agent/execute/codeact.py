@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 
-from ..kernel.receipts import execute_once, idempotency_key, rewind_epoch
+from ..kernel.receipts import execute_once, idempotency_key, run_epoch
 from ..security.capabilities import gate_tool_call, render_preview
 from ..security.exposure import ToolNotExposed
 from ..security.exposure import check as exposure_check
@@ -59,7 +59,7 @@ def make_tool_handler(ctx, task, step: int = 0):
                 raise ToolCallDenied(f"a hook configured by the user refused {name}: {why}")
 
         if spec.side_effecting:
-            key = idempotency_key(task.id, step + rewind_epoch(ctx.conn, task.id), name, args)
+            key = idempotency_key(task.id, step + run_epoch(ctx.conn, task.id), name, args)
             ctx.log.append(
                 task.id,
                 "tool.intent",
