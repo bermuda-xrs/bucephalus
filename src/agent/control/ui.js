@@ -512,7 +512,8 @@ async function doRewind(taskId, what) {
   const step = S.rewind && S.rewind.task === taskId ? S.rewind.step : null;
   try {
     const out = await post(`/tasks/${taskId}/rewind`, {what, step: what === "undo" ? null : step});
-    toast(what === "undo" ? "Files put back." : `Rewound to step ${out.step}. Resume to carry on.`);
+    const kept = out.kept.length ? ` Left as they are, too big for a checkpoint: ${out.kept.join(", ")}.` : "";
+    toast((what === "undo" ? "Files put back." : `Rewound to step ${out.step}. Resume to carry on.`) + kept);
     S.rewind = null;
     await afterChange();
   } catch (e) { toast(e.message, true); }
