@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import os
 import platform
 import shutil
@@ -8,7 +9,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from ..paths import sync_root, user_config_dir
+from ..paths import replace_file, sync_root, user_config_dir
 
 STARTED = time.time()
 RESTORE = "bucephalus restore <backup.zip>, with the console stopped; it checks the backup first and keeps what it replaces"
@@ -72,28 +73,52 @@ def find(name: str) -> Path | None:
     return next((backups_dir() / b["name"] for b in listing() if b["name"] == name), None)
 
 
-def backup(ctx) -> dict:
+def _claim(d: Path) -> tuple[Path, Path]:
+    stamp = time.strftime("bucephalus-%Y%m%d-%H%M%S")
+    for n in itertools.count(1):
+        dest = d / (f"{stamp}.zip" if n == 1 else f"{stamp}-{n}.zip")
+        part = dest.with_name(dest.name + ".part")
+        try:
+            os.close(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        except FileExistsError:
+            continue
+        if not dest.exists():
+            return part, dest
+        part.unlink()
+
+
+def _pack(ctx, part: Path) -> None:
     from ..kernel.db import snapshot
 
+    anchor = ctx.config.resolve_state(ctx.config.anchor_path)
+    with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
+        if anchor.is_file():  # before the database: an anchor may lag behind its record, never run ahead of it
+            z.write(anchor, "chain.anchor")
+        z.write(snapshot(ctx.conn, Path(tmp) / "agent.db"), "agent.db")
+        for f in sorted(Path(ctx.memory.root).glob("*")):
+            if f.is_file():
+                z.write(f, f"memory/{f.name}")
+
+
+def backup(ctx) -> dict:
     d = backups_dir()
     if sync_root(d):
         raise SyncedFolder(f"{d} is inside a synced folder; a backup holds your conversations, so keep it off sync. "
                            "Set BUCEPHALUS_CONFIG_DIR to a local folder.")
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(d, 0o700)
-    name = time.strftime("bucephalus-%Y%m%d-%H%M%S.zip")
-    with tempfile.TemporaryDirectory() as tmp:
-        db = snapshot(ctx.conn, Path(tmp) / "agent.db")
-        fd = os.open(d / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-        with os.fdopen(fd, "wb") as fh, zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED) as z:
-            z.write(db, "agent.db")
-            anchor = ctx.config.resolve_state(ctx.config.anchor_path)
-            if anchor.is_file():
-                z.write(anchor, "chain.anchor")
-            for f in sorted(Path(ctx.memory.root).glob("*")):
-                if f.is_file():
-                    z.write(f, f"memory/{f.name}")
-    return {"name": name, "bytes": (d / name).stat().st_size}
+    part, dest = _claim(d)
+    try:
+        for _ in range(2):  # a deletion between the two copies looks like damage; a second try tells them apart
+            _pack(ctx, part)
+            problems = check(part)["problems"]
+            if not problems:
+                break
+        replace_file(part, dest)
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
+    return {"name": dest.name, "bytes": dest.stat().st_size, "problems": problems}
 
 
 def _unpack(zip_path: Path, dest: Path) -> list[str]:

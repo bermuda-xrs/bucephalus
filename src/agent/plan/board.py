@@ -12,6 +12,7 @@ from .. import retries
 from ..kernel.db import chain_lock, transaction
 from ..kernel.events import EventLog
 from ..kernel.integrity import IntegrityError
+from ..paths import replace_file
 
 _PIN = "board.spec_pinned"
 _MOVES = ("board.item_taken", "board.item_renewed", "board.item_returned", "board.item_done", "board.item_blocked",
@@ -47,12 +48,7 @@ def run_dir(ctx, task_id: str) -> Path:
 def _write(p: Path, text: str) -> None:
     tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(text, encoding="utf-8")
-    for attempt in range(60):  # Windows refuses to replace a file that a reader has open
-        try:
-            return os.replace(tmp, p)
-        except PermissionError:
-            time.sleep(min(0.005 * attempt, 0.05))
-    os.replace(tmp, p)
+    replace_file(tmp, p)
 
 
 def _progress(items: list[Item]) -> str:

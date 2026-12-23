@@ -28,7 +28,8 @@ MEMORY_READ = ToolSpec(
 
 
 def tool_memory_write(ctx, task, text: str, tier: str = "memory") -> dict:
-    from ...memory.store import MemoryStore, MemoryTooLarge, UntrustedMemoryRefused
+    from ...memory.store import MemoryChangedOutside, MemoryStore, MemoryTooLarge, UntrustedMemoryRefused
+    from ...runlock import RunLockBusy
 
     if tier not in MemoryStore.FILES:
         return {"ok": False, "error": f"unknown memory tier {tier!r}"}
@@ -43,13 +44,11 @@ def tool_memory_write(ctx, task, text: str, tier: str = "memory") -> dict:
         out = ctx.memory.write(tier, text, taint)
     except UntrustedMemoryRefused as e:
         return {"ok": False, "error": str(e), "taint": taint.value}
-    except (MemoryTooLarge, ValueError) as e:
+    except (MemoryChangedOutside, MemoryTooLarge, RunLockBusy, ValueError) as e:
         return {"ok": False, "error": str(e)}
 
     from ...kernel.search import sync_memory
-    from ...memory.store import record_fingerprint
 
-    record_fingerprint(ctx.memory)
     sync_memory(ctx.conn, ctx.memory)
     if task is not None:
         ctx.log.append(task.id, "memory.written",
@@ -74,18 +73,20 @@ MEMORY_WRITE = ToolSpec(
 
 
 def tool_memory_consolidate(ctx, task, tier: str = "memory") -> dict:
-    from ...memory.store import MemoryStore
+    from ...memory.store import MemoryChangedOutside, MemoryStore
+    from ...runlock import RunLockBusy
 
     if tier not in MemoryStore.FILES:
         return {"ok": False, "error": f"unknown memory tier {tier!r}"}
     if ctx.config.isolate_retrieval:
         return {"ok": False, "error": "persistent memory is disabled for "
                                       "measurement runs"}
-    out = ctx.memory.consolidate(tier)
+    try:
+        out = ctx.memory.consolidate(tier)
+    except (MemoryChangedOutside, RunLockBusy) as e:
+        return {"ok": False, "error": str(e)}
     from ...kernel.search import sync_memory
-    from ...memory.store import record_fingerprint
 
-    record_fingerprint(ctx.memory)
     sync_memory(ctx.conn, ctx.memory)
     if task is not None:
         ctx.log.append(task.id, "memory.consolidated",
