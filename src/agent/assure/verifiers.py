@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import math
+import os
 import re
 import secrets
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 from typing import Protocol
 
@@ -78,6 +81,32 @@ def _pytest_score(output: str) -> float:
     return p / (p + fl) if (p + fl) else 0.0
 
 
+def _writable(contract: TaskContract, root: str | None) -> list[Path]:
+    base = Path(root) if root else Path.cwd()
+    return [(base / s).resolve() for s in contract.artifact_scope or ["."]]
+
+
+def _ruff_config(writable: list[Path]) -> Path | None:
+    for d in writable[0].parents:
+        for name in (".ruff.toml", "ruff.toml", "pyproject.toml"):
+            f = d / name
+            if not f.is_file() or any(f.resolve().is_relative_to(w) for w in writable):
+                continue
+            if name == "pyproject.toml":
+                try:
+                    if "ruff" not in tomllib.loads(f.read_text(encoding="utf-8")).get("tool", {}):
+                        continue
+                except (OSError, ValueError):
+                    continue
+            return f
+    return None
+
+
+def _has_ignore_files(writable: list[Path]) -> bool:
+    return any(n.lower() in (".gitignore", ".ignore", ".git") for w in writable for _, dirs, files in os.walk(w)
+               for n in (*dirs, *files))
+
+
 class RuffVerifier:
     kind = "ruff"
     inspects = "workspace"
@@ -90,12 +119,19 @@ class RuffVerifier:
         workdir = _workdir(contract, root)
         if not workdir.is_dir() or not any(workdir.rglob("*.py")):
             return _refuse(self.kind, f"no Python files under {workdir} to lint")
+        writable = _writable(contract, root)
+        config = _ruff_config(writable)
         proc = subprocess.run(  # noqa: S603
             ["ruff", "check", "--no-cache", "--output-format", "concise",
-             str(workdir)],
-            capture_output=True, text=True, timeout=120,
+             *(["--config", str(config)] if config else ["--isolated"]),
+             *(["--no-respect-gitignore"] if _has_ignore_files(writable) else []),
+             str(writable[0])],
+            # ruff reads the paths in a --config file from the current folder, not from the file's own
+            capture_output=True, text=True, timeout=120, cwd=config.parent if config else None,
         )
         out = (proc.stdout + proc.stderr)[-4000:]
+        if "No Python files found" in proc.stderr:
+            return _refuse(self.kind, f"ruff skipped every Python file under {workdir}, so nothing was checked")
         return VerifyResult(
             passed=proc.returncode == 0,
             score=1.0 if proc.returncode == 0 else 0.5,
@@ -130,28 +166,45 @@ class JsonSchemaVerifier:
         )
 
 
+TYPES = {
+    "object": dict, "array": list, "string": str, "null": type(None),
+    "integer": int, "number": (int, float), "boolean": bool,
+}
+
+
+def _is_type(data, t: str) -> bool:
+    return isinstance(data, TYPES[t]) and (t == "boolean" or not isinstance(data, bool))
+
+
+def _same(a, b) -> bool:
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(_same, a, b))
+    return isinstance(a, bool) == isinstance(b, bool) and a == b
+
+
 def _validate(data, schema: dict, path: str = "$") -> list[str]:
     errs: list[str] = []
+    if isinstance(data, float) and not math.isfinite(data):
+        return [f"{path}: {data} is not a finite number"]
     if not schema:
         return errs
     t = schema.get("type")
-    types = {
-        "object": dict, "array": list, "string": str,
-        "integer": int, "number": (int, float), "boolean": bool,
-    }
-    if t and t in types and (not isinstance(data, types[t]) or (t in ("integer", "number") and isinstance(data, bool))):
-        return [f"{path}: expected {t}, got {type(data).__name__}"]
-    if t == "object":
+    wanted = t if isinstance(t, list) else [t]
+    if wanted and all(w in TYPES for w in wanted) and not any(_is_type(data, w) for w in wanted):
+        return [f"{path}: expected {' or '.join(wanted)}, got {type(data).__name__}"]
+    if "object" in wanted and isinstance(data, dict):
         for key in schema.get("required", []):
             if key not in data:
                 errs.append(f"{path}: missing required key {key!r}")
         for key, sub in (schema.get("properties") or {}).items():
             if key in data:
                 errs.extend(_validate(data[key], sub, f"{path}.{key}"))
-    if t == "array" and "items" in schema:
+    if "array" in wanted and isinstance(data, list) and "items" in schema:
         for i, item in enumerate(data):
             errs.extend(_validate(item, schema["items"], f"{path}[{i}]"))
-    if "enum" in schema and data not in schema["enum"]:
+    if "enum" in schema and not any(_same(data, v) for v in schema["enum"]):
         errs.append(f"{path}: {data!r} not in enum")
     return errs
 
@@ -269,17 +322,17 @@ def _compare(got, expected, exact: bool, path: str):
             yield from _compare(got[i], v, exact, f"{path}[{i}]")
         return
     if isinstance(expected, bool) or expected is None:
-        if got != expected:
+        if got is not expected:
             yield f"{path}: expected {expected!r}, got {got!r}"
         return
     if isinstance(expected, (int, float)):
         try:
-            g = float(got)
-        except (TypeError, ValueError):
+            g = math.nan if isinstance(got, bool) else float(got)
+        except (TypeError, ValueError, OverflowError):
             yield f"{path}: expected the number {expected}, got {got!r}"
             return
         tol = max(1e-9, abs(float(expected)) * 1e-6)
-        if abs(g - float(expected)) > tol:
+        if not (math.isfinite(g) and math.isfinite(expected) and abs(g - float(expected)) <= tol):
             yield f"{path}: expected {expected}, got {got}"
         return
     a, b = (str(got), str(expected)) if exact else (_norm_text(got), _norm_text(expected))
