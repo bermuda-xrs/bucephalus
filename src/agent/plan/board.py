@@ -242,7 +242,7 @@ def _judged_out(ctx, child_id: str) -> str | None:
     if p.get("verifier") != "judge":
         return None
     return ("the judge failed it (reasons held out under measurement)"
-            if getattr(ctx.config, "grader_held_out", False) else str(p.get("detail", ""))[:500])
+            if ctx.config.grader_held_out else str(p.get("detail", ""))[:500])
 
 
 def _work(ctx, child_id: str):

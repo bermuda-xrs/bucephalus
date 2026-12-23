@@ -33,7 +33,7 @@ def task_tree(conn: sqlite3.Connection, task_id: str) -> set[str]:
 
 
 def visible_tasks(ctx, task) -> set[str] | None:
-    if not getattr(ctx.config, "isolate_retrieval", False):
+    if not ctx.config.isolate_retrieval:
         return None
     if task is None:
         return set()
@@ -41,7 +41,7 @@ def visible_tasks(ctx, task) -> set[str] | None:
 
 
 def isolation_state(ctx) -> dict:
-    on = bool(getattr(ctx.config, "isolate_retrieval", False))
+    on = bool(ctx.config.isolate_retrieval)
     return {
         "isolate_retrieval": on,
         "find": "scoped to the task tree" if on else "all sessions",

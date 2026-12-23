@@ -75,11 +75,12 @@ class ToolRegistry:
         lines = [
             t.manual_line() for t in sorted(self._tools.values(), key=lambda t: t.name)
         ]
-        libs = _library_manual() if "run_code" in self._tools else ""
-        if libs:
+        if "run_code" in self._tools:
+            from ..libraries import REGISTRY
+
             lines.append("")
             lines.append("Inside run_code you may also import:")
-            lines.append(libs)
+            lines.append(REGISTRY.manual())
             lines.append(
                 "  Use them for exact arithmetic or unit conversion "
                 "rather than computing it in your head.")
@@ -91,8 +92,8 @@ FAMILIAR = {"run_command": "bash", "read_file": "read", "write_file": "write", "
 
 
 def aliases(ctx) -> dict[str, str]:
-    b = ctx.backends.get("cloud") if hasattr(ctx, "backends") else None
-    if b is None or getattr(b.cfg, "tool_names", "internal") != "familiar":
+    b = ctx.backends.get("cloud")
+    if b is None or b.cfg.tool_names != "familiar":
         return {}
     return {k: v for k, v in FAMILIAR.items() if k in ctx.tools}
 
@@ -101,14 +102,6 @@ def say(ctx, text: str) -> str:
     for name, alias in sorted(aliases(ctx).items(), key=lambda kv: -len(kv[0])):
         text = re.sub(rf"\b{name}\b", alias, text)
     return text
-
-
-def _library_manual() -> str:
-    try:
-        from ..libraries import REGISTRY
-        return REGISTRY.manual()
-    except Exception:  # noqa: BLE001
-        return ""
 
 
 def _s(**props) -> dict:

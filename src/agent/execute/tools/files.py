@@ -37,7 +37,7 @@ def _anchored(text: str) -> str:
 
 
 def hashline(ctx) -> bool:
-    b = ctx.backends.get("cloud") if hasattr(ctx, "backends") else None
+    b = ctx.backends.get("cloud")
     return b is not None and b.cfg.edit_style == "hashline"
 
 
@@ -165,7 +165,7 @@ WRITE_FILE = ToolSpec(
 
 
 def _write_diff(ctx) -> bool:
-    b = ctx.backends.get("cloud") if hasattr(ctx, "backends") else None
+    b = ctx.backends.get("cloud")
     return b is not None and b.cfg.on("write_diff")
 
 

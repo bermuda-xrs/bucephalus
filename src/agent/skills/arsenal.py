@@ -29,7 +29,7 @@ def item_id(code: str) -> str:
 
 
 def isolated(ctx) -> bool:
-    return bool(getattr(ctx.config, "isolate_retrieval", False))
+    return bool(ctx.config.isolate_retrieval)
 
 
 def load(ctx, id: str) -> dict | None:  # noqa: A002

@@ -28,7 +28,7 @@ the next step. If nothing needs keeping, reply with the single word NOTHING.
 
 
 def _flush_memory(ctx, task, builder, prefix: str, entries, step: int, plan):
-    if getattr(ctx.config, "isolate_retrieval", False):
+    if ctx.config.isolate_retrieval:
         return [], {"flush": "skipped", "why": "tier 1 is disabled under isolation"}
     try:
         exposure_check(ctx.tool_policy(task.id), "memory_write")

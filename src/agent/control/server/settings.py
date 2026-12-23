@@ -171,8 +171,7 @@ def register(app: FastAPI, ctx) -> None:
             picked.append((slot, b, m))
         for slot, b, m in picked:
             b.cfg.model = m
-            if hasattr(b, "model"):
-                b.model = m
+            b.model = m
             ctx.config.backends[slot].model = m
         return {"name": name, **p}
 
@@ -184,8 +183,7 @@ def register(app: FastAPI, ctx) -> None:
         if body.model not in local.installed(endpoint):
             raise HTTPException(400, f"{body.model} is not installed on {endpoint}")
         b.cfg.model = body.model
-        if hasattr(b, "model"):
-            b.model = body.model
+        b.model = body.model
         ctx.config.backends[body.slot].model = body.model
         return {"slot": body.slot, "model": body.model}
 

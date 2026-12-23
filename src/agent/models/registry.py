@@ -14,19 +14,19 @@ from .openai_compat import OpenAICompatibleBackend
 
 def build_backend(name: str, cfg: BackendConfig) -> Backend:
     if cfg.kind == "anthropic":
-        return AnthropicBackend(name, cfg)  # type: ignore[return-value]
+        return AnthropicBackend(name, cfg)
     if cfg.kind == "ollama":
-        return OllamaBackend(name, cfg)  # type: ignore[return-value]
+        return OllamaBackend(name, cfg)
     if cfg.kind == "openai":
-        return (ChatGPTBackend if cfg.auth == "siwc" else OpenAICompatibleBackend)(name, cfg)  # type: ignore[return-value]
+        return (ChatGPTBackend if cfg.auth == "siwc" else OpenAICompatibleBackend)(name, cfg)
     if cfg.kind == "claude_cli":
-        return ClaudeCliBackend(name, cfg)  # type: ignore[return-value]
+        return ClaudeCliBackend(name, cfg)
     if cfg.kind == "copilot":
-        return CopilotBackend(name, cfg)  # type: ignore[return-value]
+        return CopilotBackend(name, cfg)
     if cfg.kind == "grok_cli":
-        return GrokCliBackend(name, cfg)  # type: ignore[return-value]
+        return GrokCliBackend(name, cfg)
     if cfg.kind == "mock":
-        return MockBackend(name, cfg)  # type: ignore[return-value]
+        return MockBackend(name, cfg)
     raise ValueError(f"unknown backend kind {cfg.kind!r}")
 
 
