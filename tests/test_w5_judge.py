@@ -258,11 +258,13 @@ def test_the_judge_sees_a_new_file_and_the_index_is_left_alone(ctx, task, repo):
 
 
 @needs_git
-def test_a_new_file_is_shown_when_the_project_is_a_folder_inside_a_repository(ctx, task, workspace):
-    _git(ctx.config.root, "init", "-q", "..")
-    (workspace / "new.txt").write_text("fresh\n", encoding="utf-8")
+def test_a_new_file_is_shown_when_the_project_is_a_folder_inside_a_repository(ctx, task, tmp_path):
+    (tmp_path / "project" / "work").mkdir(parents=True)
+    _git(tmp_path, "init", "-q")
+    ctx.config.root = str(tmp_path / "project")
+    (tmp_path / "project" / "work" / "new.txt").write_text("fresh\n", encoding="utf-8")
     diff = _judged_on(ctx, task)
-    assert "+fresh" in diff and f"+++ b/{ctx.config.resolve('.').name}/work/new.txt" in diff
+    assert "+fresh" in diff and "+++ b/project/work/new.txt" in diff
 
 
 @needs_git
