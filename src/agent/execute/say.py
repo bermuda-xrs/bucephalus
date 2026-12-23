@@ -37,6 +37,7 @@ def take(ctx, task, step: int) -> list[LedgerEntry]:
     for row in rows:
         text = row["payload"]["text"]
         tracker.observe(text, Taint.USER)
+        tracker.own(text)
         e = LedgerEntry.observation("The user says, while you work: " + text, taint=Taint.USER, label="user-message")
         e.pinned = True
         out.append(e)

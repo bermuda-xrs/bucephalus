@@ -277,6 +277,7 @@ def _run_task(ctx, task_id: str, retry: retries.Retry | None = None) -> TaskResu
                 held, why = run_hooks(ctx, task, "stop", answer=answer)
                 if not held:
                     ctx.log.append(task.id, "hook.stop_blocked", {"step": step, "why": why[:300]})
+                    ctx.taint_tracker(task.id).observe(why, Taint.UNTRUSTED)
                     entries.append(LedgerEntry.observation(
                         "A stop hook configured by the user held your answer back:" + chr(10) + why
                         + chr(10) + "Deal with that, then answer again.", taint=Taint.UNTRUSTED, label="hook"))
@@ -285,6 +286,7 @@ def _run_task(ctx, task_id: str, retry: retries.Retry | None = None) -> TaskResu
             if parsed.kind == "final" and backend.cfg.evaluator_pass and not _evaluated(ctx, task):
                 why = _evaluate(ctx, task, backend, parsed, step)
                 if why:
+                    ctx.taint_tracker(task.id).observe(why, Taint.UNTRUSTED)
                     entries.append(LedgerEntry.observation(EVALUATOR_RETURN.format(why=why), taint=Taint.UNTRUSTED,
                                                            label="evaluator"))
                     continue
