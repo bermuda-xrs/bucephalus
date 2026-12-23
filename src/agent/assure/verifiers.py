@@ -390,8 +390,12 @@ class VerifyProgramVerifier:
             if cand.exists():
                 script = cand
         # grader_dir is the user's own, and protected from the task; a verify.py in the task's folders may be the model's
+        # it may import the task's code, so the agent's own state stays out of reach; its own folder does not
         fences = {"allow_programs": True, "allow_reads": True}
-        if script is None:
+        if script is not None:
+            own = script.resolve()
+            fences["protected_paths"] = [p for p in _protected(self.ctx, task) if not own.is_relative_to(p)]
+        else:
             fences = {"protected_paths": _protected(self.ctx, task), **_fences(self.ctx)}
         if script is None:
             for s_ in scope:

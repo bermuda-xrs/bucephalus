@@ -12,7 +12,7 @@ from ..channel.telegram import send_to_allowed
 from ..execute.isolate import IsolatedResult, IsolationUnavailable, run_isolated
 from ..kernel.types import Budget, Taint, TaskStatus, VerifyResult
 from ..security.origin import GITHUB, clamp_budget
-from .checks import FAILED
+from .checks import FAILED, check_runs
 from .notify import insert, plain
 
 LOG_MAX = 20000
@@ -82,11 +82,10 @@ def _failing_checks(ctx, client, repo: str, payload: dict) -> list[dict]:
     sha = str(run.get("head_sha") or "")
     if not SHA.match(sha):
         return []
-    r = ctx.config.github.policy.client(client, repo).api(f"repos/{repo}/commits/{sha}/check-runs")
-    runs = r.data.get("check_runs") if r.status == 200 and isinstance(r.data, dict) else None
+    runs, _ = check_runs(ctx.config.github.policy.client(client, repo), f"repos/{repo}/commits/{sha}/check-runs")
     out, left = [], LOG_MAX
-    for c in runs if isinstance(runs, list) else []:
-        if isinstance(c, dict) and c.get("conclusion") in FAILED and left > 0:
+    for c in runs:
+        if c.get("conclusion") in FAILED and left > 0:
             o = c.get("output") if isinstance(c.get("output"), dict) else {}
             text = "\n".join(str(o.get(k) or "") for k in ("title", "summary", "text")).strip()[:left]
             left -= len(text)
@@ -94,7 +93,7 @@ def _failing_checks(ctx, client, repo: str, payload: dict) -> list[dict]:
     return out
 
 
-def reenter(ctx, client, event: str, delivery: str, payload: dict, repo: str, actor: str, kind: str) -> dict:
+def reenter(ctx, client, event: str, delivery: str, payload: dict, repo: str, actor: str, kind: str, key: str) -> dict:
     from ..control import files
     from ..kernel.asks import withdraw
     from ..kernel.tasks import load_task, reopen
@@ -126,7 +125,7 @@ def reenter(ctx, client, event: str, delivery: str, payload: dict, repo: str, ac
     body = {**payload, "failing_checks": _failing_checks(ctx, client, repo, payload)} if kind == "check_failed" \
         else payload
     raw = json.dumps(body, indent=1, sort_keys=True)
-    rel = f"{task.contract.artifact_scope[0]}/{intake.INBOX}/{delivery}.json".removeprefix("./")
+    rel = intake.inbox_path(ctx, task.contract.artifact_scope[0], delivery)
     files.drop(ctx, task, rel, base64.b64encode(raw.encode()).decode())
     aid = write_artifact(ctx.conn, task.id, "github.event", raw, Taint.UNTRUSTED, {"source": "github"})
     ctx.log.append(task.id, "artifact.written", {"id": aid, "kind": "github.event", "taint": Taint.UNTRUSTED.value})
@@ -134,19 +133,18 @@ def reenter(ctx, client, event: str, delivery: str, payload: dict, repo: str, ac
     number = f["number"] if isinstance(f["number"], int) and not isinstance(f["number"], bool) else "?"
     ctx.log.append(task.id, "github.event", {"actor": actor, "kind": kind, "repo": repo, "event": event,
                                              "number": number, "branch": branch, "delivery": delivery})
-    ctx.conn.execute("UPDATE webhook_deliveries SET task_id=? WHERE hook='github' AND delivery_id=?",
-                     (task.id, delivery))
     if joining:
-        ctx.conn.commit()
+        intake.link(ctx, key, task.id)
         return {"action": "joined", "task_id": task.id, "round": n}
     note = f"[repair round {n + 1}] " + intake.GOALS[kind].format(repo=repo, number=number, branch=branch) \
         + intake.SUFFIX.format(path=rel)
     lim = ctx.config.limits
     withdraw(ctx.conn, task.id, "pr_merge", ("pending", "approved"))
-    reopen(ctx.conn, ctx.log, task, note, clamp_budget(
-        Budget(usd=lim.default_task_budget_usd, seconds=lim.default_task_budget_seconds), lim, GITHUB))
     ctx.log.append(task.id, "github.repair", {"round": n + 1, "kind": kind, "delivery": delivery, "actor": actor,
                                               "branch": branch})
+    reopen(ctx.conn, ctx.log, task, note, clamp_budget(
+        Budget(usd=lim.default_task_budget_usd, seconds=lim.default_task_budget_seconds), lim, GITHUB))
+    intake.link(ctx, key, task.id)
     return {"action": "reopened", "task_id": task.id, "round": n + 1}
 
 

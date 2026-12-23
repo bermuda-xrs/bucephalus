@@ -311,7 +311,9 @@ def _allowed(path, entry=False):
 
 
 def _null(path):
-    return str(path).lower() in (_os.devnull.lower(), "nul", "/dev/null")
+    if _os.name == "nt":
+        return str(path).lower() in (_os.devnull.lower(), "nul", "/dev/null")
+    return str(path) == _os.devnull
 
 
 def _is_protected(path):
@@ -567,6 +569,8 @@ def _audit(event, args):
         _touch(op, path)
     elif event in _FS_EVENTS:
         op = event.split(".", 1)[1]
+        if event == "os.symlink":  # a relative target counts from the folder the link is in
+            args = (_os.path.join(_os.path.dirname(_os.path.abspath(_os.fsdecode(args[1]))), _os.fsdecode(args[0])), *args[1:])
         for i, a in enumerate(args):
             if not isinstance(a, (str, bytes, _os.PathLike)):
                 continue

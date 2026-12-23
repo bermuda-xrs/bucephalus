@@ -41,7 +41,8 @@ class RecGh(ghclient.Gh):
 
     def run(self, *args, stdin=None):
         self.calls.append((args, stdin))
-        out = URL if args[:2] == ("pr", "list") else "false" if args[:1] == ("api",) else ""
+        own = json.dumps([{"url": URL, "isCrossRepository": False}])
+        out = own if args[:2] == ("pr", "list") else "false" if args[:1] == ("api",) else ""
         return subprocess.CompletedProcess(list(args), 0, out, "")
 
     def api(self, path, headers=None):

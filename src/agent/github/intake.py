@@ -6,16 +6,16 @@ import hmac
 import json
 import os
 import re
-import sqlite3
-import subprocess
 import time
+from datetime import datetime
 
 from .. import gitmode
 from ..channel.telegram import record_drop
-from ..kernel.types import Budget, Taint, TaskContract
+from ..kernel.tasks import create_task, load_task, new_task_id, set_status
+from ..kernel.types import Budget, Taint, TaskContract, TaskStatus
 from ..security.origin import GITHUB, clamp_budget
-from .app import AppSetupError
 from .checks import FAILED
+from .client import GitHubUnreachable, limited, remote_repo
 from .notify import notify
 
 LISTS = ("repo", "trigger", "merge")
@@ -27,6 +27,9 @@ NOTIFY_KINDS = frozenset({"assigned", "labelled", "issue", "mention", "comment",
 TASK_BRANCH = re.compile(r"^bucephalus/(t_[0-9a-f]{16})$")
 MAX_PENDING = 5
 INBOX = ".bucephalus-inbox"
+CLAIM, EVENT = "github:claim", "github:event"
+CLAIM_S = 900.0
+SAME_S = 60
 GOALS = {
     "assigned": "Work on GitHub issue {repo}#{number}, which was assigned to you.",
     "labelled": "Work on GitHub issue {repo}#{number}, which was labelled for you.",
@@ -84,6 +87,8 @@ def verify_signature(key: str, body: bytes, header: str) -> bool:
 
 def has_write(client, repo: str, login: str) -> bool:
     r = client.api(f"repos/{repo}/collaborators/{login}/permission")
+    if r.status not in (200, 403, 404) or limited(r):
+        raise GitHubUnreachable(f"GitHub did not say whether {login} can write to {repo} ({r.status or 'no answer'})")
     return r.status == 200 and isinstance(r.data, dict) and r.data.get("permission") in WRITE
 
 
@@ -132,21 +137,93 @@ def _drop(ctx, actor: str, why: str, payload: dict) -> dict:
     return {"action": "dropped", "why": why}
 
 
-def _first(ctx, delivery: str) -> bool:
+def epoch(s) -> float | None:
     try:
-        ctx.conn.execute("INSERT INTO webhook_deliveries(hook, delivery_id, created_at) VALUES ('github',?,?)",
-                         (delivery, time.time()))
-        ctx.conn.commit()
-        return True
-    except sqlite3.IntegrityError:
-        return False
+        return datetime.fromisoformat(str(s).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 
 
-def handle(ctx, client, event: str, delivery: str, payload: dict) -> dict:
+def _span(event: str, delivery: str, p: dict, at: float | None) -> tuple[str, str, str]:
+    repo = str((p.get("repository") or {}).get("full_name") or "").lower()
+    said, number = p.get("comment") or p.get("review") or {}, (p.get("issue") or {}).get("number")
+    if event in ("issue_comment", "pull_request_review", "pull_request_review_comment") and isinstance(said.get("id"), int):
+        key = f"{event}/{repo}/{said['id']}/{p.get('action')}"
+        return key, key, key
+    at = at or epoch((p.get("issue") or {}).get("updated_at"))
+    if event == "issues" and at and isinstance(number, int):
+        # an assignment or a label has no id of its own: the same person, issue and action within a minute is one event
+        key = f"{event}/{repo}/{number}/{p.get('action')}/{_login(p.get('sender'))}@"
+        return tuple(f"{key}{int(t):010d}" for t in (at, at - SAME_S, at + SAME_S))
+    return delivery, delivery, delivery
+
+
+def _claim(ctx, key: str, low: str, high: str) -> tuple[str, str | None]:
+    now = time.time()
+    near = "hook IN (?,?) AND delivery_id BETWEEN ? AND ?"
+    if ctx.conn.execute("INSERT INTO webhook_deliveries(hook, delivery_id, created_at) SELECT ?,?,? WHERE NOT EXISTS "
+                        f"(SELECT 1 FROM webhook_deliveries WHERE {near})",
+                        (CLAIM, key, now, CLAIM, EVENT, low, high)).rowcount == 1:
+        return "claimed", key
+    row = ctx.conn.execute(f"SELECT hook, delivery_id, task_id, created_at FROM webhook_deliveries WHERE {near} "
+                           "ORDER BY hook DESC", (CLAIM, EVENT, low, high)).fetchone()
+    if row is None:
+        return "busy", None
+    hook, held, tid, since = row
+    if hook == EVENT:
+        return "duplicate", held
+    if since > now - CLAIM_S or ctx.conn.execute(
+            "UPDATE webhook_deliveries SET created_at=? WHERE hook=? AND delivery_id=? AND created_at=?",
+            (now, CLAIM, held, since)).rowcount != 1:
+        return "busy", None
+    if tid and ctx.log.has(tid, "task.status_changed"):
+        _settle(ctx, held)
+        return "duplicate", held
+    if tid:
+        _undo(ctx, tid)
+    return "claimed", held
+
+
+def _settle(ctx, key: str) -> None:
+    ctx.conn.execute("UPDATE webhook_deliveries SET hook=? WHERE hook=? AND delivery_id=?", (EVENT, CLAIM, key))
+    ctx.conn.commit()
+
+
+def link(ctx, key: str, task_id: str) -> None:
+    ctx.conn.execute("UPDATE webhook_deliveries SET task_id=? WHERE hook=? AND delivery_id=?", (task_id, CLAIM, key))
+    ctx.conn.commit()
+
+
+def _seen(ctx, delivery: str) -> bool:
+    return ctx.conn.execute("SELECT 1 FROM webhook_deliveries WHERE hook='github' AND delivery_id=?",
+                            (delivery,)).fetchone() is not None
+
+
+def handle(ctx, client, event: str, delivery: str, payload: dict, at: float | None = None) -> dict:
     if not DELIVERY.match(delivery or ""):
         return {"action": "dropped", "why": "bad delivery id"}
-    if not _first(ctx, delivery):
+    if _seen(ctx, delivery):
         return {"action": "duplicate"}
+    state, key = "unhandled", None
+    if classify(event, payload, ctx.config.github) is not None:
+        state, key = _claim(ctx, *_span(event, delivery, payload, at))
+    if state == "busy":
+        return {"action": "busy"}
+    try:
+        out = {"action": "duplicate"} if state == "duplicate" else _handle(ctx, client, event, delivery, payload, key)
+    except Exception:
+        ctx.conn.execute("DELETE FROM webhook_deliveries WHERE hook=? AND delivery_id=?", (CLAIM, key))
+        ctx.conn.commit()
+        raise
+    if state == "claimed":
+        _settle(ctx, key)
+    ctx.conn.execute("INSERT OR IGNORE INTO webhook_deliveries(hook, delivery_id, task_id, created_at) "
+                     "VALUES ('github',?,?,?)", (delivery, out.get("task_id"), time.time()))
+    ctx.conn.commit()
+    return out
+
+
+def _handle(ctx, client, event: str, delivery: str, payload: dict, key: str | None) -> dict:
     cfg = ctx.config.github
     repo = str((payload.get("repository") or {}).get("full_name") or "").lower()
     actor = _login(payload.get("sender"))
@@ -154,22 +231,21 @@ def handle(ctx, client, event: str, delivery: str, payload: dict) -> dict:
         return _drop(ctx, actor, "repo not allowlisted", payload)
     if not LOGIN.match(actor):
         return _drop(ctx, actor, "no valid actor", payload)
-    if cfg.bot and actor == cfg.bot.lower():
-        return _drop(ctx, actor, "own event (the bot)", payload)
     c = classify(event, payload, cfg)
+    bot = {cfg.bot.lower(), f"{cfg.bot.lower()}[bot]"} if cfg.bot else set()
+    if c == ("check_failed", True) and actor in bot | {cfg.me.lower()}:
+        return _start(ctx, client, event, delivery, payload, repo, actor, "check_failed", key)
+    if actor in bot:
+        return _drop(ctx, actor, "own event (the bot)", payload)
     if c is None:
         return _drop(ctx, actor, f"event {event}/{payload.get('action')} is not handled", payload)
     kind, starts = c
     if actor in listed(ctx.conn, "trigger"):
         if not starts:
             return _drop(ctx, actor, f"{kind} starts no task", payload)
-        try:
-            writes = has_write(cfg.policy.client(client, repo), repo, actor)
-        except AppSetupError as e:
-            return _drop(ctx, actor, str(e), payload)
-        if not writes:
+        if not has_write(cfg.policy.client(client, repo), repo, actor):
             return _drop(ctx, actor, "the actor has no write access", payload)
-        return _start(ctx, client, event, delivery, payload, repo, actor, kind)
+        return _start(ctx, client, event, delivery, payload, repo, actor, kind, key)
     if cfg.me and actor == cfg.me.lower():
         return _drop(ctx, actor, "own event", payload)
     if kind not in NOTIFY_KINDS:
@@ -179,21 +255,26 @@ def handle(ctx, client, event: str, delivery: str, payload: dict) -> dict:
     return notify(ctx, repo, kind, actor, _facts(payload))
 
 
-def _checkout(ctx) -> str:
-    try:
-        r = gitmode.git(ctx.config.root, "config", "--get", "remote.origin.url", check=False)
-    except (gitmode.GitModeError, OSError, subprocess.SubprocessError):
-        return ""
-    m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", r.stdout.strip())
-    return m.group(1).lower() if m else ""
+def inbox_path(ctx, scope: str, delivery: str) -> str:
+    path = f"{scope}/{INBOX}/{delivery}.json".removeprefix("./")
+    n = 1
+    while os.path.exists(os.path.join(ctx.config.root, path)):
+        n += 1
+        path = f"{scope}/{INBOX}/{delivery}-{n}.json".removeprefix("./")
+    return path
 
 
-def _start(ctx, client, event: str, delivery: str, payload: dict, repo: str, actor: str, kind: str) -> dict:
-    from ..control import files
-    from ..kernel.tasks import create_task, load_task, new_task_id
-    from ..ledger.artifacts import write_artifact
+def _undo(ctx, tid: str) -> None:
+    if ctx.conn.execute("SELECT 1 FROM tasks WHERE id=?", (tid,)).fetchone():
+        set_status(ctx.conn, ctx.log, load_task(ctx.conn, tid), TaskStatus.FAILED, "github_event_failed")
+    if ctx.config.git_mode and (top := gitmode.toplevel(ctx.config.root)):
+        path = os.path.join(ctx.config.root, gitmode.WORKTREES, tid)
+        gitmode.git(top, "worktree", "remove", "--force", path, check=False)
+        gitmode.git(top, "branch", "-D", f"bucephalus/{tid}", check=False)
 
-    if _checkout(ctx) != repo:
+
+def _start(ctx, client, event: str, delivery: str, payload: dict, repo: str, actor: str, kind: str, key: str) -> dict:
+    if remote_repo(ctx.config.root) != repo:
         return _drop(ctx, actor, f"{repo} is not the checkout at {ctx.config.root}", payload)
     if ctx.conn.execute("SELECT COUNT(*) FROM tasks WHERE origin=? AND status='pending'", (GITHUB,)).fetchone()[0] \
             >= MAX_PENDING:
@@ -201,10 +282,22 @@ def _start(ctx, client, event: str, delivery: str, payload: dict, repo: str, act
     if kind in ("review_comment", "check_failed"):
         from .repair import reenter
 
-        return reenter(ctx, client, event, delivery, payload, repo, actor, kind)
+        return reenter(ctx, client, event, delivery, payload, repo, actor, kind, key)
+    tid = new_task_id()
+    try:
+        return _new_task(ctx, event, delivery, payload, repo, actor, kind, key, tid)
+    except Exception:
+        _undo(ctx, tid)
+        raise
+
+
+def _new_task(ctx, event: str, delivery: str, payload: dict, repo: str, actor: str, kind: str, key: str, tid: str) -> dict:
+    from ..control import files
+    from ..ledger.artifacts import write_artifact
+
     f = _facts(payload)
     number = f["number"] if isinstance(f["number"], int) and not isinstance(f["number"], bool) else "?"
-    tid, scope, worktree = new_task_id(), ctx.config.github.scope, None
+    scope, worktree = ctx.config.github.scope, None
     if ctx.config.git_mode:
         path, rel, ident = gitmode.add_worktree(ctx.config.root, tid, f"bucephalus/{tid}")
         inner = os.path.normpath(os.path.join(rel, scope))
@@ -214,12 +307,13 @@ def _start(ctx, client, event: str, delivery: str, payload: dict, repo: str, act
         if f"{INBOX}/" not in exclude.read_text(encoding="utf-8").splitlines():
             with exclude.open("a", encoding="utf-8") as fh:
                 fh.write(f"{INBOX}/\n")
-    rel_path = f"{scope}/{INBOX}/{delivery}.json".removeprefix("./")
+    rel_path = inbox_path(ctx, scope, delivery)
     goal = GOALS[kind].format(repo=repo, number=number) + SUFFIX.format(path=rel_path)
     lim = ctx.config.limits
     task = create_task(ctx.conn, ctx.log, TaskContract(goal=goal, success_criterion="always_pass", artifact_scope=[scope]),
                        clamp_budget(Budget(usd=lim.default_task_budget_usd, seconds=lim.default_task_budget_seconds),
-                                    lim, GITHUB), task_id=tid, origin=GITHUB)
+                                    lim, GITHUB), task_id=tid, origin=GITHUB, status=TaskStatus.PAUSED)
+    link(ctx, key, tid)
     if worktree is not None:
         ctx.log.append(tid, "git.worktree", worktree)
     ctx.log.append(tid, "github.event", {"actor": actor, "kind": kind, "repo": repo, "event": event,
@@ -228,6 +322,5 @@ def _start(ctx, client, event: str, delivery: str, payload: dict, repo: str, act
     files.drop(ctx, load_task(ctx.conn, tid), rel_path, base64.b64encode(raw.encode()).decode())
     aid = write_artifact(ctx.conn, tid, "github.event", raw, Taint.UNTRUSTED, {"source": "github"})
     ctx.log.append(tid, "artifact.written", {"id": aid, "kind": "github.event", "taint": Taint.UNTRUSTED.value})
-    ctx.conn.execute("UPDATE webhook_deliveries SET task_id=? WHERE hook='github' AND delivery_id=?", (tid, delivery))
-    ctx.conn.commit()
-    return {"action": "task", "task_id": task.id}
+    set_status(ctx.conn, ctx.log, task, TaskStatus.PENDING, "ready")
+    return {"action": "task", "task_id": tid}

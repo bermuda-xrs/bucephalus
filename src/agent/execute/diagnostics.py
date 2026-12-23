@@ -20,7 +20,7 @@ def ruff_command() -> list[str] | None:
     if found:
         return [found]
     if not getattr(sys, "frozen", False) and importlib.util.find_spec("ruff"):
-        return [sys.executable, "-m", "ruff"]
+        return [sys.executable, "-P", "-m", "ruff"]
     return None
 
 

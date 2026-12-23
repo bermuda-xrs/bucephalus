@@ -27,7 +27,8 @@ with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as f:
 if sys.argv[1] == "api":
     sys.exit(1)
 if sys.argv[1:3] == ["pr", "list"]:
-    print(os.environ.get("FAKE_GH_EXISTING", ""))
+    url = os.environ.get("FAKE_GH_EXISTING")
+    print(json.dumps([{"url": url, "isCrossRepository": False}] if url else []))
     sys.exit(0)
 print("https://github.example/o/r/pull/8")
 '''

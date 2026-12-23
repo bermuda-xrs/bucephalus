@@ -169,7 +169,7 @@ def test_polling_and_its_api_calls_use_the_app_token(ctx, github_app, fake_gh):
     intake.allow(ctx.conn, "o/r", "repo")
     runner.Poller(ctx, fake_gh.client).once()
     [call] = fake_gh()
-    assert call["argv"][:3] == ["api", "--include", "repos/o/r/events"] and call["token"] == "ghs_minted1"
+    assert call["argv"][:3] == ["api", "--include", "repos/o/r/events?per_page=100"] and call["token"] == "ghs_minted1"
     assert github_app.mints[0]["body"]["repositories"] == ["r"]
 
 

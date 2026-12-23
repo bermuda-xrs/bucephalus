@@ -32,6 +32,17 @@ def insert(ctx, nid: str, kind: str, detail: dict, at: float, task_id: str | Non
     ctx.conn.commit()
 
 
+def event_trouble(ctx, repo: str, e: Exception) -> None:
+    from ..retries import notice
+
+    repo = plain(repo, 200)
+    if not ctx.conn.execute("SELECT 1 FROM notifications WHERE kind='github.trouble' AND created_at>? "
+                            "AND json_extract(detail_json,'$.repo')=?", (time.time() - 3600, repo)).fetchone():
+        notice(ctx, None, "github.trouble", {"repo": repo, "text": (
+            f"A GitHub event of {repo} was not handled: {plain(str(e) or type(e).__name__)}. If polling is on it is tried "
+            "again; otherwise press Redeliver on the webhook's page")})
+
+
 def notify(ctx, repo: str, kind: str, login: str, f: dict) -> dict:
     now = time.time()
     hour = int(now // 3600) * 3600

@@ -486,3 +486,29 @@ def test_a_program_run_again_after_a_crash_does_not_repeat_its_calls(ctx, task, 
             call("write_file", {"path": "work/f.txt", "content": t})
         n = ctx.conn.execute("SELECT count(*) FROM receipts").fetchone()[0]
         assert n == 3
+
+
+def test_a_link_to_a_relative_target_outside_is_refused(tmp_path):
+    (tmp_path / "work" / "sub").mkdir(parents=True)
+    r = run_sandboxed("import os\ntry:\n    os.symlink('../../../secret.txt', 'work/sub/link')\nexcept OSError as e:\n    print(type(e).__name__, e)",
+                      [str(tmp_path / "work")])
+    assert "outside" in r["stdout"] or "PermissionError" in r["stdout"], r
+
+
+def test_a_users_grader_cannot_reach_the_agents_own_state(ctx, workspace):
+    from agent.assure.verifiers import VerifyProgramVerifier
+    from agent.kernel.tasks import create_task
+    from agent.kernel.types import Budget, TaskContract
+
+    grading = ctx.config.resolve("grading")
+    grading.mkdir()
+    (grading / "key.txt").write_text("42", encoding="utf-8")
+    (workspace / "answer.py").write_text("VALUE = 42\n", encoding="utf-8")
+    db = str(ctx.config.resolve(ctx.config.db_path))
+    (grading / "verify.py").write_text(
+        f"import sys\nsys.path.insert(0, '.')\n\ndef check():\n    try:\n        open({db!r}, 'rb').close()\n        return False, 0.0\n"
+        f"    except PermissionError:\n        pass\n    key = open({str(grading / 'key.txt')!r}).read()\n    from answer import VALUE\n"
+        "    return str(VALUE) == key, 1.0\n", encoding="utf-8")
+    t = create_task(ctx.conn, ctx.log, TaskContract(goal="g", artifact_scope=["work"], grader_dir="grading"), Budget(usd=1, seconds=60))
+    r = VerifyProgramVerifier(ctx).check("", t.contract, root=str(ctx.config.root), task=t)
+    assert r.passed, r.observation
