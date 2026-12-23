@@ -106,7 +106,7 @@ def authenticate(ctx, name: str, secret: str) -> None:
 
 
 def receive_github(ctx, name: str, headers: dict, body: bytes, gh=None) -> dict:
-    from ..github import client, intake
+    from ..github import client, intake, notify
 
     h = {k.lower(): v for k, v in headers.items()}
     row = ctx.conn.execute("SELECT enabled FROM webhooks WHERE name=? AND kind='github'", (name,)).fetchone()
@@ -125,8 +125,12 @@ def receive_github(ctx, name: str, headers: dict, body: bytes, gh=None) -> dict:
         raise Refused(400, "the body is not a JSON object")
     with _LOCK:
         ctx.conn.execute("UPDATE webhooks SET last_fired=? WHERE name=?", (time.time(), name))
-        return intake.handle(ctx, gh or client.Gh(cwd=ctx.config.root), h.get("x-github-event", ""),
-                             h["x-github-delivery"], payload)
+        try:
+            return intake.handle(ctx, gh or client.Gh(cwd=ctx.config.root), h.get("x-github-event", ""),
+                                 h["x-github-delivery"], payload)
+        except Exception as e:  # noqa: BLE001
+            notify.event_trouble(ctx, str((payload.get("repository") or {}).get("full_name") or "?"), e)
+            raise Refused(503, "the event was not handled; deliver it again") from None
 
 
 def receive(ctx, name: str, secret: str, delivery: str, body: bytes) -> dict:
