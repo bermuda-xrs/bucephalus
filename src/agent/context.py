@@ -249,45 +249,69 @@ class AgentContext:
         from .security.origin import policy_for
 
         floor = policy_for(self.task_origin(task_id))
-        extra = self._tool_policy.get(task_id)
+        extra = self._recorded_policy(task_id)
         if extra is None:
             return floor
         return extra.narrowed_by(floor.denied, floor.reason)
 
+    def _recorded_policy(self, task_id: str):
+        from .security.exposure import ToolPolicy
+
+        if task_id not in self._tool_policy and (row := self.log.last(task_id, "tools.restricted")):
+            self._tool_policy[task_id] = ToolPolicy.of(row["payload"])
+        return self._tool_policy.get(task_id)
+
     def restrict_tools(self, task_id: str, policy) -> None:
         from .security.exposure import ToolNotExposed
 
-        current = self._tool_policy.get(task_id)
+        current = self._recorded_policy(task_id)
         if current is not None and not set(current.denied) <= set(policy.denied):
             raise ToolNotExposed(
                 f"refusing to widen the tool policy for {task_id}: "
                 f"{sorted(set(current.denied) - set(policy.denied))} would "
                 "become available again. Policies may only narrow."
             )
+        if policy != current:
+            self.log.append(task_id, "tools.restricted", policy.describe())
         self._tool_policy[task_id] = policy
 
     def taint_tracker(self, task_id: str) -> TaintTracker:
         if task_id not in self._taint:
+            from .kernel.scope import run_root
+            from .security.capabilities import learn_call
             from .security.origin import is_channel
 
             tracker = TaintTracker()
+            contract = self._contract(task_id)
             if is_channel(self.task_origin(task_id)):
-                row = self.conn.execute(
-                    "SELECT contract_json FROM tasks WHERE id=?", (task_id,)
-                ).fetchone()
-                if row:
-                    goal = json.loads(row[0]).get("goal", "")
-                    tracker.observe(goal, Taint.UNTRUSTED)
-            for content, ev_taint, row_taint in self.log.select(
-                "a.content, json_extract(e.payload_json, '$.taint'), a.taint",
+                tracker.observe(contract.get("goal", ""), Taint.UNTRUSTED)
+            else:
+                # only the goal you typed: a child's goal is written by the harness and can quote what a model or a judge said
+                tracker.own(self._contract(run_root(self.conn, task_id)).get("goal", ""))
+            for e in self.log.events(task_id, "human.message"):
+                tracker.own(e["payload"]["text"])
+            receipts = {p.get("key"): p for e in self.log.events(task_id, "tool.receipt") if (p := e["payload"])}
+            for content, taint, key in self.log.select(
+                "a.content, coalesce(json_extract(e.payload_json, '$.taint'), a.taint), json_extract(e.payload_json, '$.key')",
                 "e JOIN artifacts a ON a.id = json_extract(e.payload_json, '$.id') "
                 "WHERE e.task_id = ? AND e.type = 'artifact.written' ORDER BY e.seq",
                 (task_id,),
             ):
-                if (ev_taint or row_taint) == Taint.UNTRUSTED.value:
-                    tracker.observe(content, Taint.UNTRUSTED)
+                r = receipts.pop(key, {}) if key else {}
+                try:
+                    result = json.loads(content) if r else {}
+                except ValueError:
+                    result = {}
+                learn_call(self, contract.get("artifact_scope") or [], tracker, r.get("tool", ""), result, content,
+                           Taint(taint), r.get("paths", ()), r.get("failed_paths", ()))
+            for r in receipts.values():
+                tracker.trust_named(r.get("paths", ()))
             self._taint[task_id] = tracker
         return self._taint[task_id]
+
+    def _contract(self, task_id: str) -> dict:
+        row = self.conn.execute("SELECT contract_json FROM tasks WHERE id=?", (task_id,)).fetchone()
+        return json.loads(row[0]) if row else {}
 
     def baseline_skills(self) -> list[dict]:
         return self.skills.promoted()
@@ -403,14 +427,19 @@ class AgentContext:
     def handle_overflow_by_delegation(self, task, entries: list[LedgerEntry]) -> list[LedgerEntry]:
         from .delegate.contracts import SubtaskPlan, may_delegate
         from .kernel.types import Budget
+        from .ledger.artifacts import remember
         from .ledger.compact import compact
+
+        def keep(e: LedgerEntry) -> str:
+            return remember(self.conn, task.id, e)
 
         bulky = [e for e in entries if e.kind == "observation" and not e.pinned]
         isolated = sum(e.n_tokens for e in bulky)
         sub = SubtaskPlan(
-            goal=f"Extract only what bears on: {task.contract.goal}",
+            goal=(f"Extract only what bears on: {task.contract.goal}\n\nThe material to extract from is stored under these ids. "
+                  "Read each one with expand(id):\n" + "\n".join(dict.fromkeys(map(keep, bulky)))),
             estimated_irrelevant_tokens=isolated,
-            output_schema={"type": "object", "properties": {"findings": {"type": "string"}}},
+            output_schema={"type": "object", "required": ["findings"], "properties": {"findings": {"type": "string"}}},
             success_criterion="json_schema",
             budget=Budget(usd=task.budget.usd,
                           seconds=int(task.budget.remaining_seconds() * 0.3)),
@@ -426,9 +455,7 @@ class AgentContext:
                                  "reason": "compaction ablated (G1 arm)"})
                 return entries
             target = int(self.window_for("cloud") * 0.18)
-            from .ledger.artifacts import remember
-
-            out = compact(entries, target_tokens=target, remember=lambda e: remember(self.conn, task.id, e))
+            out = compact(entries, target_tokens=target, remember=keep)
             out.append(
                 LedgerEntry.note(
                     f"Context exceeded the fill ratio; delegation was refused "
@@ -439,10 +466,16 @@ class AgentContext:
             return out
 
         from .delegate.contracts import run_delegated
+        from .execute.loop.outcome import TaskPaused
 
-        result = run_delegated(self, task, sub)
-        kept = [e for e in entries if e.pinned]
-        kept.append(LedgerEntry.observation(result.render(), taint=Taint.USER, label="delegate"))
+        last = self.log.last(task.id, "delegation.paused", "delegation.closed", "task.rewound")
+        waiting = last["payload"]["child_task_id"] if last and last["type"] == "delegation.paused" else None
+        result = run_delegated(self, task, sub, child_id=waiting)
+        if result.status in ("paused", "lease_lost"):
+            self.log.append(task.id, "delegation.paused", {"child_task_id": result.child_task_id, "status": result.status})
+            raise TaskPaused(result.approval_id, f"its child task {result.child_task_id} is waiting: {result.reason or result.status}")
+        kept = compact(entries, target_tokens=0, remember=keep)
+        kept.append(LedgerEntry.observation(result.render(), taint=result.taint, label="delegate"))
         return kept
 
     def compact_transcript(self, task_id: str, limit: int = 40) -> str:
@@ -456,6 +489,8 @@ class AgentContext:
         lines = []
         for t, p in reversed(rows):
             payload = json.loads(p)
+            payload.pop("paths", None)
+            payload.pop("failed_paths", None)
             if t.startswith("verify."):
                 payload.pop("detail", None)
                 if held_out:
@@ -463,12 +498,12 @@ class AgentContext:
             lines.append(f"{t}: {json.dumps(payload)[:300]}")
         return "\n".join(lines)
 
-    def request_approval(self, task, tool, args: dict, reason: str, step: int) -> str:
+    def request_approval(self, task, tool, args: dict, reason: str, step: int, preview: str | None = None) -> str:
         from .security.capabilities import render_preview
 
         from .kernel.asks import ask
 
-        return ask(self.conn, task.id, tool.name, args, render_preview(tool, args), reason, step=step)
+        return ask(self.conn, task.id, tool.name, args, preview or render_preview(tool, args), reason, step=step)
 
     def pending_approvals(self, task_id: str | None = None) -> list[dict]:
         q = """SELECT id, task_id, step_id, tool, preview, reason, created_at

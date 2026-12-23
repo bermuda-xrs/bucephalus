@@ -5,7 +5,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..kernel.types import Budget, TaskContract
+from ..kernel.types import Budget, Taint, TaskContract, TaskStatus
 from ..security.exposure import child_policy
 
 
@@ -71,6 +71,9 @@ class DelegationResult:
     tokens_used: int
     child_task_id: str = ""
     status: str = ""
+    reason: str = ""
+    approval_id: str | None = None
+    taint: Taint = Taint.USER
 
     def render(self) -> str:
         status = "verified" if self.verified else "UNVERIFIED"
@@ -81,6 +84,9 @@ class DelegationResult:
 
 
 SUMMARY_TOKEN_CAP = 200
+
+
+HEARD = ("hook.ran", "hook.denied", "hook.stop_blocked", "evaluator.returned")
 
 
 def run_delegated(ctx, parent_task, subtask_plan: SubtaskPlan, child_id: str | None = None,
@@ -100,10 +106,20 @@ def run_delegated(ctx, parent_task, subtask_plan: SubtaskPlan, child_id: str | N
     else:
         ctx.restrict_tools(child.id, child_policy(ctx.tool_policy(parent_task.id)))
 
-    result = (run or run_task)(ctx, child.id)
+    result = _ended(ctx, child) or (run or run_task)(ctx, child.id)
     if result.status in ("paused", "lease_lost"):
-        return DelegationResult("", "", False, 0, child.id, result.status)
+        return DelegationResult("", "", False, 0, child.id, result.status, result.reason, result.approval_id)
     return _close_child(ctx, parent_task, child, result)
+
+
+def _ended(ctx, child):
+    from ..execute.loop import TaskResult
+
+    if child.status not in (TaskStatus.DONE, TaskStatus.FAILED, TaskStatus.HALTED):
+        return None
+    row = ctx.conn.execute("SELECT content FROM artifacts WHERE task_id=? AND kind='answer' "
+                           "ORDER BY created_at DESC, rowid DESC LIMIT 1", (child.id,)).fetchone()
+    return TaskResult(child.id, child.status.value, answer=row[0] if row else None)
 
 
 def _open_child(ctx, parent_task, subtask_plan: SubtaskPlan, child_id: str, start: str):
@@ -111,6 +127,7 @@ def _open_child(ctx, parent_task, subtask_plan: SubtaskPlan, child_id: str, star
 
     scope = subtask_plan.artifact_scope or parent_task.contract.artifact_scope
     worktree = None
+    grader, grader_copy = parent_task.contract.grader_dir, None
     if ctx.config.git_mode:
         from ..gitmode import WORKTREES, GitModeError, add_worktree, toplevel
 
@@ -124,11 +141,15 @@ def _open_child(ctx, parent_task, subtask_plan: SubtaskPlan, child_id: str, star
             inner = [os.path.normpath(os.path.join(rel, s)) for s in scope]
             worktree = {"path": str(path), "scopes": inner, "branch": f"bucephalus/{child_id}", "identity": ident}
             scope = [os.path.join(WORKTREES, child_id, s).replace(os.sep, "/") for s in inner]
+            if grader and not os.path.isabs(grader):
+                grader_copy = os.path.normpath(os.path.join(WORKTREES, child_id, rel, grader)).replace(os.sep, "/")
     contract = TaskContract(
         goal=subtask_plan.goal,
         output_schema=subtask_plan.output_schema or {},
         success_criterion=subtask_plan.success_criterion or "always_pass",
         artifact_scope=scope,
+        grader_dir=grader,
+        grader_copy=grader_copy,
     )
     child = create_task(
         ctx.conn, ctx.log, contract, subtask_plan.budget, parent_id=parent_task.id, task_id=child_id
@@ -149,7 +170,6 @@ def _open_child(ctx, parent_task, subtask_plan: SubtaskPlan, child_id: str, star
 
 
 def _close_child(ctx, parent_task, child, result) -> DelegationResult:
-    from ..kernel.types import Taint
     from ..ledger.artifacts import write_artifact
 
     answer_text = (
@@ -157,10 +177,15 @@ def _close_child(ctx, parent_task, child, result) -> DelegationResult:
         if isinstance(result.answer, str)
         else json.dumps(result.answer or {}, indent=2)
     )
+    taint = ctx.taint_tracker(child.id).context_taint
+    if ctx.log.has(child.id, *HEARD):  # their text is not kept, so a rebuilt tracker cannot know it
+        taint = Taint.UNTRUSTED
     aid = write_artifact(
-        ctx.conn, parent_task.id, "answer", answer_text, Taint.USER,
+        ctx.conn, parent_task.id, "answer", answer_text, taint,
         {"from_child": child.id},
     )
+    ctx.log.append(parent_task.id, "artifact.written", {"id": aid, "kind": "answer", "taint": taint.value})
+    ctx.taint_tracker(parent_task.id).observe(answer_text, taint)
     summary = _bound(answer_text, SUMMARY_TOKEN_CAP)
     metrics = ctx.telemetry.metrics(child.id)
 
@@ -181,6 +206,7 @@ def _close_child(ctx, parent_task, child, result) -> DelegationResult:
         tokens_used=metrics.paid_tokens + metrics.free_tokens,
         child_task_id=child.id,
         status=result.status,
+        taint=taint,
     )
 
 

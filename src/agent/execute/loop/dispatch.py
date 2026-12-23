@@ -10,7 +10,7 @@ from ...kernel.receipts import execute_once, idempotency_key, run_epoch
 from ...kernel.types import GateDecision, Taint, join_taint
 from ...ledger.artifacts import project, write_artifact
 from ...ledger.entries import LedgerEntry
-from ...security.capabilities import gate_tool_call, render_preview
+from ...security.capabilities import call_taint, gate_tool_call, observe_call, rate_args, render_preview
 from ...security.origin import is_unattended
 from ...security.exposure import ToolNotExposed
 from ...security.exposure import check as exposure_check
@@ -125,6 +125,7 @@ def _hooked_perform(ctx, task, tool, tool_name: str, args: dict, step: int, appr
         allowed, why = run_hooks(ctx, task, "pre_tool", tool_name, args=args)
         if not allowed:
             ctx.log.append(task.id, "hook.denied", {"tool": tool_name, "step": step, "why": why[:300]})
+            ctx.taint_tracker(task.id).observe(why, Taint.UNTRUSTED)
             return LedgerEntry.observation(
                 f"hook refused {tool_name} (a check the user configured): {why}" + chr(10)
                 + "This is a rule, not a judgment call.", taint=Taint.UNTRUSTED, label="hook"), False
@@ -133,6 +134,7 @@ def _hooked_perform(ctx, task, tool, tool_name: str, args: dict, step: int, appr
     if ctx.config.hooks.post_tool:
         _, text = run_hooks(ctx, task, "post_tool", tool_name, args=args, result=obs.content[:2000])
         if text:
+            ctx.taint_tracker(task.id).observe(text, Taint.UNTRUSTED)
             obs.content += chr(10) + chr(10) + "<hook_output taint=untrusted>" + chr(10) + text + chr(10) + "</hook_output>"
             obs.taint = join_taint(obs.taint, Taint.UNTRUSTED)
             obs.n_tokens = count_tokens(obs.content)
@@ -200,12 +202,13 @@ def _perform(ctx, task, tool, tool_name: str, args: dict, step: int, approval: s
     if tool_name == "run_code":
         receipt.update(_touched_record(touched))
         receipt["limits"] = list(result.get("notes") or []) if isinstance(result, dict) else []
-    ctx.log.append(task.id, "tool.receipt", receipt)
-
     text = _render_result(result)
     taint = tool.output_taint
     if isinstance(result, dict) and "removed" in result:  # write_diff quotes the old file
         taint = Taint.UNTRUSTED
+    receipt.update(observe_call(ctx, task, tool_name, args, result, text, taint))
+    ctx.log.append(task.id, "tool.receipt", receipt)
+
     origin = {"tool": tool_name,
               "args": {k: str(v)[:200] for k, v in args.items()}}
     if isinstance(result, dict) and isinstance(result.get("provenance"), dict):
@@ -215,13 +218,13 @@ def _perform(ctx, task, tool, tool_name: str, args: dict, step: int, approval: s
     )
     ctx.log.append(task.id, "artifact.written",
                    {"id": aid, "kind": "tool_output", "taint": taint.value, "key": key})
-    ctx.taint_tracker(task.id).trust_paths(args)
-    ctx.taint_tracker(task.id).observe(text, taint)
 
     if tool_name == "read_file" and isinstance(result, dict) and result.get("pages"):
         rendered, via = project(ctx.conn, aid, mode="summary", max_tokens=_ceiling_half(ctx), hint=_elision_hint(ctx)), None
     else:
         rendered, via = condense_observation(ctx, task, text, taint, aid)
+        if via:
+            ctx.taint_tracker(task.id).observe(rendered, taint)
     label = f"{tool_name} via {via}" if via else tool_name
     return LedgerEntry.observation(rendered, artifact_id=aid, taint=taint, label=label)
 
@@ -246,10 +249,9 @@ def _adjudicate(ctx, task, tool, args, decision: GateDecision, step: int, plan,
                 park: bool = True) -> GateDecision:
     from ...plan.review import ReviewRequest, auto_review, tier_of
 
-    tracker = ctx.taint_tracker(task.id)
-    arg_taint = tracker.args_taint(args)
+    arg_taint = call_taint(tool, rate_args(ctx, task, tool, args))
     tier = tier_of(ctx, tool.name)
-    human_only = tier == "trusted" or tier in ctx.config.autonomy.human_only_tiers or bool(tool.always_ask)
+    human_only = tier == "trusted" or tier in ctx.config.autonomy.human_only_tiers or bool(tool.always_ask or decision.detail.get("copied"))
 
     if is_unattended(task.origin):
         ctx.log.append(task.id, "review.skipped",
@@ -281,7 +283,7 @@ def _adjudicate(ctx, task, tool, args, decision: GateDecision, step: int, plan,
     if not park:
         return GateDecision.deny(
             f"{tool.name} needs a human, and this call cannot wait for one")
-    approval_id = ctx.request_approval(task, tool, args, decision.reason, step)
+    approval_id = ctx.request_approval(task, tool, args, decision.reason, step, decision.preview)
     raise TaskPaused(approval_id, f"approval required for {tool.name}")
 
 
