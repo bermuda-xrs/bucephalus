@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from ..kernel.types import Taint
+from ..runlock import RunLock
 
 USER_CAP = 1400
 MEMORY_CAP = 2200
@@ -21,6 +23,10 @@ class MemoryTooLarge(RuntimeError):
 
 
 class UntrustedMemoryRefused(RuntimeError):
+    ...
+
+
+class MemoryChangedOutside(RuntimeError):
     ...
 
 
@@ -69,6 +75,23 @@ class MemoryStore:
     def entries(self, tier: str) -> list[MemoryEntry]:
         return _parse(self.read_raw(tier))
 
+    def other_lines(self, tier: str) -> list[str]:
+        return [ln.strip() for ln in self.read_raw(tier).splitlines() if ln.strip() and not _parse(ln)]
+
+    def lock(self) -> RunLock:
+        return RunLock(self.root.with_name(self.root.name + ".lock"), label="memory", wait_s=10)
+
+    @contextmanager
+    def _changing(self):
+        with self.lock():
+            if check_fingerprint(self) != INTACT:
+                raise MemoryChangedOutside(
+                    "persistent memory was changed outside Bucephalus and nobody has accepted the change, so nothing "
+                    "was written. A person must read it with `bucephalus memory`, then accept it with "
+                    "`bucephalus memory --accept` or on the console's Memory page.")
+            yield
+            _bless(self)
+
     def write(self, tier: str, text: str, taint: Taint) -> dict:
         text = " ".join((text or "").split())
         if not text:
@@ -86,10 +109,9 @@ class MemoryStore:
                 f"a single entry of {len(entry.render())} chars cannot fit "
                 f"the {tier} cap of {self.cap(tier)}")
 
-        existing = self.entries(tier)
-        existing.append(entry)
-        kept, dropped = self._consolidate(existing, self.cap(tier))
-        self.path(tier).write_text(_render(kept), encoding="utf-8")
+        with self._changing():
+            kept, dropped = self._consolidate([*self.entries(tier), entry], self.cap(tier))
+            self.path(tier).write_text(_render(kept), encoding="utf-8")
         return {
             "tier": tier,
             "stored": entry.render(),
@@ -100,9 +122,10 @@ class MemoryStore:
         }
 
     def consolidate(self, tier: str) -> dict:
-        before = self.entries(tier)
-        kept, dropped = self._consolidate(before, self.cap(tier))
-        self.path(tier).write_text(_render(kept), encoding="utf-8")
+        with self._changing():
+            before = self.entries(tier)
+            kept, dropped = self._consolidate(before, self.cap(tier))
+            self.path(tier).write_text(_render(kept), encoding="utf-8")
         return {"tier": tier, "before": len(before), "after": len(kept),
                 "dropped": [d.render() for d in dropped],
                 "chars": len(_render(kept)), "cap": self.cap(tier)}
@@ -147,18 +170,26 @@ UNRECORDED = "unrecorded"
 def forget(store: MemoryStore, text: str) -> list[str]:
     needle = text.lower()
     removed = []
-    for tier in sorted(store.FILES):
-        entries = store.entries(tier)
-        gone = [e for e in entries if needle in e.text.lower()]
-        if gone:
-            store.path(tier).write_text(_render([e for e in entries if e not in gone]),
-                                        encoding="utf-8")
-            removed += [f"{tier}: {e.text}" for e in gone]
-    record_fingerprint(store)
+    with store.lock():
+        accepted = check_fingerprint(store) == INTACT
+        for tier in sorted(store.FILES):
+            entries = store.entries(tier)
+            gone = [e for e in entries if needle in e.text.lower()]
+            if gone:
+                store.path(tier).write_text(_render([e for e in entries if e not in gone]),
+                                            encoding="utf-8")
+                removed += [f"{tier}: {e.text}" for e in gone]
+        if removed and (accepted or not any(store.read_raw(t).strip() for t in store.FILES)):
+            _bless(store)
     return removed
 
 
 def record_fingerprint(store: MemoryStore) -> str:
+    with store.lock():
+        return _bless(store)
+
+
+def _bless(store: MemoryStore) -> str:
     fp = store.fingerprint()
     (store.root / BLESSED_FILE).write_text(fp, encoding="utf-8")
     return fp

@@ -15,7 +15,7 @@ def memory(ctx) -> dict:
         tiers.append({"tier": tier, "file": MemoryStore.FILES[tier][0],
                       "chars": len(m.read_raw(tier)), "cap": m.cap(tier),
                       "entries": [{"taint": e.taint.value, "text": e.text}
-                                  for e in m.entries(tier)]})
+                                  for e in m.entries(tier)], "other": m.other_lines(tier)})
     return {"root": str(m.root), "blessing": check_fingerprint(m), "tiers": tiers}
 
 

@@ -197,11 +197,12 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.post("/memory/forget")
     def post_memory_forget(body: Forget) -> dict:
-        from ...memory.store import forget
+        from ...memory.store import check_fingerprint, forget
 
         if not body.text.strip():
             raise HTTPException(400, "say what to forget")
-        return {"removed": forget(ctx.memory, body.text)}
+        removed = forget(ctx.memory, body.text)
+        return {"removed": removed, "blessing": check_fingerprint(ctx.memory)}
 
     @app.get("/mcp")
     def get_mcp() -> dict:
@@ -274,7 +275,7 @@ def register(app: FastAPI, ctx) -> None:
             keystore.put(name, body.value)
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
-        except keystore.SyncedFolder as e:
+        except keystore.Refused as e:
             raise HTTPException(409, str(e)) from None
         return {"name": name, "set": True}
 
@@ -285,6 +286,6 @@ def register(app: FastAPI, ctx) -> None:
         _declared_key(name)
         try:
             keystore.remove(name)
-        except keystore.SyncedFolder as e:
+        except keystore.Refused as e:
             raise HTTPException(409, str(e)) from None
         return {"name": name, "set": False}

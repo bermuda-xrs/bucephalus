@@ -45,9 +45,10 @@ _HELD: set = set()
 
 
 class RunLock:
-    def __init__(self, path: str | Path, label: str = "measurement"):
+    def __init__(self, path: str | Path, label: str = "measurement", wait_s: float = 0.0):
         self.path = Path(path)
         self.label = label
+        self.wait_s = wait_s
         self._fh = None
 
     def acquire(self) -> "RunLock":
@@ -106,7 +107,14 @@ class RunLock:
             _HELD.discard(self)
 
     def _lock(self) -> None:
-        _platform.lock_file(self._fh)
+        deadline = time.monotonic() + self.wait_s
+        while True:
+            try:
+                return _platform.lock_file(self._fh)
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.02)
 
     def _unlock(self) -> None:
         _platform.unlock_file(self._fh)

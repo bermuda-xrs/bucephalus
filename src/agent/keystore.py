@@ -3,15 +3,24 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
-from .paths import sync_root, user_config_dir
+from .paths import replace_file, sync_root, user_config_dir
 
 MAX_LEN = 512
 GITHUB_APP_KEY = "BUCEPHALUS_GITHUB_APP_KEY"
 
 
-class SyncedFolder(Exception):
+class Refused(Exception):
+    ...
+
+
+class SyncedFolder(Refused):
+    ...
+
+
+class Unreadable(Refused):
     ...
 
 
@@ -19,12 +28,28 @@ def path() -> Path:
     return user_config_dir() / "keys.json"
 
 
-def _read() -> dict[str, str]:
+def _load() -> dict:
     try:
         d = json.loads(path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
-    return {k: v for k, v in d.items() if isinstance(k, str) and isinstance(v, str)} if isinstance(d, dict) else {}
+    except (OSError, ValueError) as e:
+        raise _unreadable(type(e).__name__) from None
+    if not isinstance(d, dict):
+        raise _unreadable("not a JSON object")
+    return d
+
+
+def _unreadable(why: str) -> Unreadable:
+    return Unreadable(f"{path()} could not be read ({why}), so nothing was saved and the file is as it was. Try again; "
+                      "if this stays, repair the file, or move it away and enter your keys again.")
+
+
+def _read() -> dict[str, str]:
+    try:
+        return {k: v for k, v in _load().items() if isinstance(v, str)}
+    except Unreadable:
+        return {}
 
 
 def get(name: str) -> str | None:
@@ -61,18 +86,35 @@ def scrubbed(env: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in env.items() if k.upper() not in drop and not k.upper().startswith("ANTHROPIC_")}
 
 
-def _write(d: dict[str, str]) -> None:
+@contextmanager
+def _changing():
+    from .runlock import RunLock, RunLockBusy
+
     p = path()
     if sync_root(p.parent):
         raise SyncedFolder(f"{p.parent} is inside a synced folder; keys must not leave this machine. "
                            "Set BUCEPHALUS_CONFIG_DIR to a local folder.")
     p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(p.parent, 0o700)
+    lock = RunLock(p.with_name(".keys.lock"), label="key file", wait_s=10)
+    try:
+        lock.acquire()
+    except RunLockBusy as e:
+        raise Refused(str(e)) from None
+    try:
+        d = _load()
+        yield d
+        _write(p, d)
+    finally:
+        lock.release()
+
+
+def _write(p: Path, d: dict) -> None:
     fd, tmp = tempfile.mkstemp(prefix="keys-", suffix=".part", dir=p.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(d, fh)
-        os.replace(tmp, p)
+        replace_file(tmp, p)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -82,10 +124,10 @@ def put(name: str, value: str, limit: int = MAX_LEN) -> None:
     value = value.strip()
     if not value or len(value) > limit or "\n" in value or "\r" in value:
         raise ValueError(f"a key is one line of 1 to {limit} characters")
-    _write({**_read(), name: value.strip()})
+    with _changing() as d:
+        d[name] = value.strip()
 
 
 def remove(name: str) -> None:
-    d = _read()
-    d.pop(name, None)
-    _write(d)
+    with _changing() as d:
+        d.pop(name, None)
