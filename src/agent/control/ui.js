@@ -2057,7 +2057,7 @@ const PANES = {
           <button class="quiet" data-action="forgetMemory" ${args(e.text)}>Forget</button></div>`).join("")
           || '<div class="empty">Empty.</div>'}`).join("")}
       <h4>Accept what is here</h4><p class="note">Same as <code>bucephalus memory --accept</code>. Forget removes a
-      line and accepts what is left, like <code>bucephalus memory --forget</code>.</p>
+      line. It does not accept the others.</p>
       <button class="btn" data-action="acceptMemory">Accept this memory</button>`;
   },
   async schedules() {
@@ -2410,7 +2410,8 @@ async function testMcp(name) {
 }
 async function forgetMemory(text) {
   if (!confirm(`Forget this line?\n\n${text}`)) return;
-  try { const r = await post("/memory/forget", {text}); toast(`Forgot ${r.removed.length} line${r.removed.length === 1 ? "" : "s"}.`); openPane("memory"); }
+  try { const r = await post("/memory/forget", {text}); toast(`Forgot ${r.removed.length} line${r.removed.length === 1 ? "" : "s"}.${
+      r.blessing === "intact" ? "" : " The rest still waits for you to accept it."}`); openPane("memory"); }
   catch (e) { toast(e.message, true); }
 }
 async function addSchedule() {

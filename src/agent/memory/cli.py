@@ -2,7 +2,7 @@ from __future__ import annotations
 
 
 def cmd_memory(ctx, args, console) -> int:
-    from .store import MemoryChangedOutside, MemoryStore, check_fingerprint, forget, record_fingerprint
+    from .store import INTACT, MemoryChangedOutside, MemoryStore, check_fingerprint, forget, record_fingerprint
 
     if args.forget:
         removed = forget(ctx.memory, args.forget)
@@ -10,6 +10,9 @@ def cmd_memory(ctx, args, console) -> int:
             console.print(f"[red]forgotten[/red] {line}")
         if not removed:
             console.print("nothing matched")
+        if check_fingerprint(ctx.memory) != INTACT:
+            console.print("the rest was changed outside Bucephalus and is not accepted yet: read it with "
+                          "`bucephalus memory`, then run `bucephalus memory --accept`")
         return 0
 
     if args.accept:

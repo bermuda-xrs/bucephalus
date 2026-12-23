@@ -168,6 +168,7 @@ def forget(store: MemoryStore, text: str) -> list[str]:
     needle = text.lower()
     removed = []
     with store.lock():
+        accepted = check_fingerprint(store) == INTACT
         for tier in sorted(store.FILES):
             entries = store.entries(tier)
             gone = [e for e in entries if needle in e.text.lower()]
@@ -175,7 +176,7 @@ def forget(store: MemoryStore, text: str) -> list[str]:
                 store.path(tier).write_text(_render([e for e in entries if e not in gone]),
                                             encoding="utf-8")
                 removed += [f"{tier}: {e.text}" for e in gone]
-        if removed:
+        if removed and (accepted or not any(store.entries(t) for t in store.FILES)):
             _bless(store)
     return removed
 

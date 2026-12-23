@@ -65,6 +65,26 @@ def test_forgetting_a_line_someone_else_added_still_clears_it(changed):
     assert changed.memory.entries("memory") == [] and check_fingerprint(changed.memory) == INTACT
 
 
+def test_forgetting_one_line_does_not_accept_the_others(changed):
+    changed.memory.path("memory").write_text(OUTSIDE + "- [user] another line nobody knows\n", encoding="utf-8")
+    code, out = _memory(changed, "--forget", "nobody here wrote")
+    assert code == 0 and "memory --accept" in out
+    assert [e.text for e in changed.memory.entries("memory")] == ["another line nobody knows"]
+    assert check_fingerprint(changed.memory) == TAMPERED
+
+
+def test_the_console_says_when_memory_still_waits_after_forgetting(changed):
+    from fastapi.testclient import TestClient
+
+    from agent.control.server import create_app
+
+    changed.memory.path("memory").write_text(OUTSIDE + "- [user] another line nobody knows\n", encoding="utf-8")
+    app = create_app(changed)
+    c = TestClient(app, base_url="http://127.0.0.1", headers={"Authorization": f"Bearer {app.state.token}"})
+    r = c.post("/memory/forget", json={"text": "nobody here wrote"}).json()
+    assert len(r["removed"]) == 1 and r["blessing"] == TAMPERED
+
+
 def test_tidying_memory_leaves_it_accepted(ctx, task):
     tool_memory_write(ctx, task, "a fact")
     ctx.memory.path("memory").write_text("- [user] a fact\n- [user] a fact\n", encoding="utf-8")

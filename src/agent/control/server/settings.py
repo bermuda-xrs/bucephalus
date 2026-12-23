@@ -197,11 +197,12 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.post("/memory/forget")
     def post_memory_forget(body: Forget) -> dict:
-        from ...memory.store import forget
+        from ...memory.store import check_fingerprint, forget
 
         if not body.text.strip():
             raise HTTPException(400, "say what to forget")
-        return {"removed": forget(ctx.memory, body.text)}
+        removed = forget(ctx.memory, body.text)
+        return {"removed": removed, "blessing": check_fingerprint(ctx.memory)}
 
     @app.get("/mcp")
     def get_mcp() -> dict:
