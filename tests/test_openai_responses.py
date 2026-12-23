@@ -77,13 +77,13 @@ def test_text_streams_to_on_chunk_with_usage():
     got = []
     r = b.complete("SYSTEM", "TAIL", on_chunk=got.append, max_tokens=100)
     assert r.text == "Jupiter" and got == ["Jup", "iter"]
-    assert r.usage.input_tokens == 120 and r.usage.output_tokens == 7 and r.usage.cache_read_tokens == 100
+    assert r.usage.input_tokens == 20 and r.usage.output_tokens == 7 and r.usage.cache_read_tokens == 100
     sent = c.sent[0]
     assert sent["url"] == "https://api.openai.com/v1/responses"
     body = sent["json"]
     assert body["instructions"] == "SYSTEM"
     assert body["input"] == [{"role": "user", "content": "TAIL"}]
-    assert body["stream"] is True and body["store"] is False and body["max_output_tokens"] == 100
+    assert body["stream"] is True and body["store"] is False and body["max_output_tokens"] == b.cfg.max_output_tokens
     assert "messages" not in body
     assert c.headers[0]["Authorization"] == "Bearer sk-test"
     assert r.raw["stop_reason"] == "end_turn"

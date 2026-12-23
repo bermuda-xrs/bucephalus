@@ -47,16 +47,11 @@ class OllamaBackend(BackendBase):
         schema: dict | None = None,
         on_chunk=None,
     ) -> ModelResponse:
-        from .local import Refused
-
-        try:
-            self._not_the_users()
-        except Refused as e:
-            raise BackendError(str(e)) from None
+        self._not_the_users(self.endpoint)
         t0 = time.time()
         options: dict = {
             "temperature": temperature,
-            "num_predict": min(max_tokens, self.cfg.max_output_tokens),
+            "num_predict": self._output_room(max_tokens),
             "num_ctx": self.cfg.budgeted_window,
         }
         body: dict = {
@@ -104,6 +99,8 @@ class OllamaBackend(BackendBase):
                         chunk = json.loads(line)
                     except ValueError:
                         continue
+                    if chunk.get("error"):
+                        raise Retryable(str(chunk["error"]))
                     calls += (chunk.get("message") or {}).get("tool_calls") or []
                     piece = (chunk.get("message") or {}).get("content") or ""
                     if piece:
@@ -115,12 +112,14 @@ class OllamaBackend(BackendBase):
                         final = chunk
                         break
                     watch.judge()
+            if not final:
+                raise Retryable("the stream ended before it was done")
         except ModelStall:
             raise
         except httpx.TimeoutException as e:
             raise watch.timeout_as_stall(self.endpoint, e, t0) from e
-        except DROPPED as e:
-            raise (BackendError if parts else Retryable)(f"ollama call failed at {self.endpoint}: {e}") from e
+        except (Retryable, *DROPPED) as e:
+            raise (BackendError if parts or calls else Retryable)(f"ollama call failed at {self.endpoint}: {e}") from e
         except Exception as e:  # noqa: BLE001
             raise BackendError(f"ollama call failed at {self.endpoint}: {e}") from e
 
@@ -134,30 +133,24 @@ class OllamaBackend(BackendBase):
                 except ValueError:
                     args = {}
             text = json.dumps({"kind": "action", "tool": fn.get("name", ""), "args": args})
-        out_tokens = final.get("eval_count", 0) or watch.n
-        watch.finish(out_tokens)
+        else:
+            self._refuse_no_answer(text, tools, final.get("done_reason") == "length")
+        watch.finish()
         return self._response(
             text,
             TokenUsage(
                 input_tokens=final.get("prompt_eval_count", 0) or 0,
-                output_tokens=out_tokens,
+                output_tokens=final.get("eval_count", 0) or watch.n,
             ),
             t0,
             {"done_reason": final.get("done_reason")},
         )
 
-    def _not_the_users(self) -> None:
-        from urllib.parse import urlparse
-
-        from .local import mine
-
-        mine(self.endpoint, 443 if urlparse(self.endpoint).scheme == "https" else 80)
-
     def available(self) -> bool:
         try:
             import httpx
 
-            self._not_the_users()
+            self._not_the_users(self.endpoint)
 
             client = self._client or httpx
             r = client.get(f"{self.endpoint}/api/tags", timeout=2.0)

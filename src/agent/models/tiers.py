@@ -29,6 +29,14 @@ def forget() -> None:
     _RESOLVED.clear()
 
 
+def bare(model: str) -> str:
+    return re.sub(r"-\d{8}$", "", model.split("/")[-1].removesuffix("[1m]"))
+
+
+def known(tier: str) -> str | None:
+    return bare(_RESOLVED[tier].id) if tier in _RESOLVED else None
+
+
 def tier_of(model: str) -> str | None:
     if model in TIERS:
         return model

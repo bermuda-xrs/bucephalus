@@ -371,3 +371,12 @@ def test_haiku_gets_its_full_window_without_a_suffix():
         "h": {"kind": "claude_cli", "model": "haiku"}}})
     out = build_backends(cfg)
     assert out["h"].route == "haiku" and out["h"].context_window == 1_000_000
+
+
+def test_a_tier_is_priced_as_the_model_the_program_served(fake):
+    served = [{**x, "message": {**x["message"], "model": "claude-opus-5"}} if x.get("type") == "assistant" else x for x in OK]
+    assert any(x.get("type") == "assistant" for x in served)
+    b = fake(served, model="opus")
+    assert b.price.input == 4.0
+    b.complete("P", "t")
+    assert b.price.input == 5.0

@@ -196,7 +196,7 @@ class GrokCliBackend(BackendBase):
         if final.get("stopReason") == "refusal":
             raise BackendError("model declined the request (grok CLI)")
         usage = usage_of(final["usage"]) if isinstance(final.get("usage"), dict) else summed
-        watch.finish(usage.output_tokens)
+        watch.finish()
         text = "".join(parts)
         model = next(iter(final.get("modelUsage") or {}), None) or self.cfg.model
         raw = {"stop_reason": final.get("stopReason"), "model": model,

@@ -154,7 +154,7 @@ def test_a_normal_stream_feeds_the_median():
 
     stall.reset_rates()
     stall.reset_injection_counter()
-    b, _ = backend(["hel", "lo"], final())
+    b, _ = backend(["hel", "lo"] * 20, final())
     b.complete("PREFIX", "tail")
     assert stall._RATES.get("anthropic|claude-opus-5")  # noqa: SLF001
     stall.reset_rates()

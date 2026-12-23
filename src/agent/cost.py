@@ -8,19 +8,18 @@ from .instrument.telemetry import API_USD, PLAN_USD
 from .kernel.types import Budget, TokenUsage
 
 # $/Mtok: input, output, cache read, keyed by exact id. A 5-minute cache write is 1.25x input.
-# ponytail: Anthropic's list prices (2026-11-03); a config price wins over the table
+# ponytail: Anthropic's list prices (2026-12-23); a config price wins over the table
 PRICES = {
     "claude-fable-5-2": (8.0, 40.0, 0.20), "claude-mythos-5-2": (8.0, 40.0, 0.20),
     "claude-fable-5-1": (10.0, 50.0, 0.25), "claude-mythos-5-1": (10.0, 50.0, 0.25),
     "claude-fable-5": (10.0, 50.0, 1.0), "claude-mythos-5": (10.0, 50.0, 1.0),
+    "claude-opus-5-6": (4.0, 20.0, 0.20),
     "claude-opus-5-5": (4.0, 20.0, 0.20), "claude-opus-5": (5.0, 25.0, 0.50), "claude-opus-4-8": (5.0, 25.0, 0.50),
     "claude-opus-4-7": (5.0, 25.0, 0.50), "claude-opus-4-6": (5.0, 25.0, 0.50), "claude-opus-4-5": (5.0, 25.0, 0.50),
+    "claude-sonnet-5-6": (2.0, 10.0, 0.10),
     "claude-sonnet-5-5": (2.0, 10.0, 0.10), "claude-sonnet-5": (2.0, 10.0, 0.20), "claude-sonnet-4-6": (3.0, 15.0, 0.30),
     "claude-haiku-5-5": (0.10, 0.50, 0.01), "claude-haiku-4-5": (1.0, 5.0, 0.10),
 }
-# the newest listed id of each tier, for a bare tier name (claude_cli's `opus`)
-NEWEST = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5",
-          "fable": "claude-fable-5-2"}
 # prompt tokens over which every rate is multiplied
 LONG = {"claude-haiku-5-5": (100_000, 5.0)}
 WARN_AT = 0.8
@@ -47,24 +46,40 @@ class Price:
         return usd * self.long_x if self.long_over is not None and prompt > self.long_over else usd
 
 
+OWN = {"input_cost_per_mtok", "output_cost_per_mtok", "cache_read_per_mtok", "cache_write_per_mtok"}
+
+
 def price(cfg) -> Price:
-    own = Price(cfg.input_cost_per_mtok, cfg.output_cost_per_mtok, cfg.cache_read_per_mtok, cfg.cache_write_per_mtok)
-    return own if own != Price() else price_of(cfg.model)
+    if cfg.model_fields_set & OWN:
+        return Price(cfg.input_cost_per_mtok, cfg.output_cost_per_mtok, cfg.cache_read_per_mtok, cfg.cache_write_per_mtok)
+    listed = price_of(cfg.model)
+    return _highest(PRICES) if listed == Price() and cfg.bills_per_token else listed
+
+
+def _highest(models) -> Price:
+    i, o, r = (max(PRICES[m][k] for m in models) for k in range(3))
+    return Price(i, o, r, i * 1.25, estimated=True)
+
+
+def _newest(tier: str) -> str:
+    from .models.tiers import tier_of
+
+    return max((m for m in PRICES if tier_of(m) == tier), key=lambda m: [int(n) for n in re.findall(r"\d+", m)])
 
 
 def price_of(model: str) -> Price:
-    from .models.tiers import tier_of
+    from .models.tiers import TIERS, bare, known, tier_of
 
-    model = re.sub(r"-\d{8}$", "", model.split("/")[-1].removesuffix("[1m]"))
-    model = NEWEST.get(model, model)
+    model = bare(model)
+    if model in TIERS:
+        model = known(model) or _newest(model)
     if model in PRICES:
         i, o, r = PRICES[model]
         return Price(i, o, r, i * 1.25, *LONG.get(model, (None, 1.0)))
     tier = tier_of(model)
     if tier is None:
         return Price()
-    i, o, r = (max(v[k] for m, v in PRICES.items() if tier_of(m) == tier) for k in range(3))
-    return Price(i, o, r, i * 1.25, estimated=True)
+    return _highest([m for m in PRICES if tier_of(m) == tier])
 
 
 _DOWN = "WITH RECURSIVE run(id) AS (SELECT ? UNION ALL SELECT t.id FROM tasks t JOIN run ON t.parent_id = run.id) "
@@ -93,7 +108,7 @@ def run_ledger(conn, task_id: str) -> dict:
     root = run_root(conn, task_id)
     items = {r[0]: dict(zip(_FIELDS, r[1:])) for r in conn.execute(_tree(root), (root,))}
     out = {k: sum(i[k] for i in items.values()) for k in _FIELDS}
-    seen = out["input_tokens"] + out["cache_read_tokens"]
+    seen = out["input_tokens"] + out["cache_read_tokens"] + out["cache_write_tokens"]
     return {"run_id": root, **out, "cache_hit_rate": out["cache_read_tokens"] / seen if seen else None,
             "items": items}
 
@@ -112,7 +127,21 @@ def check_before(ctx, task_id: str) -> None:
         raise BudgetStop(f"run budget ${cap:.2f} spent (${spent:.4f})")
 
 
+def _tell_estimated(ctx, task_id: str) -> None:
+    row = ctx.conn.execute("SELECT model FROM calls WHERE task_id=? AND price_flag IS NOT NULL ORDER BY id DESC LIMIT 1",
+                           (task_id,)).fetchone()
+    if row is None or any(e["payload"].get("estimated") == row[0] for e in ctx.log.events(task_id, "budget.warning")):
+        return
+    from . import stream
+
+    ctx.log.append(task_id, "budget.warning", {"estimated": row[0]})
+    stream.publish(task_id, "notice", {"text": (
+        f"{row[0]} has no known price, so its cost is an estimate at the highest known price. "
+        "Set input_cost_per_mtok and output_cost_per_mtok on its backend to use the real price (0 if it is free)")})
+
+
 def check_after(ctx, task_id: str, cost: float) -> None:
+    _tell_estimated(ctx, task_id)
     spent, cap, _ = _spent(ctx, task_id)
     if spent - cost < cap * WARN_AT <= spent < cap:
         ctx.log.append(task_id, "budget.warning", {"spent_usd": round(spent, 6), "budget_usd": cap})

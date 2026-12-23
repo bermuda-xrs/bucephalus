@@ -48,14 +48,16 @@ class StallWatch:
         self.key = rate_key
         self.baseline = median_rate(rate_key)
         self.first_token_at: float | None = None
+        self.last_token_at = 0.0
         self.n = 0
 
     def count(self, piece: str) -> None:
         if not piece:
             return
         self.n += 1
+        self.last_token_at = time.time()
         if self.first_token_at is None:
-            self.first_token_at = time.time()
+            self.first_token_at = self.last_token_at
 
     def judge(self) -> None:
         if not (self.baseline and self.first_token_at
@@ -67,15 +69,15 @@ class StallWatch:
         observed = self.n / elapsed
         if observed < STALL_FRACTION * self.baseline:
             raise ModelStall(
-                f"model call stalled at {observed:.2f} tok/s against a median "
-                f"of {self.baseline:.2f} ({self.n} tokens in {elapsed:.0f}s) - "
+                f"model call stalled at {observed:.2f} pieces/s against a median "
+                f"of {self.baseline:.2f} ({self.n} pieces in {elapsed:.0f}s) - "
                 "aborted as a machine fault, not a task outcome",
                 observed, self.baseline, self.n, elapsed)
 
-    def finish(self, out_tokens: int) -> None:
-        if self.first_token_at is not None:
-            gen_s = max(time.time() - self.first_token_at, 1e-6)
-            record_rate(self.key, out_tokens / gen_s)
+    def finish(self) -> None:
+        # counted like judge() counts, in streamed pieces: the server's token count includes hidden thinking
+        if self.first_token_at is not None and self.n >= MIN_TOKENS_BEFORE_JUDGING:
+            record_rate(self.key, self.n / max(self.last_token_at - self.first_token_at, 1e-6))
 
     def timeout_as_stall(self, endpoint: str, exc: Exception,
                          t0: float) -> ModelStall:

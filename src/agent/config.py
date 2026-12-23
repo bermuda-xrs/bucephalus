@@ -13,6 +13,7 @@ from .github.policy import GithubPolicy
 
 SMALL_FILL_RATIO = 0.5
 PLAN_KINDS = frozenset({"claude_cli", "copilot", "grok_cli"})
+FREE_KINDS = frozenset({"ollama", "mock"})
 MECHANISMS = ("compact_prompt", "evidence_pins", "stuck_patterns", "escape_check",
             "code_out_of_json", "progress_file", "evaluator_pass", "send_tool_list", "edit_first", "compute_first",
             "write_diff", "repeat_note", "calc_tool")
@@ -141,6 +142,10 @@ class BackendConfig(_Section):
     @property
     def billing(self) -> Literal["plan", "api"]:
         return "plan" if self.kind in PLAN_KINDS or self.auth == "siwc" else "api"
+
+    @property
+    def bills_per_token(self) -> bool:
+        return self.billing == "api" and self.trust_tier != "local" and self.kind not in FREE_KINDS
 
     @property
     def budgeted_window(self) -> int:

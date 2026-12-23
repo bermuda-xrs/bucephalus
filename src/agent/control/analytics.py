@@ -21,13 +21,14 @@ def usage(conn, days: int, now: float | None = None) -> dict:
     i, o, cr, usd, n = conn.execute(f"SELECT {_SUMS} {rows}", args).fetchone()
     by_day = {int(d): r for d, *r in conn.execute(
         f"SELECT CAST(c.created_at / 86400 AS INTEGER), {_SUMS} {rows} GROUP BY 1", args)}
-    plan_usd = conn.execute(f"SELECT COALESCE(SUM({PLAN_USD}),0) {rows}", args).fetchone()[0]
+    plan_usd, cw = conn.execute(f"SELECT COALESCE(SUM({PLAN_USD}),0), COALESCE(SUM(c.cache_write_tokens),0) {rows}",
+                                args).fetchone()
     tasks = dict(conn.execute(
         f"SELECT t.status, COUNT(*) FROM tasks t WHERE {_MINE} AND t.created_at >= ? GROUP BY 1", args).fetchall())
     return {
         "days": days,
         "totals": {"input_tokens": i, "output_tokens": o, "cache_read_tokens": cr, "cost_usd": usd, "calls": n,
-                   "plan_usd": plan_usd, "cache_hit_rate": cr / (i + cr) if i + cr else None,
+                   "plan_usd": plan_usd, "cache_hit_rate": cr / (i + cr + cw) if i + cr + cw else None,
                    "tasks": sum(tasks.values()),
                    "failed_calls": conn.execute(f"SELECT COUNT(*) {rows} AND c.outcome != 'returned'",
                                                 args).fetchone()[0]},

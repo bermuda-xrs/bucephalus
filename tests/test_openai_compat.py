@@ -82,7 +82,7 @@ def test_a_streamed_reply_is_reassembled_with_its_usage():
     b, _ = backend()
     r = b.complete("system", "user", None, 64, 0.0)
     assert r.text == "Jupiter"
-    assert r.usage.input_tokens == 32
+    assert r.usage.input_tokens == 1
     assert r.usage.output_tokens == 12
     assert r.usage.cache_read_tokens == 31
 

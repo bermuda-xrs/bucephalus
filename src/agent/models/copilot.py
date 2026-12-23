@@ -219,7 +219,7 @@ class CopilotBackend(BackendBase):
             shutil.rmtree(d, ignore_errors=True)
         if turn.failure is not None:
             raise turn.failure
-        watch.finish(turn.usage.output_tokens)
+        watch.finish()
         text = "".join(turn.parts) or turn.final
         if turn.call is not None:
             text = json.dumps({"kind": "action", "tool": turn.call["name"], "args": turn.call["input"]})
