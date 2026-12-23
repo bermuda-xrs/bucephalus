@@ -1,8 +1,9 @@
 import json
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
-import httpx
 import pytest
 
 from agent import retries
@@ -182,24 +183,38 @@ def test_waits_grow_follow_the_server_and_are_capped(monkeypatch):
 
 @pytest.mark.parametrize("status, again", [(429, True), (500, True), (529, True), (400, False), (401, False)])
 def test_the_anthropic_library_does_not_retry_behind_our_back(monkeypatch, status, again):
-    import anthropic
-
     from agent.config import BackendConfig
     from agent.models.anthropic import AnthropicBackend
 
     hits = []
 
-    def answer(request):
-        hits.append(1)
-        return httpx.Response(status, headers={"retry-after": "7"}, json={"type": "error", "error": {"type": "x", "message": "no"}})
+    class Answer(BaseHTTPRequestHandler):
+        def do_POST(self):
+            hits.append(1)
+            self.rfile.read(int(self.headers["content-length"]))
+            body = json.dumps({"type": "error", "error": {"type": "x", "message": "no"}}).encode()
+            self.send_response(status)
+            self.send_header("retry-after", "7")
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
-    b = AnthropicBackend("cloud", BackendConfig(kind="anthropic", model="claude-opus-5"))
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
-    made = b.client
-    assert made.max_retries == 0
-    b._client = made.with_options(http_client=anthropic.DefaultHttpxClient(transport=httpx.MockTransport(answer)))
-    with pytest.raises(Exception) as e:
-        b.complete("p", "t")
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        b = AnthropicBackend("cloud", BackendConfig(kind="anthropic", model="claude-opus-5", accepts_temperature=False))
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+        assert b.client.max_retries == 0
+        b._client = b.client.with_options(base_url=f"http://127.0.0.1:{srv.server_address[1]}")
+        with pytest.raises(Exception) as e:
+            b.complete("p", "t")
+    finally:
+        srv.shutdown()
+        srv.server_close()
     assert len(hits) == 1 and isinstance(e.value, Retryable) is again
     assert not again or e.value.after == 7
 
