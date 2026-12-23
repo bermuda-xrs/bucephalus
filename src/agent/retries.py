@@ -35,9 +35,10 @@ def _limit(ctx) -> int:
 
 def notice(ctx, task_id: str, kind: str, detail: dict) -> None:
     from .channel.telegram import send_to_allowed
-    from .github.notify import insert
+    from .github.notify import insert, plain
     from .stream import publish
 
+    detail = {**detail, "text": plain(detail["text"], 600)}
     insert(ctx, "n_" + uuid.uuid4().hex[:12], kind, detail, time.time(), task_id)
     publish(task_id, "notice", {"text": detail["text"]})
     send_to_allowed(ctx, f"{task_id}: {detail['text']}")

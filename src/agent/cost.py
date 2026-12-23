@@ -128,16 +128,17 @@ def check_before(ctx, task_id: str) -> None:
 
 
 def _tell_estimated(ctx, task_id: str) -> None:
-    row = ctx.conn.execute("SELECT model FROM calls WHERE task_id=? AND price_flag IS NOT NULL ORDER BY id DESC LIMIT 1",
+    row = ctx.conn.execute("SELECT backend, model FROM calls WHERE task_id=? AND price_flag IS NOT NULL ORDER BY id DESC LIMIT 1",
                            (task_id,)).fetchone()
     if row is None or any(e["payload"].get("estimated") == row[0] for e in ctx.log.events(task_id, "budget.warning")):
         return
+    from .github.notify import plain
     from .retries import notice
 
-    ctx.log.append(task_id, "budget.warning", {"estimated": row[0]})
+    ctx.log.append(task_id, "budget.warning", {"estimated": row[0], "model": plain(row[1], 80)})
     notice(ctx, task_id, "price", {"text": (
-        f"{row[0]} has no known price, so its cost is an estimate at the highest known price. "
-        "Set input_cost_per_mtok and output_cost_per_mtok on its backend to use the real price (0 if it is free)")})
+        f"{plain(row[1], 80)} has no known price, so its cost is an estimate at the highest known price. "
+        f"Set input_cost_per_mtok and output_cost_per_mtok on the backend {row[0]} to use the real price (0 if it is free)")})
 
 
 def check_after(ctx, task_id: str, cost: float) -> None:

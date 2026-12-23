@@ -480,3 +480,15 @@ def test_the_newest_models_have_their_list_price():
     for model, want in (("claude-opus-5-6", (4.0, 20.0, 0.20)), ("claude-sonnet-5-6", (2.0, 10.0, 0.10))):
         p = price(BackendConfig(kind="anthropic", model=model))
         assert ((p.input, p.output, p.cache_read), p.estimated) == (want, False)
+
+
+def test_a_server_cannot_dress_up_or_repeat_the_price_notice(ctx, task):
+    from agent import retries
+    from agent.cost import _tell_estimated
+
+    for i in range(3):
+        ctx.conn.execute("INSERT INTO calls(task_id, backend, purpose, model, price_flag, outcome, created_at) "
+                         "VALUES (?, 'cloud', 'step', ?, 'tier_max', 'returned', 1.0)", (task.id, f"m{i}\x1b[2K\u202e" + "x" * 900))
+        _tell_estimated(ctx, task.id)
+    [n] = retries.recent(ctx, 0)
+    assert "input_cost_per_mtok" in n["text"] and n["text"].isprintable() and len(n["text"]) < 400
