@@ -38,49 +38,79 @@ def sse(event: dict) -> str:
     return f"id: {event['seq']}\nevent: {event['event']}\ndata: {json.dumps(event['data'])}\n\n"
 
 
-def stream_events(ctx, task_id: str, since_seq: int = -1,
-                  live: bool = False, idle_timeout_s: float = 30.0) -> Iterator[str]:
+KEEPALIVE = ": keepalive\n\n"
+
+
+def _follow(ctx, since: dict[str, int], live: bool, idle_timeout_s: float) -> Iterator[tuple[str, dict | None]]:
+    # yields (task, event), (task, None) when that task ended, ("", None) when all were quiet for a while
     import queue
     import time
 
     from .. import stream as bus
 
-    last = since_seq
+    last, ended = dict(since), set()
 
-    def persisted() -> Iterator[tuple[dict, bool]]:
-        nonlocal last
-        for e in ctx.log.events(task_id, since_seq=last):
-            last = e["seq"]
+    def news(tid: str, replay: bool = False) -> Iterator[tuple[str, dict]]:
+        for e in ctx.log.events(tid, since_seq=last[tid]):
+            last[tid] = e["seq"]
             ce = to_client_event(e)
             if ce and ce["event"] not in ALERT_EVENTS:
-                yield ce, ce["event"] == "task.status" and ce["data"].get("status") not in OPEN_STATUSES
+                yield tid, ce
+                if not replay and ce["event"] == "task.status" and ce["data"].get("status") not in OPEN_STATUSES:
+                    ended.add(tid)
 
-    for ce, _ in persisted():
-        yield sse(ce)
+    for tid in since:
+        yield from news(tid, replay=since[tid] < 0)  # an old end says nothing about a run about to start
     if not live:
         return
 
-    q: "queue.Queue[tuple[str, dict]]" = queue.Queue()
-    unsubscribe = bus.subscribe(task_id, lambda kind, data: q.put((kind, data)))
+    q: "queue.Queue[tuple[str, str, dict]]" = queue.Queue()
+    stops = [bus.subscribe(tid, lambda kind, data, tid=tid: q.put((tid, kind, data))) for tid in since]
     try:
         seq = 10**9
         quiet_since = time.monotonic()
         while True:
-            ended = False
-            for ce, terminal in persisted():
-                yield sse(ce)
-                ended = ended or terminal
-            if ended:
+            for tid in list(last):
+                if tid not in ended:
+                    yield from news(tid)
+                if tid in ended:
+                    del last[tid]
+                    yield tid, None
+            if not last:
                 return
-            try:
-                kind, data = q.get(timeout=min(idle_timeout_s, POLL_S))
-            except queue.Empty:
-                if time.monotonic() - quiet_since >= idle_timeout_s:
-                    quiet_since = time.monotonic()
-                    yield ": keepalive" + chr(10) + chr(10)
-                continue
-            quiet_since = time.monotonic()
-            seq += 1
-            yield sse({"event": f"live.{kind}", "seq": seq, "data": data})
+            sweep_at = time.monotonic() + POLL_S
+            while (left := sweep_at - time.monotonic()) > 0:
+                try:
+                    tid, kind, data = q.get(timeout=min(idle_timeout_s, left))
+                except queue.Empty:
+                    break
+                quiet_since = time.monotonic()
+                if tid not in last or tid in ended:
+                    continue
+                yield from news(tid)
+                seq += 1
+                yield tid, {"event": f"live.{kind}", "seq": seq, "data": data}
+            if time.monotonic() - quiet_since >= idle_timeout_s:
+                quiet_since = time.monotonic()
+                yield "", None
     finally:
-        unsubscribe()
+        for stop in stops:
+            stop()
+
+
+def stream_events(ctx, task_id: str, since_seq: int = -1,
+                  live: bool = False, idle_timeout_s: float = 30.0) -> Iterator[str]:
+    for tid, event in _follow(ctx, {task_id: since_seq}, live, idle_timeout_s):
+        if event:
+            yield sse(event)
+        elif not tid:
+            yield KEEPALIVE
+
+
+def stream_many(ctx, since: dict[str, int], idle_timeout_s: float = 30.0) -> Iterator[str]:
+    for tid, event in _follow(ctx, since, True, idle_timeout_s):
+        if not tid:
+            yield KEEPALIVE
+            continue
+        event = event or {"event": "stream.end", "seq": "end", "data": {}}
+        yield sse({**event, "seq": f"{tid}:{event['seq']}"})

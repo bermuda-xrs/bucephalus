@@ -17,10 +17,10 @@ window.addEventListener("hashchange", () => {
 });
 
 let RETURN_FOCUS = null;           // where focus goes back when a dialog closes
-const S = {conv: null, thread: null, loose: null, archived: false, streams: new Map(), trails: new Map(),
+const S = {conv: null, thread: null, loose: null, archived: false, streams: new Map(), polled: 0, trails: new Map(),
            drafting: new Set(), answers: new Map(), filesTask: null, filesPath: "", pane: "memory",
            lastSide: "", rewind: null, changes: null, callsLoaded: new Set(), toldRetries: new Set(), traceTask: null, trace: null, traceSel: null,
-           run: null, focus: null, unsafe: false, typed: new Map(), nav: 0, sending: false};
+           run: null, focus: null, unsafe: "unknown", typed: new Map(), nav: 0, sending: false};
 
 function toast(msg, bad) {
   const t = $("#toast"); t.textContent = msg; t.className = "show" + (bad ? " bad" : "");
@@ -44,9 +44,6 @@ const ktok = n => n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : Str
 const ago = t => { const d = Date.now() / 1000 - t;
   return d < 90 ? "just now" : d < 5400 ? `${Math.round(d / 60)} min ago`
        : d < 129600 ? `${Math.round(d / 3600)} h ago` : `${Math.round(d / 86400)} days ago`; };
-const FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-setInterval(() => { const f = FRAMES[Math.floor(Date.now() / 90) % FRAMES.length];
-  $$(".spin").forEach(s => { s.textContent = f; }); }, 90);
 
 function statusWord(s) {
   return ({pending: "Waiting", running: "Running", done: "Done", done_unannounced: "Done, not announced",
@@ -112,14 +109,26 @@ function setTheme(mode) {
 function toggleTheme() { setTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light"); }
 try { const m = localStorage.getItem("bucephalus-theme"); if (m) document.documentElement.dataset.theme = m; } catch { /* dark */ }
 
+const UNSAFE = {
+  unknown: "The record could not be checked yet. Nothing can be signed or allowed until it is; it is tried again every few seconds.",
+  broken: "The record does not verify. Nothing can be signed or allowed until that is explained.",
+};
+function redraw() {
+  if (S.conv && S.thread && S.thread.conversation.id === S.conv) renderItems(S.thread.items);
+  else if (S.loose && S.looseIt && S.looseIt.task_id === S.loose) drawItems(renderItem(S.looseIt));
+}
 async function loadAlerts() {
+  let a, crit;
   try {
-    const a = await api("/alerts");
-    const crit = (a.integrity || []).filter(f => f.severity === "critical");
+    a = await api("/alerts");
+    crit = a.integrity.filter(f => f.severity === "critical");
+  } catch { crit = null; }
+  const was = S.unsafe;
+  S.unsafe = !crit ? was || "unknown" : crit.length ? "broken" : "";
+  if (was !== S.unsafe) redraw();
+  if (!crit) return;
+  try {
     for (const r of a.retries || []) if (!S.toldRetries.has(r.id)) { S.toldRetries.add(r.id); toast(r.text); notify(r.kind === "price" ? "Cost is an estimate" : "Trying again", r.text); }
-    const was = S.unsafe;
-    S.unsafe = crit.length > 0;
-    if (was !== S.unsafe) afterChange();
     const box = $("#integrity");
     box.hidden = !crit.length;
     box.innerHTML = crit.length ? `<strong>The record does not verify.</strong>
@@ -140,6 +149,7 @@ async function loadSide() {
   } catch (e) { $("#health").hidden = false; $("#health").textContent = "Can't reach the control plane"; return; }
   $("#health").hidden = true;
   tasks = merged(live, tasks);
+  S.running = tasks.some(t => t.status === "running");
   const sig = JSON.stringify([tasks, gates, listed, S.focus, S.archived, q, SEEN_RUNS.ids.size]);
   if (sig === S.lastSide) return;
   S.lastSide = sig;
@@ -211,10 +221,18 @@ $("#convSearch").addEventListener("input", () => { clearTimeout(searchTimer);
   searchTimer = setTimeout(() => { S.lastSide = ""; loadSide(); }, 200); });
 
 async function newConversation() {
-  S.nav++; showPage(false); closeStreams(); S.conv = null; S.thread = null; S.loose = null; S.run = null; S.focus = null; clearTrace();
-  $("#convTitle").textContent = "New run";
-  renderWelcome(); S.lastSide = ""; loadSide(); updateRing(null); $("#ask").focus();
+  S.nav++; showPage(false); startPage(); $("#ask").focus();
   closeSideOnPhone();
+}
+function startPage() {
+  closeStreams(); S.conv = null; S.thread = null; S.loose = null; S.run = null; S.focus = null; clearTrace();
+  $("#convTitle").textContent = "New run"; $("#convSpent").textContent = "";
+  renderWelcome(); S.lastSide = ""; loadSide(); updateRing(null);
+}
+function clearFiles() {
+  S.filesTask = null; S.filesPath = ""; S.fileOpen = null; S.ide = null;
+  $("#filePath").textContent = "Pick a task to see its workspace.";
+  $("#fileList").innerHTML = ""; $("#filePreview").textContent = ""; $("#removeFile").hidden = true;
 }
 function renderWelcome() {
   if ($("#items .welcome")) return;
@@ -234,8 +252,14 @@ async function refreshThread(scroll) {
   if (!S.conv) return;
   const id = S.conv;
   let th;
-  try { th = await api("/conversations/" + id); } catch (e) { if (S.conv === id) toast(e.message, true); return; }
+  try { th = await api("/conversations/" + id); }
+  catch (e) {
+    if (S.conv !== id) return;
+    if (e.status === 404) { startPage(); if (!filesPage()) clearFiles(); }
+    return toast(e.message, true);
+  }
   if (S.conv !== id) return;
+  const same = JSON.stringify(S.thread) === JSON.stringify(th);
   S.thread = th;
   $("#convTitle").textContent = th.conversation.title;
   $("#archBtn").textContent = th.conversation.archived ? "Unarchive" : "Archive";
@@ -243,8 +267,8 @@ async function refreshThread(scroll) {
   $("#convSpent").textContent = th.items.length ? `$${th.spent.usd.toFixed(4)}, ${secs(th.spent.seconds)}` : "";
   renderItems(th.items);
   syncTrace(th.items);
-  const last = th.items[th.items.length - 1];
-  updateRing(last ? last.task_id : null);
+  const last = th.items[th.items.length - 1], ring = last ? last.task_id : null;
+  if (!same || S.ringFor !== ring) updateRing(ring);
   if (last && S.filesTask !== last.task_id && !filesPage()) loadFiles(last.task_id, "");
   for (const it of th.items) if (["running", "pending", "paused"].includes(it.status) && it.plan && it.plan.status === "approved") openStream(it.task_id);
   for (const it of th.items) if (TERMINAL(it.status) && !S.streams.has(it.task_id) && !S.callsLoaded.has(it.task_id)) loadCalls(it.task_id);
@@ -254,18 +278,26 @@ async function renameConversation() {
   if (!S.conv) return toast("Start a conversation first.");
   const t = prompt("Rename this conversation", $("#convTitle").textContent);
   if (t === null || !t.trim()) return;
-  await api("/conversations/" + S.conv, {method: "PATCH", body: JSON.stringify({title: t})});
-  refreshThread(); S.lastSide = ""; loadSide();
+  changeConversation(S.conv, {title: t});
+}
+async function changeConversation(id, change) {
+  try { await api("/conversations/" + id, {method: "PATCH", body: JSON.stringify(change)}); }
+  catch (e) { toast(e.message, true); return false; }
+  S.lastSide = ""; loadSide(); if (id === S.conv) refreshThread();
+  return true;
 }
 async function pinConversation() {
   if (!S.conv || !S.thread) return toast("Start a conversation first.");
-  await api("/conversations/" + S.conv, {method: "PATCH", body: JSON.stringify({pinned: !S.thread.conversation.pinned})});
-  S.lastSide = ""; loadSide(); refreshThread();
+  changeConversation(S.conv, {pinned: !S.thread.conversation.pinned});
 }
 async function download(path, name) {
-  const r = await fetch(path, {headers: {"Authorization": "Bearer " + TOKEN}});
-  if (!r.ok) return toast(`Export failed: ${r.status} ${r.statusText}`, true);
-  const url = URL.createObjectURL(await r.blob());
+  let blob;
+  try {
+    const r = await fetch(path, {headers: {"Authorization": "Bearer " + TOKEN}});
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `${r.status} ${r.statusText}`);
+    blob = await r.blob();
+  } catch (e) { return toast(`Export failed: ${e.message}`, true); }
+  const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
@@ -283,9 +315,10 @@ async function deleteConversation(id, title, n) {
   let r;
   try {
     r = await post(`/conversations/${encodeURIComponent(id)}/delete`, {phrase: typed.trim()});
-    toast(`Deleted ${r.removed.length} task${r.removed.length === 1 ? "" : "s"} and ${r.records} records.`);
+    toast(`Deleted ${r.removed.length} task${r.removed.length === 1 ? "" : "s"} and ${r.records || "no"} records.`);
   } catch (e) { return toast(e.message, true); }
-  if (S.conv === id) { S.conv = null; S.thread = null; }
+  if (S.conv === id) startPage();
+  if (r.removed.includes(S.filesTask)) clearFiles();
   if (S.traceTask && r.removed.includes(S.traceTask)) { S.traceTask = null; S.trace = null; renderTrace(); }
   S.lastSide = ""; loadSide(); openPane("sessions");
 }
@@ -334,9 +367,7 @@ function regrouped() {
 async function archiveConversation() {
   if (!S.conv || !S.thread) return;
   const now = !S.thread.conversation.archived;
-  await api("/conversations/" + S.conv, {method: "PATCH", body: JSON.stringify({archived: now})});
-  toast(now ? "Archived. It is under Show archived." : "Back in the list.");
-  S.lastSide = ""; loadSide(); refreshThread();
+  if (await changeConversation(S.conv, {archived: now})) toast(now ? "Archived. It is under Show archived." : "Back in the list.");
 }
 
 function renderItems(items) {
@@ -356,10 +387,12 @@ function renderItems(items) {
 }
 function drawItems(html) {
   const box = $("#items"), at = document.activeElement;
+  if (S.drawn && S.drawn.html === html && S.drawn.first === box.firstElementChild) return;
   const typed = $$("#items .sendback:not([hidden]) input").map(i => [i.id, i.value]);
   const focus = box.contains(at) && {id: at.id, action: at.dataset.action, args: at.dataset.args, confirm: at.dataset.for,
                                      from: at.selectionStart, to: at.selectionEnd};
   box.innerHTML = html;
+  S.drawn = {html, first: box.firstElementChild};
   for (const [id, value] of typed) {
     const i = document.getElementById(id);
     if (i) { i.value = value; i.closest(".sendback").hidden = false; }
@@ -426,6 +459,7 @@ function planCard(it) {
              : `<div class="settle clear">Nothing to settle. It should run to the end unattended.</div>`}
     <ol class="track" aria-label="Steps">${steps || '<li class="empty">The plan has no steps.</li>'}</ol>
     <p class="totals">${(pl.steps || []).length} steps, about ${secs(pl.total_est_seconds || 0)} in total.</p>
+    ${S.unsafe ? `<p class="caveat">${UNSAFE[S.unsafe]}</p>` : ""}
     <div class="sign">
       <div class="seal" id="seal-${esc(it.task_id)}">
         <div class="seal-ring" aria-hidden="true"></div>
@@ -543,7 +577,7 @@ async function doRewind(taskId, what) {
 }
 function goalOf(taskId) {
   const it = ((S.thread && S.thread.items) || []).find(x => x.task_id === taskId);
-  return it ? it.goal : taskId === S.loose ? S.looseGoal || "" : "";
+  return it ? it.goal : taskId === S.loose && S.looseIt ? S.looseIt.goal : "";
 }
 function askAgain(taskId) { send(goalOf(taskId)); }
 function editAsk(taskId) { const a = $("#ask"); a.value = goalOf(taskId); a.focus(); a.setSelectionRange(a.value.length, a.value.length); }
@@ -557,7 +591,7 @@ function approvalCard(g, it) {
     <p>${esc(g.reason)}</p>
     ${typed ? `<label class="confirm">A step that uses it can't be undone. Type <code>${esc(g.tool)}</code> to allow it.
       <input data-confirm="${esc(g.tool)}" data-for="${esc(g.id)}" value="${esc(said)}" autocomplete="off"></label>` : ""}
-    ${S.unsafe ? `<p class="caveat">The record does not verify, so nothing can be allowed until that is explained.</p>` : ""}
+    ${S.unsafe ? `<p class="caveat">${UNSAFE[S.unsafe]}</p>` : ""}
     <div class="row">
       <button class="btn hold" id="al-${esc(g.id)}" data-action="decide" ${args(g.id, "approve", g.task_id)}
         ${S.unsafe || (typed && said.trim() !== g.tool) ? "disabled" : ""}>Allow this once</button>
@@ -595,8 +629,9 @@ function showPreset() {
 }
 for (const id of ["scope", "budUsd", "modelPick"]) {
   const el = document.getElementById(id);
-  if (el) el.addEventListener("input", () => { if (S.preset) { S.preset = null; showPreset(); } });
+  if (el) el.addEventListener("input", dropPreset);
 }
+function dropPreset() { if (S.preset) { S.preset = null; showPreset(); } }
 async function savePreset() {
   const name = $("#presetName").value.trim(), usd = $("#budUsd").value;
   const ex = MODELS && MODELS.executor, rv = MODELS && MODELS.reviewer;
@@ -605,6 +640,7 @@ async function savePreset() {
   try {
     await api(`/presets/${encodeURIComponent(name)}`, {method: "PUT", body: JSON.stringify(body)});
     toast(`Saved ${name}.`);
+    if (S.preset === name) S.presetBody = body;
   } catch (e) { return toast(e.message, true); }
   openPane("settings");
 }
@@ -615,7 +651,7 @@ async function applyPreset(name) {
   } catch (e) { return toast(e.message, true); }
   $("#scope").value = p.scope;
   $("#budUsd").value = p.budget_usd == null ? "" : p.budget_usd;
-  S.preset = name; showPreset(); loadModels();
+  S.preset = name; S.presetBody = p; showPreset(); loadModels();
   toast(`New tasks start from ${name}.`);
 }
 async function deletePreset(name) {
@@ -623,7 +659,7 @@ async function deletePreset(name) {
   try {
     await api(`/presets/${encodeURIComponent(name)}`, {method: "DELETE"});
   } catch (e) { return toast(e.message, true); }
-  if (S.preset === name) { S.preset = null; showPreset(); }
+  if (S.preset === name) dropPreset();
   openPane("settings");
 }
 async function send(given) {
@@ -662,7 +698,7 @@ async function draft(taskId) {
 }
 function showSendBack(taskId) { $("#back-" + taskId).hidden = false; $("#why-" + taskId).focus(); }
 async function sign(taskId, planId) {
-  if (S.unsafe) return toast("The record does not verify. Nothing can be signed until that is explained.", true);
+  if (S.unsafe) return toast(UNSAFE[S.unsafe], true);
   try {
     await post(`/tasks/${taskId}/plan/approve`, {plan_id: planId, edits: []});
     const seal = $("#seal-" + taskId);
@@ -679,7 +715,7 @@ async function sendBack(taskId, planId) {
   } catch (e) { toast(e.message, true); }
 }
 async function decide(id, d, taskId) {
-  if (S.unsafe && d === "approve") return toast("The record does not verify. Nothing can be allowed until that is explained.", true);
+  if (S.unsafe && d === "approve") return toast(UNSAFE[S.unsafe], true);
   if (d === "approve" && !confirmed(id)) return toast("Type the tool's name first.", true);
   try {
     const r = await post("/approvals/" + id, {decision: d});
@@ -712,7 +748,7 @@ async function looseItem(taskId) {
   let plan = null;
   try { const p = await api(`/tasks/${taskId}/plan`); plan = {plan_id: p.plan_id, status: p.status, body: p.plan}; }
   catch (e) { if (e.status !== 404) toast(e.message, true); }
-  return {task_id: taskId, goal: t.goal, scope: [], status: t.status, created_at: Date.now() / 1000,
+  return {task_id: taskId, goal: t.goal, scope: t.scope, status: t.status, created_at: t.created_at,
           budget: t.budget, spent_usd: t.spent_usd, task_usd: t.task_usd, plan, approvals: gates.pending, answer: t.answer_shown, who: t.who, pr: t.pr, retries: t.retries};
 }
 async function openTaskAlone(taskId) {
@@ -720,7 +756,7 @@ async function openTaskAlone(taskId) {
   showPage(false); closeStreams(); S.conv = null; S.thread = null; S.loose = taskId;
   const it = await looseItem(taskId).catch(e => { toast(e.message, true); return null; });
   if (!it || nav !== S.nav) return;
-  S.looseGoal = it.goal;
+  S.looseIt = it;
   if (TERMINAL(it.status)) markSeen(taskId);
   if (S.focus !== taskId) { S.focus = taskId; S.lastSide = ""; loadSide(); }
   $("#convTitle").textContent = firstLine(it.goal);
@@ -734,13 +770,17 @@ async function refreshLoose() {
   const taskId = S.loose, it = await looseItem(taskId).catch(() => null);
   if (!it || S.loose !== taskId) return;
   if (TERMINAL(it.status)) markSeen(taskId);
-  drawItems(renderItem(it)); updateRing(taskId);
+  const same = JSON.stringify(S.looseIt) === JSON.stringify(it);
+  S.looseIt = it;
+  drawItems(renderItem(it));
+  if (!same || S.ringFor !== taskId) updateRing(taskId);
   if (it.status === "running") openStream(taskId);
 }
 async function openLooseList() {
   const nav = ++S.nav;
   showPage(false); closeStreams(); S.conv = null; S.loose = null; clearTrace();
-  const d = await api("/tasks");
+  let d;
+  try { d = await api("/tasks"); } catch (e) { return toast(e.message, true); }
   if (nav !== S.nav) return;
   const loose = [];
   for (const t of d.tasks.filter(t => !t.conversation_id)) loose.push(`<button class="side-item" data-action="openTaskAlone" ${args(t.task_id)}>
@@ -750,19 +790,27 @@ async function openLooseList() {
   closeSideOnPhone();
 }
 
-function closeStreams() { for (const c of S.streams.values()) c.abort(); S.streams.clear(); }
-async function openStream(taskId) {
+function closeStreams() { S.streams.clear(); clearTimeout(S.followSoon); if (S.live) S.live.abort(); S.live = null; }
+function openStream(taskId) {
   if (S.streams.has(taskId)) return;
-  const ctl = new AbortController(); S.streams.set(taskId, ctl);
+  S.streams.set(taskId, -1);
   S.trails.set(taskId, {tools: [], live: "", waiting: false, step: null});   // the replay rebuilds it
+  S.drawn = null;
   const tools = $("#tools-" + taskId); if (tools) tools.innerHTML = "";
+  clearTimeout(S.followSoon); S.followSoon = setTimeout(follow, 0);
+}
+async function follow() {   // one connection for every task: a browser allows about six per host, shared by all its tabs
+  if (S.live) S.live.abort();
+  const ctl = S.live = new AbortController();
   try {
-    const r = await fetch(`/tasks/${taskId}/stream`, {headers: {"Authorization": "Bearer " + TOKEN}, signal: ctl.signal});
+    const q = [...S.streams].map(([id, seq]) => `task=${encodeURIComponent(id)}:${seq}`).join("&");
+    const r = await fetch(`/stream?${q}`, {headers: {"Authorization": "Bearer " + TOKEN}, signal: ctl.signal});
+    if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
     const reader = r.body.getReader(), dec = new TextDecoder();
     let buf = "";
     for (;;) {
       const {value, done} = await reader.read();
-      if (done) break;
+      if (done || S.live !== ctl) break;
       buf += dec.decode(value, {stream: true});
       let i;
       while ((i = buf.indexOf("\n\n")) >= 0) {
@@ -772,11 +820,16 @@ async function openStream(taskId) {
           const k = line.indexOf(": "); if (k < 0) continue;
           ev[line.slice(0, k)] = line.slice(k + 2);
         }
-        if (ev.event) onEvent(taskId, ev.event, JSON.parse(ev.data || "{}"));
+        if (!ev.event) continue;
+        const [taskId, seq] = ev.id.split(":");
+        if (!S.streams.has(taskId)) continue;
+        if (ev.event === "stream.end") { S.streams.delete(taskId); continue; }
+        if (!ev.event.startsWith("live.")) S.streams.set(taskId, Number(seq));
+        onEvent(taskId, ev.event, JSON.parse(ev.data || "{}"));
       }
     }
-  } catch (e) { if (e.name !== "AbortError") toast("Live output stopped: " + e.message, true); }
-  S.streams.delete(taskId);
+  } catch (e) { if (S.live === ctl) toast("Live output stopped: " + e.message, true); }
+  if (S.live === ctl) { S.live = null; S.streams.clear(); }
 }
 function trail(taskId) {
   if (!S.trails.has(taskId)) S.trails.set(taskId, {tools: [], live: "", waiting: false, step: null});
@@ -788,7 +841,7 @@ async function loadCalls(taskId) {
   try { calls = await api(`/tasks/${taskId}/calls`); } catch { return; }
   const tr = trail(taskId);
   if (tr.tools.length || !calls.length) return;
-  tr.tools = calls.map(c => ({key: c.key, tool: c.tool, preview: c.preview, ok: c.ok, ms: c.ms}));
+  tr.tools = calls.map(c => ({key: c.key, tool: c.tool, preview: c.preview, ok: c.ok ?? null, ms: c.ms}));   // null: the run ended and no answer came
   const box = $("#tools-" + taskId);
   if (box) box.innerHTML = tr.tools.map(x => toolCard(x, taskId)).join("");
 }
@@ -812,8 +865,8 @@ async function toggleTool(taskId, key) {
   if (box) box.innerHTML = tr.tools.map(x => toolCard(x, taskId)).join("");
 }
 function toolCard(t, taskId) {
-  const res = t.ok === undefined ? `<span class="spin"></span>` : `${t.ok ? "done" : "failed"}, ${t.ms} ms`;
-  const open = t.ok !== undefined && t.key && taskId;
+  const res = t.ok === undefined ? `<span class="spin"></span>` : t.ok === null ? "no answer" : `${t.ok ? "done" : "failed"}, ${t.ms} ms`;
+  const open = t.ok != null && t.key && taskId;
   return `<div class="tool ${t.ok === undefined ? "" : t.ok ? "ok" : "bad"}">
     <span class="name">${open ? `<button class="quiet" data-action="toggleTool" ${args(taskId, t.key)}>${t.open ? "▾" : "▸"} ${esc(t.tool)}</button>` : esc(t.tool)}</span><span class="pv" title="${esc(t.preview)}">${esc(t.preview)}</span>
     <span class="res">${res}</span>${toolDetail(t)}</div>`;
@@ -840,12 +893,14 @@ function onEvent(taskId, name, d) {
     tr.live = ""; if (live) live.textContent = "";
     redrawTools();
   } else if (name === "tool.returned") {
-    const t = [...tr.tools].reverse().find(x => x.key === (d.key || "") && x.ok === undefined);
+    const t = [...tr.tools].reverse().find(x => x.key === (d.key || "") && x.ok == null);
     if (t) { t.ok = !!d.ok; t.ms = d.wall_ms; redrawTools(); }
   } else if (name === "delegation.opened") {
     tr.tools.push({key: "", tool: "delegated", preview: d.child_task_id || d.goal || "a sub-task", ok: true, ms: 0});
     redrawTools();
   } else if (name === "task.status" && TERMINAL(d.status || "")) {
+    for (const t of tr.tools) if (t.ok === undefined) t.ok = null;
+    redrawTools();
     setTimeout(afterChange, 300);
   } else if (name === "task.status" || name === "budget.updated") {
     clearTimeout(onEvent._t); onEvent._t = setTimeout(afterChange, 1500);
@@ -1288,8 +1343,9 @@ async function mapLoadVisible() {
 }
 async function mapRefresh() {
   if (document.hidden || S.pane !== "map" || !S.map) return;
-  const before = new Map((S.mapOutline.tasks || []).map(t => [t.id, t.status + t.steps]));
+  const was = JSON.stringify(S.mapOutline), before = new Map((S.mapOutline.tasks || []).map(t => [t.id, t.status + t.steps]));
   try { await mapOutline(); } catch { return; }
+  if (JSON.stringify(S.mapOutline) === was) return;
   for (const t of S.mapOutline.tasks) if (before.get(t.id) !== t.status + t.steps) S.mapDetail.delete(t.id);
   mapRender();
   mapLoadVisible();
@@ -1316,11 +1372,13 @@ function mapKey(e) {
 async function drawMap() {
   const host = $("#mapHost");
   if (!host) return;
+  const left = () => $("#mapHost") !== host || $("#control").hidden;
   try { await loadForceGraph(); } catch (e) { host.textContent = e.message; return; }
+  if (left()) return;
   dropMap();
   S.mapDetail = new Map(); S.mapTick = 0; S.mapFocus = null; S.mapZoom = 0; S.mapReady = false;
   try { await mapOutline(); } catch (e) { host.textContent = e.message; return; }
-  if (S.pane !== "map" || !$("#mapHost")) return;
+  if (left()) return;
   if (!S.mapOutline.tasks.length) { host.textContent = "No tasks yet. Each task you run appears here, under its conversation."; return; }
   const pal = Object.fromEntries(Object.entries(GRAPH_COLOR).map(([k, v]) => [k, cssVar(v)]));
   const tcol = st => cssVar(TASK_COLOR[st] || "--dim"), bad = cssVar("--needs"), ground = cssVar("--ground");
@@ -1672,8 +1730,16 @@ function ideTree(dir) {
   }).join("") || '<li class="empty">Empty</li>'}</ul>`;
 }
 function ideRender() {
+  const at = document.activeElement, box = ["editText", "draftText", "draftName"].includes(at.id) && at;
+  const [from, to, top] = box ? [box.selectionStart, box.selectionEnd, box.scrollTop] : [];
+  ideDraw();
+  const now = box && ($("#" + box.id) || (box.id === "draftText" && $("#editText")));
+  if (!now) return;
+  now.focus({preventScroll: true}); now.setSelectionRange(from, to); now.scrollTop = top;
+}
+function ideDraw() {
   const I = S.ide, tree = $("#treePg"), ed = $("#edPg");
-  if (!tree || !ed) return;
+  if (!I || !tree || !ed) return;
   const t = I.tabs.find(x => x.path === I.tab);
   S.fileOpen = t && !t.draft ? t.path : null;
   $("#filePathPg").innerHTML = I.base ? `<a class="link" href="${esc(cursorUrl(I.abs))}" title="Open this workspace in Cursor">${
@@ -1696,7 +1762,7 @@ function ideRender() {
       id="draftName" value="${esc(t.name)}" spellcheck="false" aria-label="File name"></label><button class="btn primary"
       data-action="ideSave" ${args(t.path)}>Save as a new file</button><span class="note">Ctrl+S. Saved as a file you
       added, marked untrusted; nothing is overwritten.</span></div>
-      <textarea class="draft" id="draftText" spellcheck="false" aria-label="Contents of the new file">${esc(t.text)}</textarea>`;
+      <textarea class="draft" id="draftText" spellcheck="false" aria-label="Contents of the new file">\n${esc(t.text)}</textarea>`;
     return;
   }
   const d = t.d, md = d.text !== undefined && isMarkdownFile(d.path);
@@ -1705,7 +1771,7 @@ function ideRender() {
       class="btn primary" data-action="ideEditSave" ${args(d.path)}>Save</button><button class="quiet" data-action="ideEditCancel"
       ${args(d.path)}>Cancel</button><span class="note">Ctrl+S. Overwrites the file; the old text stays in the task's
       record and the agent is told when it resumes.</span></div>
-      <textarea class="draft" id="editText" spellcheck="false" aria-label="Contents of ${esc(d.path)}">${esc(t.edit)}</textarea>`;
+      <textarea class="draft" id="editText" spellcheck="false" aria-label="Contents of ${esc(d.path)}">\n${esc(t.edit)}</textarea>`;
     return;
   }
   ed.innerHTML = `<div class="tabs">${tabs}</div><div class="ed-bar"><span class="crumb">${esc(d.path)}</span>
@@ -1748,7 +1814,7 @@ function ideDraft(dir, name, text) {
   const I = S.ide;
   if (!I || !I.base) return toast("Pick a task first: files go into a task's workspace.", true);
   const path = `draft:${++I.n}`;
-  I.tabs.push({path, draft: true, dir, name, text}); I.tab = path; ideRender();
+  I.tabs.push({path, draft: true, dir, name, text, eol: eolOf(text)}); I.tab = path; ideRender();
   const box = $("#draftText"); if (box) box.focus();
 }
 function ideNew() { ideDraft(S.filesPath || (S.ide && S.ide.base), "untitled.txt", ""); }
@@ -1759,21 +1825,37 @@ function ideCopy(p) {
 async function ideSave(key) {
   const I = S.ide, t = ideTabOf(key);
   if (!t || !t.name.trim()) return toast("Give the file a name.", true);
+  if (t.saving) return toast("Still saving. Save again in a moment.", true);
+  const text = t.text;
+  t.saving = true;
   const b64 = await new Promise((ok, bad) => { const r = new FileReader();
-    r.onload = () => ok(String(r.result).split(",", 2)[1] || ""); r.onerror = bad; r.readAsDataURL(new Blob([t.text])); });
-  let out;
+    r.onload = () => ok(String(r.result).split(",", 2)[1] || ""); r.onerror = bad; r.readAsDataURL(new Blob([text])); });
   try {
-    out = await post(`/tasks/${S.filesTask}/files`, {path: `${t.dir}/${t.name.trim()}`, content_b64: b64});
+    const out = await post(`/tasks/${S.filesTask}/files`, {path: `${t.dir}/${t.name.trim()}`, content_b64: b64});
+    toast(`Saved ${out.path}, marked untrusted.`);
+    const d = await api(`/tasks/${I.task}/files?path=${encodeURIComponent(out.path)}`);
+    Object.assign(t, {draft: false, path: d.path, d, base: d.sha256, edit: t.text === text ? undefined : t.text});
+    if (I.tab === key) I.tab = d.path;
   } catch (e) { return toast(e.message, true); }
-  toast(`Saved ${out.path}, marked untrusted.`);
-  I.tabs = I.tabs.filter(x => x.path !== key); I.kids.delete(t.dir);
-  await ideOpen(I.task, t.dir); ideOpen(I.task, out.path);
+  finally { t.saving = false; }
+  if (S.ide !== I) return;
+  I.kids.delete(t.dir); ideRender(); ideOpen(I.task, t.dir);
 }
 function ideSource(p) { const t = ideTabOf(p); t.source = !t.source; ideRender(); }
 function ideDirty(t) { return !t.draft && t.edit !== undefined && t.edit !== t.d.text; }
+const eolOf = text => (text.match(/\r\n?|\n/) || ["\n"])[0];
+// a textarea turns every ending into \n. One input is one edit: lines above it keep their place from the top, the rest from the end
+function keepEndings(was, now, eol) {
+  if (eol === "\n" && !was.includes("\r")) return now;
+  const ends = was.match(/\r\n?|\n/g) || [], a = was.split(/\r\n?|\n/), b = now.split("\n");
+  let same = 0;
+  while (same < a.length && same < b.length && a[same] === b[same]) same++;
+  const end = i => ends.length ? ends[Math.min(i < same ? i : Math.max(same, i - b.length + a.length), ends.length - 1)] : eol;
+  return b.map((line, i) => i < b.length - 1 ? line + end(i) : line).join("");
+}
 function ideEdit(p) {
   const t = ideTabOf(p);
-  t.edit = t.d.text; t.base = t.d.sha256; ideRender();
+  t.edit = t.d.text; t.base = t.d.sha256; t.eol = eolOf(t.d.text); ideRender();
   const box = $("#editText"); if (box) box.focus();
 }
 function ideEditCancel(p) {
@@ -1783,12 +1865,16 @@ function ideEditCancel(p) {
 }
 async function ideEditSave(p, undo) {
   const t = ideTabOf(p), text = undo ? t.prev.text : t.edit, base = undo ? t.prev.sha : t.base;
+  if (t.saving) return toast("Still saving. Save again in a moment.", true);
+  t.saving = true;
   let out;
   try {
     out = await api(`/tasks/${S.filesTask}/files`, {method: "PUT", body: JSON.stringify({path: p, text, base_sha256: base})});
   } catch (e) { return toast(e.status === 409 ? `${e.message}.` : e.message, true); }
+  finally { t.saving = false; }
   t.prev = undo ? null : {text: t.d.text, sha: out.sha256};
-  t.d = {...t.d, text, sha256: out.sha256, bytes: out.bytes}; t.edit = undefined;
+  t.d = {...t.d, text, sha256: out.sha256, bytes: out.bytes}; t.base = out.sha256;
+  if (t.edit === text) t.edit = undefined;
   toast(undo ? `Put ${p} back as it was.` : `Saved ${p}.`);
   ideRender();
 }
@@ -1797,13 +1883,13 @@ document.addEventListener("input", e => {
   const t = S.ide && ideTabOf(S.ide.tab);
   if (!t) return;
   if (e.target.id === "editText") {
-    t.edit = e.target.value;
+    t.edit = keepEndings(t.edit, e.target.value, t.eol);
     const b = $('#edPg .tab[aria-current="true"] button');
     if (b) b.textContent = t.path.split("/").pop() + (ideDirty(t) ? " *" : "");
     return;
   }
   if (!t.draft) return;
-  if (e.target.id === "draftText") t.text = e.target.value;
+  if (e.target.id === "draftText") t.text = keepEndings(t.text, e.target.value, t.eol);
   if (e.target.id === "draftName") t.name = e.target.value;
 });
 document.addEventListener("keydown", e => {
@@ -1833,15 +1919,16 @@ function wireDrop(drop) {
 wireDrop($("#drop"));
 
 function showPage(on) {
+  if (!on) dropMap();
   $("#control").hidden = !on; $(".thread").hidden = on;
   $("#app").classList.toggle("page-on", on);
   if (!on) $$(".pages [data-pane]").forEach(b => b.setAttribute("aria-current", "false"));
 }
 function openControl() { openPane(S.pane); }
-function closeControl() { dropMap(); showPage(false); }
+function closeControl() { showPage(false); }
 function restoreFocus() { const r = RETURN_FOCUS; RETURN_FOCUS = null; if (r && r.focus && r.offsetParent !== null) r.focus(); }
 async function openPane(name) {
-  S.nav++; dropMap();
+  S.nav++; dropMap(); S.schedEdit = null;
   S.pane = name; showPage(true); closeSideOnPhone();
   $$(".pages [data-pane]").forEach(b => b.setAttribute("aria-current", String(b.dataset.pane === name)));
   $$(".pages details[open]").forEach(d => { d.open = false; });
@@ -2134,12 +2221,12 @@ const PANES = {
           <button class="quiet" data-action="editSchedule" ${args(s.id, s.spec, s.goal, s.scope)}>Edit</button>
           <button class="quiet" data-action="removeSchedule" ${args(s.id)}>Remove</button></td></tr>`).join("")
         || '<tr><td colspan="5" class="empty">No schedules yet.</td></tr>'}</table>
-      <h4 id="schFormH">${S.schedEdit ? "Edit a schedule" : "Add a schedule"}</h4>
+      <h4 id="schFormH">Add a schedule</h4>
       <div class="grid2"><label class="field">When (cron: minute hour day month weekday)<input id="schSpec" placeholder="0 9 * * 1"></label>
       <label class="field">Workspace<input id="schScope" value="work"></label></div>
       <label class="field">Goal<textarea id="schGoal" placeholder="Summarise what changed in work/ this week."></textarea></label>
-      <div class="row"><button class="btn primary" data-action="addSchedule" id="schSave">${S.schedEdit ? "Save as a new schedule" : "Add schedule"}</button>
-        <button class="btn" data-action="cancelScheduleEdit" id="schCancel"${S.schedEdit ? "" : " hidden"}>Cancel</button></div>
+      <div class="row"><button class="btn primary" data-action="addSchedule" id="schSave">Add schedule</button>
+        <button class="btn" data-action="cancelScheduleEdit" id="schCancel" hidden>Cancel</button></div>
       <h4>Parked runs</h4>${d.parked.map(n => `<div class="entry"><code>${esc(n.task_id)}</code> ${esc(n.kind)}, ${ago(n.created_at)}</div>`).join("")
         || '<div class="empty">None.</div>'}`;
   },
@@ -2313,9 +2400,7 @@ What to do, in the words a model reads.</textarea></label>
 };
 
 async function patchConversation(id, field, value) {
-  try { await api("/conversations/" + id, {method: "PATCH", body: JSON.stringify({[field]: value})}); }
-  catch (e) { return toast(e.message, true); }
-  S.lastSide = ""; loadSide(); if (id === S.conv) refreshThread(); openPane("sessions");
+  if (await changeConversation(id, {[field]: value})) openPane("sessions");
 }
 function exportOne(id, title) {
   download(`/conversations/${id}/export?format=md`, `${String(title).slice(0, 60).replace(/[^\w.-]+/g, "-")}.md`);
@@ -2333,8 +2418,9 @@ async function modelCall(req, done) {
   try { const r = await req; toast(r.warning || done(r), !!r.warning); } catch (e) { toast(e.message, true); }
   loadModels(); if (S.pane === "models" && !$("#control").hidden) openPane("models");
 }
-function useModel(m) { modelCall(post("/models/select", {model: m}), () => `New tasks run on ${m}.`); }
+function useModel(m) { dropPreset(); modelCall(post("/models/select", {model: m}), () => `New tasks run on ${m}.`); }
 function useReviewer(m) {
+  dropPreset();
   modelCall(post("/models/select", {model: m, slot: MODELS.reviewer.slot}), () => `The reviewer now runs on ${m}.`);
 }
 function loadModel(m) { toast(`Loading ${m}`); modelCall(post("/models/run", {model: m}), r => `${m} is loaded (${r.seconds} s).`); }
@@ -2345,7 +2431,8 @@ async function readDoc(name) {
   try { d = await api("/documents/" + encodeURIComponent(name)); } catch (e) { return toast(e.message, true); }
   S.doc = name;
   $$(".doc-list .side-item").forEach(b => b.setAttribute("aria-current", String(b.dataset.args === JSON.stringify([name]))));
-  const el = $("#docBody"); el.innerHTML = renderMarkdown(d.text); el.scrollTop = 0;
+  const el = $("#docBody"); if (!el) return;
+  el.innerHTML = renderMarkdown(d.text); el.scrollTop = 0;
 }
 async function makeBackup() {
   try { const r = await post("/system/backup", {}); toast(r.problems.length ? `Wrote ${r.name}, but it fails its check: ${r.problems[0]}` : `Wrote ${r.name}.`, r.problems.length > 0); openPane("system"); }
@@ -2477,11 +2564,12 @@ async function forgetMemory(text) {
 }
 async function addSchedule() {
   const body = {spec: $("#schSpec").value.trim(), goal: $("#schGoal").value.trim(), scope: $("#schScope").value.trim() || "work"};
+  const editing = S.schedEdit;
   try {
-    if (S.schedEdit) await api("/schedules/" + S.schedEdit, {method: "PUT", body: JSON.stringify(body)});
+    if (editing) await api("/schedules/" + editing, {method: "PUT", body: JSON.stringify(body)});
     else await post("/schedules", body);
-    toast(S.schedEdit ? "Saved as a new schedule; the old one is removed." : "Scheduled. Each firing drafts a task whose plan you still sign.");
-    S.schedEdit = null; openPane("schedules");
+    toast(editing ? "Saved as a new schedule; the old one is removed." : "Scheduled. Each firing drafts a task whose plan you still sign.");
+    openPane("schedules");
   } catch (e) { toast(e.message, true); }
 }
 function editSchedule(id, spec, goal, scope) {
@@ -2489,7 +2577,7 @@ function editSchedule(id, spec, goal, scope) {
   $("#schFormH").textContent = "Edit a schedule"; $("#schSave").textContent = "Save as a new schedule";
   $("#schCancel").hidden = false; $("#schSpec").focus();
 }
-function cancelScheduleEdit() { S.schedEdit = null; openPane("schedules"); }
+function cancelScheduleEdit() { openPane("schedules"); }
 async function scheduleCall(req, done) {
   try { await req; toast(done); } catch (e) { toast(e.message, true); }
   openPane("schedules");
@@ -2537,7 +2625,10 @@ async function viewSkill(id) {
 }
 let MODELS = null;
 async function loadModels() {
+  const applied = S.presetBody;
   try { MODELS = await api("/models"); } catch { return; }
+  if (S.preset && applied === S.presetBody && [[applied.executor_model, MODELS.executor], [applied.reviewer_model, MODELS.reviewer || MODELS.executor]]
+      .some(([want, now]) => want && (!now || now.model !== want))) dropPreset();
   const ex = MODELS.executor, pick = $("#modelPick"), btn = $("#runModel");
   if (!ex) return;
   const srv = MODELS.servers.find(s => s.endpoint === ex.endpoint);
@@ -2583,7 +2674,8 @@ async function acceptMemory() {
 
 let SUITE = null;
 async function loadSuites() {
-  const d = await api("/suites");
+  let d;
+  try { d = await api("/suites"); } catch (e) { return toast(e.message, true); }
   $("#minTrials").textContent = d.min_paired_trials;
   $("#suiteRows").innerHTML = d.suites.length ? d.suites.map(s => {
     const pct = Math.min(100, Math.round(100 * s.n_tasks / d.min_paired_trials));
@@ -2608,7 +2700,7 @@ async function delSuite(id, name) {
   toast("Suite deleted."); loadSuites();
 }
 async function openSuite(id) {
-  SUITE = await api("/suites/" + id);
+  try { SUITE = await api("/suites/" + id); } catch (e) { return toast(e.message, true); }
   $("#tCrit").innerHTML = SUITE.verifiers.filter(v => v !== "always_pass")
     .map(v => `<option ${v === "expected_value" ? "selected" : ""}>${esc(v)}</option>`).join("");
   $("#sdTitle").textContent = `${SUITE.name}: ${SUITE.n_tasks} of ${SUITE.min_paired_trials} tasks`;
@@ -3036,6 +3128,22 @@ new MutationObserver(() => document.querySelectorAll("i[data-pct]").forEach(i =>
   i.style.width = i.dataset.pct + "%";
 })).observe(document.body, {childList: true, subtree: true});
 
+const REST_MS = 30000, AWAY_MS = 60000;
+let touched = Date.now();
+function resting() {
+  return !S.running && !S.streams.size && !S.drafting.size && S.unsafe !== "unknown" && Date.now() - touched > AWAY_MS;
+}
+function poll() {
+  S.polled = Date.now(); loadAlerts(); loadSide();
+  if (S.streams.size || S.drafting.size || S.rewind || S.changes) return;
+  if (S.conv) refreshThread(); else if (S.loose) refreshLoose();
+}
+function wake() {
+  const was = resting();
+  touched = Date.now();
+  if (was) { poll(); loadModels(); }
+}
+
 (async () => {
   applyTheme().then(() => BG.load()); renderWelcome();
   try { if (localStorage.getItem("bucephalus-side") === "closed") $("#app").classList.add("side-closed"); } catch { /* open */ }
@@ -3054,13 +3162,15 @@ new MutationObserver(() => document.querySelectorAll("i[data-pct]").forEach(i =>
   } catch { $("#health").hidden = false; $("#health").textContent = "Can't reach the control plane"; }
   loadAlerts(); loadModels(); await loadSide(); updateRing(null);
   if (OPEN.theme === "light" || OPEN.theme === "dark") setTheme(OPEN.theme);
-  if (OPEN.task) await openTaskOf(OPEN.task);
+  if (S.nav) { /* a page was opened while this was loading: it stays */ }
+  else if (OPEN.task) await openTaskOf(OPEN.task);
   else if (OPEN.conv) await selectConversation(OPEN.conv);
   else if (OPEN.conv !== "") {
     const first = $("#convList [data-action=openTaskOf]");
     if (first) await openTaskOf(JSON.parse(first.dataset.args)[0]);
   }
   if (OPEN.pane && PANES[OPEN.pane]) openPane(OPEN.pane);
-  setInterval(loadModels, 20000);
-  setInterval(() => { loadAlerts(); loadSide(); if (!S.streams.size && !S.drafting.size && !S.rewind && !S.changes) { if (S.conv) refreshThread(); else if (S.loose) refreshLoose(); } }, 6000);
+  setInterval(() => { if (!resting()) loadModels(); }, 20000);
+  setInterval(() => { if (!resting() || Date.now() - S.polled >= REST_MS) poll(); }, 6000);
+  for (const n of ["pointermove", "pointerdown", "wheel", "keydown", "focus"]) addEventListener(n, wake, {capture: true, passive: true});
 })();
