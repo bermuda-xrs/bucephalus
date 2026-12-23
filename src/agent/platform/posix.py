@@ -6,6 +6,7 @@ import signal
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 from . import LimitsRefused  # noqa: F401
 
@@ -318,3 +319,14 @@ def unlock_file(fh) -> None:
     import fcntl
 
     fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def swap_in(new: Path, old: Path) -> None:
+    was, now = os.stat(old), os.stat(new)
+    lists = [x for x in getattr(os, "listxattr", lambda p: [])(old) if not x.startswith("security.")]
+    if lists:
+        raise PermissionError(f"{old} has an access list or attributes that a new file would lose")
+    if (was.st_uid, was.st_gid) != (now.st_uid, now.st_gid):
+        os.chown(new, was.st_uid, was.st_gid)
+    os.chmod(new, was.st_mode & 0o7777)
+    os.replace(new, old)

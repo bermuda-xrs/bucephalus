@@ -27,6 +27,7 @@ INTERFACE = {
                   "paths, or None where the platform cannot list them",
     "lock_file": "exclusive, non-blocking lock on an open file; raises OSError if held",
     "unlock_file": "release lock_file's lock",
+    "swap_in": "put a new file in an old one's place with the old one's access rights; PermissionError if it cannot",
     "background_popen_flags": "Popen keyword arguments for a helper server that runs with no window",
     "spawn_tree": "start argv so that the returned closer kills it and every descendant (a job object on "
                   "Windows, a new session on POSIX); returns (proc, closer)",
