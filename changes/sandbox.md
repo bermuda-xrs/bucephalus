@@ -3,7 +3,7 @@
 - The project's own tests, run by the `pytest` check or by a `verify.py` in the task's folder, can no longer read files
   outside that folder or start programs. `sandbox.tests_may_start_programs: true` in the config file allows programs for
   one project, and the refusal names it. Reading and starting programs are now off unless a caller asks for them by name.
-  A grader in `grader_dir` is the user's own and keeps both.
+  A grader in `grader_dir` is the user's own and keeps both, but cannot reach the agent's own database and records.
 - On a PC without symlinks, deleting or renaming a file in code now also happens in the real folder. A file that changed
   outside meanwhile, was left out of the copy, or was moved to a place nothing is kept in stays, and the run says so.
   A program that was stopped deletes nothing.
