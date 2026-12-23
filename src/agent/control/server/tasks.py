@@ -99,7 +99,7 @@ def register(app: FastAPI, ctx) -> None:
             "tokens": tokens,
             "conversation_id": conversation_of(ctx.conn, task_id),
             "who": who(ctx, task),
-            "pr": {"url": (pr := pr_state(ctx.conn, task_id)).url, "committed": pr.committed, "offerable": pr.offerable},
+            "pr": pr_state(ctx.conn, task_id).view(),
         }
 
     @app.get("/tasks/{task_id}/stream")
