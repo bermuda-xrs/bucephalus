@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
+from browser_console import chromium, console  # noqa: F401  (fixtures)
 
 import sandbox
 from agent.config import AutonomyConfig, BackendConfig, Config, GateConfig, Limits, MechanismsConfig
