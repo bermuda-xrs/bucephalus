@@ -14,6 +14,7 @@ from agent.memory.store import (  # noqa: E402
     MemoryStore,
     MemoryTooLarge,
     UntrustedMemoryRefused,
+    record_fingerprint,
     render_for_prefix,
     tier1_snapshot,
 )
@@ -188,6 +189,7 @@ def test_consolidation_reports_what_it_dropped(store):
         "\n".join(["- [user] keep me", "- [user] keep me",
                    "- [user] and this", ""]),
         encoding="utf-8")
+    record_fingerprint(store)
     out = store.consolidate("memory")
     assert out["before"] == 3 and out["after"] == 2
     assert out["dropped"] == ["- [user] keep me"]

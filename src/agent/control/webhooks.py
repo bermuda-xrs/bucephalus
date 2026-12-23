@@ -60,7 +60,12 @@ def create(ctx, name: str, goal: str, scope: str, kind: str = "plain") -> dict:
     except sqlite3.IntegrityError:
         raise Refused(409, f"{name} already exists") from None
     if kind == "github":
-        keystore.put(key_name(name), secret)
+        try:
+            keystore.put(key_name(name), secret)
+        except keystore.Refused as e:
+            ctx.conn.execute("DELETE FROM webhooks WHERE name=?", (name,))
+            ctx.conn.commit()
+            raise Refused(409, str(e)) from None
     return {"name": name, "secret": secret, "kind": kind}
 
 

@@ -1,4 +1,5 @@
 from .store import (
+    MemoryChangedOutside,
     MemoryEntry,
     MemoryStore,
     MemoryTooLarge,
@@ -7,6 +8,7 @@ from .store import (
 )
 
 __all__ = [
+    "MemoryChangedOutside",
     "MemoryEntry",
     "MemoryStore",
     "MemoryTooLarge",

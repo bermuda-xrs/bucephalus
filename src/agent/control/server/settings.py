@@ -274,7 +274,7 @@ def register(app: FastAPI, ctx) -> None:
             keystore.put(name, body.value)
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
-        except keystore.SyncedFolder as e:
+        except keystore.Refused as e:
             raise HTTPException(409, str(e)) from None
         return {"name": name, "set": True}
 
@@ -285,6 +285,6 @@ def register(app: FastAPI, ctx) -> None:
         _declared_key(name)
         try:
             keystore.remove(name)
-        except keystore.SyncedFolder as e:
+        except keystore.Refused as e:
             raise HTTPException(409, str(e)) from None
         return {"name": name, "set": False}

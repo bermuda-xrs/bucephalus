@@ -2,7 +2,7 @@ from __future__ import annotations
 
 
 def cmd_memory(ctx, args, console) -> int:
-    from .store import MemoryStore, check_fingerprint, forget, record_fingerprint
+    from .store import MemoryChangedOutside, MemoryStore, check_fingerprint, forget, record_fingerprint
 
     if args.forget:
         removed = forget(ctx.memory, args.forget)
@@ -23,7 +23,11 @@ def cmd_memory(ctx, args, console) -> int:
 
     if args.consolidate:
         for tier in sorted(MemoryStore.FILES):
-            out = ctx.memory.consolidate(tier)
+            try:
+                out = ctx.memory.consolidate(tier)
+            except MemoryChangedOutside as e:
+                console.print(f"[red]refused:[/red] {e}")
+                return 1
             console.print(f"{tier}: {out['before']} -> {out['after']} entries, "
                           f"{out['chars']}/{out['cap']} chars")
         return 0

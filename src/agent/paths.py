@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 
 APP = "bucephalus"
@@ -137,6 +138,15 @@ def checkout_state_dir(root: str | Path) -> Path:
     r = Path(root).resolve()
     tag = hashlib.sha256(str(r).encode("utf-8")).hexdigest()[:8]
     return user_data_dir() / "checkouts" / f"{r.name}-{tag}"
+
+
+def replace_file(src: str | Path, dest: str | Path) -> None:
+    for attempt in range(60):  # Windows refuses to replace a file that a reader has open
+        try:
+            return os.replace(src, dest)
+        except PermissionError:
+            time.sleep(min(0.005 * attempt, 0.05))
+    os.replace(src, dest)
 
 
 def ensure_state_dirs(root: str | Path) -> list[Path]:

@@ -2287,7 +2287,7 @@ async function readDoc(name) {
   const el = $("#docBody"); el.innerHTML = renderMarkdown(d.text); el.scrollTop = 0;
 }
 async function makeBackup() {
-  try { const r = await post("/system/backup", {}); toast(`Wrote ${r.name}.`); openPane("system"); }
+  try { const r = await post("/system/backup", {}); toast(r.problems.length ? `Wrote ${r.name}, but it fails its check: ${r.problems[0]}` : `Wrote ${r.name}.`, r.problems.length > 0); openPane("system"); }
   catch (e) { toast(e.message, true); }
 }
 async function checkBackup(name) {
