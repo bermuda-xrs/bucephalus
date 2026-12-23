@@ -84,6 +84,15 @@ def test_text_that_is_not_a_memory_line_still_waits_and_is_shown(changed):
     assert "free text nobody here wrote" in _memory(changed, "--accept")[1]
 
 
+@pytest.mark.parametrize("argv", [(), ("--accept",), ("--forget", "seen")])
+def test_nothing_in_memory_can_hide_itself_in_the_terminal(changed, argv):
+    changed.memory.path("memory").write_text("- [user] seen [red]a[/x] \x1b[2Kb\u202e\n", encoding="utf-8")
+    changed.memory.path("user").write_text("free \x1b[1A\u200btext\n", encoding="utf-8")
+    out = _memory(changed, *argv)[1]
+    assert "seen [red]a[/x] \\x1b[2Kb\\u202e" in out and not {"\x1b", "\u202e", "\u200b"} & set(out)
+    assert argv[:1] == ("--forget",) or "free \\x1b[1A\\u200btext" in out
+
+
 def test_the_console_says_when_memory_still_waits_after_forgetting(changed):
     from fastapi.testclient import TestClient
 

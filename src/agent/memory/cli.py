@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 
+def _visible(text: str) -> str:
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode() for c in text)
+
+
 def _print_other(ctx, tier: str, console) -> None:
     for line in ctx.memory.other_lines(tier):
-        console.print(f"  not a memory line, but the model reads it: {line}", markup=False)
+        console.print(f"  not a memory line, but the model reads it: {_visible(line)}", markup=False)
 
 
 def cmd_memory(ctx, args, console) -> int:
@@ -12,7 +16,7 @@ def cmd_memory(ctx, args, console) -> int:
     if args.forget:
         removed = forget(ctx.memory, args.forget)
         for line in removed:
-            console.print(f"[red]forgotten[/red] {line}")
+            console.print(f"forgotten {_visible(line)}", markup=False)
         if not removed:
             console.print("nothing matched")
         if check_fingerprint(ctx.memory) != INTACT:
@@ -24,7 +28,7 @@ def cmd_memory(ctx, args, console) -> int:
         before = check_fingerprint(ctx.memory)
         for tier in sorted(MemoryStore.FILES):
             for e in ctx.memory.entries(tier):
-                console.print(f"  [dim][{e.taint.value}][/dim] {e.text}")
+                console.print(f"  [{e.taint.value}] {_visible(e.text)}", markup=False)
             _print_other(ctx, tier, console)
         fp = record_fingerprint(ctx.memory)
         console.print(f"[green]accepted[/green] (was {before}) {fp[:16]}")
@@ -47,7 +51,7 @@ def cmd_memory(ctx, args, console) -> int:
         console.print(f"[bold]{tier}[/bold]  {len(entries)} entries, "
                       f"{chars}/{ctx.memory.cap(tier)} chars")
         for e in entries:
-            console.print(f"  [dim][{e.taint.value}][/dim] {e.text}")
+            console.print(f"  [{e.taint.value}] {_visible(e.text)}", markup=False)
         _print_other(ctx, tier, console)
     console.print(f"[dim]{ctx.memory.root}[/dim]")
     return 0
