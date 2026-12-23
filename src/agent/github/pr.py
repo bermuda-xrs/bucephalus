@@ -21,6 +21,9 @@ class PrState:
     def offerable(self) -> bool:
         return self.committed and self.url is None
 
+    def view(self) -> dict:
+        return {"url": self.url, "committed": self.committed, "offerable": self.offerable}
+
 
 def pr_state(conn, task_id: str) -> PrState:
     log = EventLog(conn)
