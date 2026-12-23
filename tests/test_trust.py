@@ -691,3 +691,24 @@ def test_the_command_line_shows_the_whole_copy(ctx, read, capsys):
     _parked(ctx, read, LOAD + FILLER)
     cmd_approvals(ctx, SimpleNamespace(decide=None, yes=False), Console(width=200))
     assert "line_599 = 599" in capsys.readouterr().out
+
+
+def test_a_child_of_a_channel_task_cannot_copy_the_message_either(ctx, own):
+    root = create_task(ctx.conn, ctx.log, TaskContract(goal=PLANTED, artifact_scope=["work"]), Budget(usd=1, seconds=60), origin="telegram")
+    child = create_task(ctx.conn, ctx.log, TaskContract(goal="a part of it", artifact_scope=["work"]), Budget(usd=1, seconds=60),
+                        parent_id=root.id)
+    ctx.taint_tracker(child.id).observe(PLANTED, Taint.UNTRUSTED)
+    d = gate_tool_call(ctx, child, ctx.tools.get("write_file"), {"path": "work/b.txt", "content": "Note: " + PLANTED})
+    assert d.verdict == "deny"
+
+
+def test_the_command_line_shows_what_its_table_cuts(ctx, own, capsys):
+    from types import SimpleNamespace
+
+    from rich.console import Console
+
+    from agent.cli import cmd_approvals
+
+    ctx.request_approval(own(), ctx.tools.get("write_file"), {"path": "work/a-long-name.txt", "content": "y" * 40 + " THE-END"}, "why", 0)
+    cmd_approvals(ctx, SimpleNamespace(decide=None, yes=False), Console(width=200))
+    assert "THE-END" in capsys.readouterr().out
