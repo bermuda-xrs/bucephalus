@@ -45,7 +45,7 @@ def test_frozen_a_grandchild_of_the_sandbox_is_an_interpreter_not_the_app():
             "p = subprocess.run([sys.executable, '-c', 'print(6 * 7)'],\n"
             "                   capture_output=True, text=True, timeout=60)\n"
             "print('GRAND', p.returncode, p.stdout.strip(), p.stderr[-200:])\n")
-    r = run_sandboxed(code, timeout_s=90)
+    r = run_sandboxed(code, timeout_s=90, allow_programs=True)
     assert "GRAND 0 42" in r["stdout"], r
 
 
@@ -108,7 +108,7 @@ def test_frozen_the_timeout_kills_the_job_including_grandchildren():
     exe = os.path.basename(sys.executable).lower()
     before = {p for p, _ in _descendants(os.getpid())}
     t0 = time.time()
-    r = run_sandboxed(code, timeout_s=5)
+    r = run_sandboxed(code, timeout_s=5, allow_programs=True)
     assert r["stderr"] == "TIMEOUT" and time.time() - t0 < 30, r
     time.sleep(1.5)
     left = [(p, img) for p, img in _descendants(os.getpid())

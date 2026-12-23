@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..assure.schema import refusal
+
 DEFAULT_OWNER = "local"
 
 DEFAULT_POLICY = """\
@@ -106,6 +108,8 @@ def validate_task(t: SuiteTask, known_verifiers: set[str] | None = None) -> list
         )
 
     schema = t.output_schema or {}
+    if why := refusal(t.success_criterion, schema):
+        problems.append(why)
     if t.success_criterion == "expected_value" and "x-expected" not in schema:
         problems.append(
             "expected_value needs an x-expected value in the output schema — "

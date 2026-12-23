@@ -170,7 +170,7 @@ def test_harness_code_can_still_start_processes(tmp_path):
     code = ("import subprocess, sys\n"
             "print(subprocess.run([sys.executable, '-c', 'print(42)'],"
             " capture_output=True, text=True).stdout.strip())\n")
-    r = run_sandboxed(code, allowed_paths=[], timeout_s=60)
+    r = run_sandboxed(code, allowed_paths=[], timeout_s=60, allow_programs=True)
     assert r["stdout"].strip().endswith("42"), r
 
 
@@ -182,5 +182,5 @@ def test_3B_L1_the_run_record_names_the_limit_that_was_applied(tmp_path):
     n = current.spawn_denied_processes()
     r = run_sandboxed("print(1)", allowed_paths=[], timeout_s=30, protected_paths=[str(guarded)])
     assert any(f"{n} processes" in note for note in r["notes"]), r["notes"]
-    r = run_sandboxed("print(1)", allowed_paths=[], timeout_s=30)
+    r = run_sandboxed("print(1)", allowed_paths=[], timeout_s=30, allow_programs=True)
     assert any("32 processes" in note for note in r["notes"]), r["notes"]

@@ -55,7 +55,7 @@ def escapes(source: str) -> str:
     return "escapes: " + ("; ".join(dict.fromkeys(found)) if found else "ok")
 
 
-def _python(p: Path, check_escapes: bool = True) -> list[str]:
+def _python(p: Path, check_escapes: bool = True, writable: list[Path] | None = None) -> list[str]:
     lines = []
     if check_escapes:
         try:
@@ -75,10 +75,16 @@ def _python(p: Path, check_escapes: bool = True) -> list[str]:
     if cmd is None:
         lines.append("ruff: not available, so the file was not linted")
     else:
+        from ..assure.verifiers import _ruff_config
+
+        # the same settings as the ruff check: never from a folder the task may write to
+        config = _ruff_config(writable or [p.resolve().parent])
         try:
             r = subprocess.run(  # noqa: S603
-                [*cmd, "check", "--no-cache", "--output-format", "concise", str(p)],
-                capture_output=True, text=True, timeout=30, encoding="utf-8", errors="replace")
+                [*cmd, "check", "--no-cache", "--output-format", "concise",
+                 *(["--config", str(config)] if config else ["--isolated"]), str(p.resolve())],
+                capture_output=True, text=True, timeout=30, encoding="utf-8", errors="replace",
+                cwd=config.parent if config else None)
             out = (r.stdout + r.stderr).strip()
             lines.append("ruff: clean" if r.returncode == 0 else "ruff:" + NL + out)
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -134,10 +140,10 @@ CHECKS = {".py": _python, ".json": _json, ".yaml": _yaml, ".yml": _yaml, ".toml"
           ".js": _node, ".mjs": _node, ".cjs": _node}
 
 
-def diagnose(path: str | Path, escapes: bool = True) -> str | None:
+def diagnose(path: str | Path, escapes: bool = True, writable: list[Path] | None = None) -> str | None:
     p = Path(path)
     check = CHECKS.get(p.suffix.lower())
     if check is None or not p.is_file():
         return None
-    found = _python(p, escapes) if check is _python else check(p)
+    found = _python(p, escapes, writable) if check is _python else check(p)
     return ("diagnostics:" + NL + NL.join(found))[:LIMIT]

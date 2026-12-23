@@ -400,6 +400,10 @@ another.
 | `expected_value` | `x-expected` in output_schema | the answer equals the known-correct value (numeric tolerance, whitespace-insensitive strings unless `x-exact`) |
 | `contains_all` | `x-contains` | every required substring survived |
 
+`json_schema` and `expected_value` check the common schema words (type, enum, const, required, properties,
+additionalProperties, items, the size and number limits, pattern, a few formats, anyOf, oneOf, allOf, not). A task whose
+`output_schema` uses a word they do not know, such as `$ref` or a misspelled one, is refused when it is created.
+
 The expected answer lives on the task file and never enters the agent's
 context. Verified live: the 3B returned `{"total": 4825}` and
 `expected_value` passed it — a pass that could have failed.
@@ -539,6 +543,17 @@ On Windows, allocating past the limit fails, spinning past it is killed, and a
 33rd process is refused. The venv launcher is started suspended, so the
 interpreter it starts is born inside the job. If the job cannot be applied,
 the code does not run at all.
+
+**A project's own tests run behind the same fences.** The `pytest` check, and `verify_program` when `verify.py` lies in
+the task's folder, may not read outside that folder or start programs. To let a project's tests start programs, set this
+in its config file:
+
+```yaml
+sandbox:
+  tests_may_start_programs: true
+```
+
+A grader you keep in `grader_dir` is your own code and has neither fence.
 
 **File size is not limited on Windows**, and now stays that way: a container
 was the only per-process route to it and **Phase 6 is withdrawn** (2026-09-16,

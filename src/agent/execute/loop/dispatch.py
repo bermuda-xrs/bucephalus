@@ -186,7 +186,8 @@ def _perform(ctx, task, tool, tool_name: str, args: dict, step: int, approval: s
         from ..diagnostics import diagnose
 
         exe = ctx.backends.get("cloud")
-        found = diagnose(result["path"], escapes=bool(exe and exe.cfg.on("escape_check")))
+        found = diagnose(result["path"], escapes=bool(exe and exe.cfg.on("escape_check")),
+                         writable=[ctx.config.resolve(s) for s in task.contract.artifact_scope])
         if found:
             result["diagnostics"] = found
     touched = result.pop("touched", None) if isinstance(result, dict) else None

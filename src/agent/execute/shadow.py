@@ -22,7 +22,8 @@ def _is_link(path: str) -> bool:
         info = os.lstat(path)
     except OSError:
         return False
-    return st.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+    # the name-surrogate bit marks a symlink or a junction; a cloud placeholder (OneDrive) has a tag without it
+    return st.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & 0x20000000)
 
 
 def _ignore_literal(path: str) -> str:

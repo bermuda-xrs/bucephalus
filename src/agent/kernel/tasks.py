@@ -37,6 +37,10 @@ def create_task(
     task_id: str | None = None,
     origin: str = "local",
 ) -> Task:
+    from ..assure.schema import refusal
+
+    if why := refusal(contract.success_criterion, contract.output_schema):
+        raise ValueError(why)
     task_id = task_id or new_task_id()
     now = time.time()
     if parent_id:

@@ -315,6 +315,10 @@ class GithubConfig(_Section):
         return GithubPolicy(mode=self.mode, merge=self.merge, app_id=self.app_id, installation_id=self.installation_id)
 
 
+class SandboxConfig(_Section):
+    tests_may_start_programs: bool = False
+
+
 class UIConfig(_Section):
     theme: str = "./themes/default.toml"
     banner_art: str = "./assets/banner.ans"
@@ -361,6 +365,7 @@ class Config(_Section):
     channels: ChannelConfig = Field(default_factory=ChannelConfig)
     github: GithubConfig = Field(default_factory=GithubConfig)
     cost: CostConfig = Field(default_factory=CostConfig)
+    sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
     isolate_retrieval: bool | None = None
     compaction_probe_step: int | None = None
     grader_held_out: bool = False

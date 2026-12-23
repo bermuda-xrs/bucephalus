@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import threading
 import time
+from concurrent.futures import Future, wait
 
 from ..gitmode import GitModeError
 from ..security.origin import GITHUB
@@ -24,6 +26,7 @@ class Poller:
         self.etag: dict[str, str] = {}
         self.modified: dict[str, str] = {}
         self.strikes = 0
+        self.due = 0.0
 
     def once(self) -> float:
         delay = float(self.ctx.config.github.poll_interval_s)
@@ -56,10 +59,32 @@ class Poller:
             return max(1.0, int(h["x-ratelimit-reset"]) - time.time())
         return min(3600.0, 60.0 * 2 ** min(self.strikes, 6))
 
-    def run(self, sleep=time.sleep) -> None:  # pragma: no cover - a loop around once()
+    def poll(self) -> float:
+        left = self.due - time.monotonic()
+        if left <= 0:
+            left = self.once()
+            self.due = time.monotonic() + left
+        return left
+
+    def _isolated(self, where, argv, *, timeout_s: int):
+        # only the isolated run leaves this thread; the database and the polling stay on it
+        iso, job = repair.isolator(self.ctx), Future()
+
+        def work() -> None:
+            try:
+                job.set_result(iso(where, argv, timeout_s=timeout_s))
+            except BaseException as e:  # noqa: BLE001
+                job.set_exception(e)
+
+        threading.Thread(target=work, daemon=True).start()
+        while not wait([job], timeout=self.poll()).done:
+            pass
+        return job.result()
+
+    def run(self, sleep=time.sleep) -> None:
         while True:
-            run_pending(self.ctx, self.client)
-            sleep(self.once())
+            run_pending(self.ctx, self.client, self._isolated if repair.isolator(self.ctx) else None)
+            sleep(self.poll())
 
 
 def run_pending(ctx, gh: Gh, run_isolated: repair.RunIsolated | None = None) -> list[dict]:

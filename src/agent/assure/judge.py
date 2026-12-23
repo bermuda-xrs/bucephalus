@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ..cost import BudgetStop
 from ..execute.evidence import schema_route, written_files
-from ..execute.isolate import _NOT_SECRET, _SECRET
+from ..execute.isolate import looks_secret
 from ..gitmode import GitModeError, git, toplevel
 from ..kernel.types import TaskContract, VerifyResult
 from ..models.base import PlanLimit
@@ -82,8 +82,7 @@ def _diff(ctx, task, root: str, scope: list[str]) -> str:
         state = task_state_paths(ctx, task)
 
         def hidden(name: str) -> bool:
-            base = Path(name).name
-            return bool(_SECRET.match(base) and base not in _NOT_SECRET) or is_protected(str(top / name), root, state)
+            return looks_secret(Path(name).name) or is_protected(str(top / name), root, state)
 
         # the helper drops the user's autocrlf, so a CRLF checkout would show every line as changed
         diff = ("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-cr-at-eol")

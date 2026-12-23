@@ -338,9 +338,9 @@ _MATCHER = """
 import json, re, sys, time
 rx = re.compile(json.loads(sys.stdin.buffer.readline()))
 for ask in sys.stdin.buffer:
-    text, most = json.loads(ask)
+    text, most, *whole = json.loads(ask)
     found, t0 = [], time.monotonic()
-    for n, line in enumerate(text.splitlines(), 1):
+    for n, line in enumerate([text] if any(whole) else text.splitlines(), 1):
         if rx.search(line):
             found.append(n)
             if len(found) >= most:
@@ -351,10 +351,10 @@ for ask in sys.stdin.buffer:
 
 
 @contextlib.contextmanager
-def _matching(rx: re.Pattern):
+def _matching(rx: re.Pattern, whole: bool = False):
     if len(rx.pattern) <= 100 and _PLAIN.fullmatch(rx.pattern):
         yield lambda text, most: list(islice(
-            (n for n, line in enumerate(text.splitlines(), 1) if rx.search(line)), most))
+            (n for n, line in enumerate([text] if whole else text.splitlines(), 1) if rx.search(line)), most))
         return
 
     # re holds the interpreter lock while it searches, so only another process can be stopped
@@ -372,7 +372,7 @@ def _matching(rx: re.Pattern):
         timer = threading.Timer(left, end)
         timer.start()
         try:
-            proc.stdin.write(json.dumps([text, most]).encode() + b"\n")
+            proc.stdin.write(json.dumps([text, most, whole]).encode() + b"\n")
             proc.stdin.flush()
             reply = proc.stdout.readline()
         except OSError:

@@ -17,6 +17,7 @@ from typing import Callable
 
 from ..paths import user_data_dir
 from ..platform import current as _platform
+from .shadow import _is_link
 
 PREFIX = "bucephalus-iso-"
 GITHUB_HOSTS = ("github.com", "api.github.com", "codeload.github.com", "raw.githubusercontent.com",
@@ -24,7 +25,6 @@ GITHUB_HOSTS = ("github.com", "api.github.com", "codeload.github.com", "raw.gith
 PORT = 443
 OUTPUT_CAP = 16000
 REFUSED = 199
-MARK = "bucephalus-isolation-refused:"
 STEP_TIMEOUT = 120
 IMPORT_TIMEOUT = 600
 SETUP = ("run `bucephalus isolation setup <alpine-minirootfs-x86_64.tar.gz>` once; "
@@ -33,11 +33,17 @@ SETUP = ("run `bucephalus isolation setup <alpine-minirootfs-x86_64.tar.gz>` onc
 _NAME = re.compile(rf"^{re.escape(PREFIX)}(\d+)-[0-9a-f]{{8}}$")
 _SKIP = {".git", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".claude", ".codex", ".grok", ".copilot",
          ".anthropic"}
-_SECRET = re.compile(r"^(\.env(\..+)?|_?\.?netrc|\.git-credentials|\.pypirc|\.npmrc|keys\.json|credentials\.json"
-                     r"|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.+\.(pem|key|p12|pfx))$", re.I)
-_NOT_SECRET = {".env.example", ".env.sample", ".env.template"}
+_SECRET = re.compile(r"^((.+)?\.env(rc|[._-].+)?|_?\.?netrc|\.git-credentials|\.pypirc|\.npmrc|\.pgpass|\.my\.cnf|\.htpasswd"
+                     r"|\.dockercfg|\.s3cfg|\.boto|\.vault-token|keys\.json|(.+[._-])?(credentials?|secrets?)\.(json|ya?ml|toml|ini|txt)"
+                     r"|service[_-]?account.*\.json|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.+\.tfstate(\.backup)?|.+\.tfvars(\.json)?"
+                     r"|.+\.(pem|key|p8|p12|pfx|ppk|jks|keystore|kdbx))$", re.I)
+_NOT_SECRET = re.compile(r"\.(example|sample|template|dist)$", re.I)
 
 Wsl = Callable[[list[str], Path | None, float | None], tuple[int, bytes]]
+
+
+def looks_secret(name: str) -> bool:
+    return bool(_SECRET.match(name)) and not _NOT_SECRET.search(name)
 
 
 class IsolationUnavailable(RuntimeError):
@@ -185,7 +191,8 @@ def _copy_tree(tar: tarfile.TarFile, worktree: Path) -> None:
     for top, dirs, files in os.walk(worktree):
         here = Path(top)
         for d in list(dirs):
-            if d in _SKIP or (d == "gh" and here.name == ".config"):
+            if d.lower() in _SKIP or (d.lower() == "gh" and here.name.lower() == ".config") or \
+                    (_is_link(str(here / d)) and not (here / d).is_symlink()):  # a junction: tar cannot hold one as a link
                 dirs.remove(d)
             elif (here / d).is_symlink():
                 dirs.remove(d)
@@ -193,24 +200,24 @@ def _copy_tree(tar: tarfile.TarFile, worktree: Path) -> None:
         for d in dirs:
             add(here / d, (here / d).relative_to(worktree).as_posix())
         for f in files:
-            if f in _SKIP or (_SECRET.match(f) and f not in _NOT_SECRET):
+            if f.lower() in _SKIP or looks_secret(f):
                 continue
             add(here / f, (here / f).relative_to(worktree).as_posix())
 
 
-def _text(tar: tarfile.TarFile, name: str, body: str) -> None:
+def _text(tar: tarfile.TarFile, name: str, body: str, mode: int = 0o644) -> None:
     data = body.encode()
     info = tarfile.TarInfo(name)
-    info.size, info.mode = len(data), 0o644
+    info.size, info.mode = len(data), mode
     tar.addfile(info, io.BytesIO(data))
 
 
-def _bundle(path: Path, worktree: Path, argv: list[str], egress: list[tuple[str, str]]) -> None:
+def _bundle(path: Path, worktree: Path, argv: list[str], egress: list[tuple[str, str]], mark: str) -> None:
     tag = secrets.token_hex(3)
     a, b = secrets.randbelow(256), secrets.randbelow(64) * 4
     v = {"@UID@": str(60000 + secrets.randbelow(5000)), "@H@": f"bh{tag}", "@C@": f"bc{tag}", "@N@": f"BISO{tag}",
          "@A@": f"10.250.{a}.{b + 1}", "@B@": f"10.250.{a}.{b + 2}", "@CAP@": str(OUTPUT_CAP),
-         "@MARK@": MARK, "@REFUSED@": str(REFUSED), "@PORT@": str(PORT), "@ARGV@": shlex.join(argv)}
+         "@MARK@": mark, "@REFUSED@": str(REFUSED), "@PORT@": str(PORT), "@ARGV@": shlex.join(argv)}
     allow = "".join(f"iptables -A @N@ -p tcp -d {addr} --dport @PORT@ -j ACCEPT || fail \"could not add a rule\"\n"
                     for addr, _ in egress)
     hosts = "127.0.0.1 localhost\n" + "".join(f"{addr} {host}\n" for addr, host in egress)
@@ -221,7 +228,7 @@ def _bundle(path: Path, worktree: Path, argv: list[str], egress: list[tuple[str,
         return s
 
     with tarfile.open(path, "w", format=tarfile.GNU_FORMAT) as tar:
-        _text(tar, "iso/run.sh", fill(_RUN.replace("@ALLOW@", allow)))
+        _text(tar, "iso/run.sh", fill(_RUN.replace("@ALLOW@", allow)), 0o600)  # the command must not read the mark
         _text(tar, "iso/teardown.sh", fill(_TEARDOWN))
         _text(tar, "iso/hosts", hosts)
         _text(tar, "iso/wall.py", _WALL)
@@ -237,28 +244,35 @@ def _run(worktree: Path, argv: list[str], timeout_s: int, *, wsl: Wsl, image: Pa
     except (OSError, subprocess.TimeoutExpired) as e:
         raise IsolationUnavailable(f"wsl.exe could not list distros: {e}") from e
     root = Path(tempfile.mkdtemp(prefix=PREFIX))
-    bundle = root / "bundle.tar"
+    bundle, mark = root / "bundle.tar", f"bucephalus-isolation-{secrets.token_hex(16)}:"
     try:
-        _bundle(bundle, worktree, argv, _egress(hosts, resolve))
+        _bundle(bundle, worktree, argv, _egress(hosts, resolve), mark)
     except OSError as e:
         shutil.rmtree(root, ignore_errors=True)
         raise IsolationUnavailable(f"the worktree could not be copied: {e}") from e
     name, finished = _new_name(), False
     try:
-        _must(wsl(["--import", name, str(root / "disk"), str(image), "--version", "2"], None, IMPORT_TIMEOUT),
-              "importing the base image failed")
+        try:
+            _must(wsl(["--import", name, str(root / "disk"), str(image), "--version", "2"], None, IMPORT_TIMEOUT),
+                  "importing the base image failed")
+        except (OSError, subprocess.TimeoutExpired) as e:
+            raise IsolationUnavailable(f"the isolated run could not start: importing the base image: {e}") from e
+        begun = (mark + "started\n").encode()
         try:
             code, out = wsl(["-d", name, "-u", "root", "--cd", "/", "--exec", "/bin/sh", "-c",
                              "mkdir -p /iso && tar -x -o -C / -f - && exec /bin/sh /iso/run.sh"], bundle, timeout_s)
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as e:
+            if begun not in (e.output or b""):
+                raise IsolationUnavailable(f"the isolated run could not start within {timeout_s} s") from e
             return IsolatedResult(exit_code=-1, output=_leftover(wsl, name), timed_out=True)
         except OSError as e:
             raise IsolationUnavailable(f"wsl.exe could not start the run: {e}") from e
         finished = True
-        text = out.decode("utf-8", "replace")
-        if code == REFUSED and MARK in text:
-            raise IsolationUnavailable(f"the isolated run refused to start: {text.split(MARK, 1)[1].strip()}")
-        return IsolatedResult(exit_code=code, output=text[-OUTPUT_CAP:], timed_out=False)
+        said, started, ran = out.partition(begun)
+        if not started:  # only the script itself can say so, before the command may begin
+            why = decode(said).rpartition(mark)[2].strip()[-2000:]
+            raise IsolationUnavailable(f"the isolated run could not start (exit {code}): {why}")
+        return IsolatedResult(exit_code=code, output=ran.decode("utf-8", "replace")[-OUTPUT_CAP:], timed_out=False)
     finally:
         if not finished:
             try:
@@ -331,6 +345,7 @@ while [ ! -e /iso/walled ]; do
   [ ! -e /iso/wall-failed ] || fail "the syscall filter could not be applied: $(cat /iso/wall-failed)"
   i=$((i+1)); [ $i -lt 600 ] || fail "the syscall filter did not report"; sleep 0.05
 done
+echo "@MARK@started"
 touch /iso/ready
 wait $P
 rc=$?

@@ -246,7 +246,7 @@ def test_real_processes_past_the_limit_are_killed_by_the_watchdog():
     code = ("import subprocess, sys, time\n"
             "ps = [subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)']) "
             "for _ in range(40)]\ntime.sleep(10)\nprint('all ran')")
-    r = run_sandboxed(code, timeout_s=60)
+    r = run_sandboxed(code, timeout_s=60, allow_programs=True)
     assert "all ran" not in r["stdout"] and "process limit" in r["stderr"], r
 
 
@@ -268,7 +268,7 @@ def test_real_the_timeout_kills_grandchildren():
     code = ("import subprocess, sys, time\n"
             "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
             "print(g.pid, flush=True)\ntime.sleep(120)")
-    r = run_sandboxed(code, timeout_s=3)
+    r = run_sandboxed(code, timeout_s=3, allow_programs=True)
     assert r["stderr"] == "TIMEOUT"
     time.sleep(1)
     for line in (r["stdout"] or "").split():

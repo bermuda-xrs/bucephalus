@@ -5,6 +5,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..assure.schema import refusal
 from ..kernel.types import Budget, Taint, TaskContract, TaskStatus
 from ..security.exposure import child_policy
 
@@ -52,6 +53,8 @@ def may_delegate(ctx, task, subtask_plan: SubtaskPlan) -> tuple[bool, str]:
         return False, "no checkable success criterion"
     if subtask_plan.budget is None:
         return False, "no budget"
+    if why := refusal(subtask_plan.success_criterion, subtask_plan.output_schema):
+        return False, why
     if subtask_plan.planned:
         return True, "ok"
     if subtask_plan.estimated_irrelevant_tokens < ctx.config.limits.delegation_min_isolated_tokens:

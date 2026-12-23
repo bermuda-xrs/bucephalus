@@ -186,6 +186,8 @@ def finish_round(ctx, task, result, run_isolated: RunIsolated | None) -> dict:
         outcome = f"the fix ended {result.status}"
     else:
         check, record["checks"] = _checks(ctx, task, Path(where), run_isolated)
+        if rounds(ctx.log, task.id) != n:  # the poller goes on during the checks, and a new comment reopened the task
+            return {"round": n, "repair": "a newer round took over"}
         j = JudgeVerifier(ctx).check(str(result.answer or ""), task.contract.model_copy(
             update={"artifact_scope": scopes}), root=where, task=task, mechanical=[check])
         ctx.log.append(task.id, "verify.passed" if j.passed else "verify.failed",
