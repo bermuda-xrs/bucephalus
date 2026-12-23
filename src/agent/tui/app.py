@@ -408,7 +408,9 @@ class BucephalusTUI(App):
         def work() -> None:
             from ..execute.loop import run_task
             try:
-                run_task(self.ctx, tid)
+                r = run_task(self.ctx, tid)
+                if r.status == "already_done":
+                    bus.publish(tid, "token", {"text": f"{chr(10)}{r.reason}{chr(10)}"})
             except Exception as e:  # noqa: BLE001
                 bus.publish(tid, "token",
                             {"text": f"{chr(10)}[{type(e).__name__}] {e}{chr(10)}"})

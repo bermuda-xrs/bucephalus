@@ -306,6 +306,9 @@ class AgentContext:
                            Taint(taint), r.get("paths", ()), r.get("failed_paths", ()))
             for r in receipts.values():
                 tracker.trust_named(r.get("paths", ()))
+            if not self.config.grader_held_out:
+                for e in self.log.events(task_id, "verify.failed"):
+                    tracker.observe(str(e["payload"].get("detail", "")), Taint.UNTRUSTED)
             self._taint[task_id] = tracker
         return self._taint[task_id]
 
@@ -503,7 +506,11 @@ class AgentContext:
 
         from .kernel.asks import ask
 
-        return ask(self.conn, task.id, tool.name, args, preview or render_preview(tool, args), reason, step=step)
+        preview = preview or render_preview(tool, args)
+        same = self.conn.execute("SELECT id FROM approvals WHERE task_id=? AND tool=? AND args_json=? AND preview=? AND reason=? "
+                                 "AND status='pending' AND asker='model'",
+                                 (task.id, tool.name, json.dumps(args, default=str), preview, reason)).fetchone()
+        return same[0] if same else ask(self.conn, task.id, tool.name, args, preview, reason, step=step)
 
     def pending_approvals(self, task_id: str | None = None) -> list[dict]:
         q = """SELECT id, task_id, step_id, tool, preview, reason, created_at

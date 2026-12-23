@@ -57,8 +57,7 @@ def test_a_first_run_and_a_resume_are_not_retries(ctx, task, scripted, sent):
     ctx.resolve_approval(parked.approval_id, True)
     scripted("cloud", FINAL)
     assert run_task(ctx, task.id).status == "done"
-    scripted("cloud", FINAL)
-    run_task(ctx, task.id)
+    assert run_task(ctx, task.id).status == "already_done"
     assert _told(ctx, task) == [] and sent == []
 
 

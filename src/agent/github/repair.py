@@ -174,7 +174,7 @@ def _checks(ctx, task, where: Path, run_isolated: RunIsolated | None) -> tuple[V
 
 def finish_round(ctx, task, result, run_isolated: RunIsolated | None) -> dict:
     from ..assure.judge import JudgeVerifier
-    from ..execute.loop.outcome import git_commit
+    from ..execute.loop.outcome import git_commit, is_done
     from ..gitmode import task_branch_where
     from .pr import task_repo
 
@@ -182,7 +182,7 @@ def finish_round(ctx, task, result, run_isolated: RunIsolated | None) -> dict:
     _, where, scopes = task_branch_where(ctx, task)
     record = {"round": n, "checks": "not reached", "judge": "not reached", "sha": None}
     sha = None
-    if result.status != "done":
+    if not is_done(result.status):
         outcome = f"the fix ended {result.status}"
     else:
         check, record["checks"] = _checks(ctx, task, Path(where), run_isolated)

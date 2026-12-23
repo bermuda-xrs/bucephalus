@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import json
-import subprocess
 from dataclasses import dataclass
 from typing import Any
 
 from ...kernel.integrity import checkpoint
-from ...kernel.tasks import set_status
-from ...kernel.types import Taint, TaskStatus
+from ...kernel.asks import answers
+from ...kernel.tasks import charge, set_status
+from ...kernel.types import TaskStatus
 from ...ledger.artifacts import write_artifact
 from ...assure.verifiers import inspects
 
@@ -29,19 +29,36 @@ class TaskResult:
     approval_id: str | None = None
 
 
+def is_done(status: str) -> bool:
+    return status in ("done", "done_unannounced")
+
+
+def not_started(ctx, task) -> TaskResult | None:
+    if task.status == TaskStatus.DONE:
+        return TaskResult(task.id, "already_done", reason=(
+            "This task is finished, so it was not started again. To go on, send a new request in the same conversation, "
+            f'or correct it with: bucephalus steer {task.id} "what to change"'))
+    if task.status != TaskStatus.PAUSED or answers(ctx.conn, task.id):
+        return None
+    # the harness's own questions (a plan limit) may be left open: starting again is how the user says "wait for the reset"
+    row = ctx.conn.execute("SELECT id, tool FROM approvals WHERE task_id=? AND status='pending' AND asker='model' "
+                           "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task.id,)).fetchone()
+    return TaskResult(task.id, "paused", reason=f"approval required for {row[1]}", approval_id=row[0]) if row else None
+
+
 def git_commit(ctx, task) -> str | None:
     if not ctx.config.git_mode:
         return None
-    from ...gitmode import GitModeError, commit_scope, task_branch_where
+    from ...gitmode import commit_scope, task_branch_where
     from ...who import plain, trailers, who
 
-    wt, where, scopes = task_branch_where(ctx, task)
     branch = f"bucephalus/{task.id}"
-    w = who(ctx, task)
     try:
+        wt, where, scopes = task_branch_where(ctx, task)
+        w = who(ctx, task)
         sha = commit_scope(where, scopes, branch, plain(f"bucephalus {task.id}: {task.contract.goal[:72]}") + "\n\n"
                            + "\n".join(trailers(w)), expect=wt.get("identity") if wt else None)
-    except (GitModeError, OSError, subprocess.TimeoutExpired) as e:
+    except Exception as e:  # noqa: BLE001 - whatever git does, the task still has to end
         ctx.log.append(task.id, "git.skipped", {"why": str(e)[:300]})
         return None
     if sha:
@@ -52,11 +69,12 @@ def git_commit(ctx, task) -> str | None:
 def _keep_final_state(ctx, task) -> None:
     if not ctx.config.mechanisms.shadow_checkpoints:
         return
-    from ..shadow import ShadowRepo, ShadowUnavailable
+    from ..shadow import ShadowRepo
 
     try:
         sha = ShadowRepo.for_task(ctx, task).checkpoint(f"{task.id} final")
-    except ShadowUnavailable:
+    except Exception as e:  # noqa: BLE001 - a lost checkpoint must not leave the task running
+        ctx.log.append(task.id, "checkpoint.skipped", {"step": None, "why": str(e)[:200]})
         return
     if sha:
         ctx.log.append(task.id, "workspace.final", {"sha": sha})
@@ -86,6 +104,7 @@ def _verify(ctx, task, artifact: str):
 def finish(
     ctx, task, status: str, answer: Any = None, steps: int = 0
 ) -> TaskResult:
+    from ...delegate.contracts import heard_taint
     from ...github.repair import round_open
 
     _keep_final_state(ctx, task)
@@ -103,20 +122,15 @@ def finish(
         "model_stalled": TaskStatus.FAILED,
         "stuck": TaskStatus.FAILED,
     }
+    charge(ctx.conn, ctx.log, task)
+    if answer is not None:  # before the status: a finished task cannot be run again to get a lost answer
+        write_artifact(ctx.conn, task.id, "answer", answer if isinstance(answer, str) else json.dumps(answer, indent=2),
+                       heard_taint(ctx, task.id), {"source": "final"})
     set_status(ctx.conn, ctx.log, task, mapping.get(status, TaskStatus.FAILED), status)
     if mapping.get(status, TaskStatus.FAILED) != TaskStatus.PAUSED:
         ctx.end_session(task.id, status)
     checkpoint(ctx.log, ctx.anchor, task.id)
 
     ctx.record_skill_invocations(
-        task.id, success=status in ("done", "done_unannounced"))
-    if answer is not None:
-        write_artifact(
-            ctx.conn,
-            task.id,
-            "answer",
-            answer if isinstance(answer, str) else json.dumps(answer, indent=2),
-            Taint.TRUSTED,
-            {"source": "final"},
-        )
+        task.id, success=is_done(status))
     return TaskResult(task.id, status, answer=answer, steps=steps, reason=status)
