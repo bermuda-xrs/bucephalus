@@ -11,9 +11,9 @@ import time
 from pathlib import Path
 
 import pytest
-from browser_console import chromium, console  # noqa: F401  (fixtures)
 
-import sandbox
+import sandbox  # first: it seals the environment before agent loads
+from browser_console import chromium, console  # noqa: F401  (fixtures)
 from agent.config import AutonomyConfig, BackendConfig, Config, GateConfig, Limits, MechanismsConfig
 from agent.context import AgentContext
 
