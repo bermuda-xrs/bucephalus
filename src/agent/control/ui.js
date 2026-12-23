@@ -2065,7 +2065,7 @@ const PANES = {
       <table><tr><th>When</th><th>Goal</th><th>Next</th><th class="r">Missed</th><th></th></tr>
       ${d.schedules.map(s => `<tr${s.sealed ? "" : ' class="integrity-row"'}><td><code>${esc(s.spec)}</code></td>
         <td>${esc(firstLine(s.goal))}${s.sealed ? "" : ' <strong class="st-needs">Changed since it was added; it will not fire.</strong>'}</td>
-        <td>${s.paused ? '<span class="st-needs">Paused</span>' : new Date(s.next_fire * 1000).toLocaleString()}</td><td class="r">${s.missed}</td>
+        <td>${s.paused ? '<span class="st-needs">Paused</span>' : s.next_fire === null ? "Never" : new Date(s.next_fire * 1000).toLocaleString()}</td><td class="r">${s.missed}</td>
         <td class="r acts"><button class="quiet" data-action="${s.paused ? "resumeSchedule" : "pauseSchedule"}" ${args(s.id)}>${s.paused ? "Resume" : "Pause"}</button>
           <button class="quiet" data-action="runSchedule" ${args(s.id)}>Run now</button>
           <button class="quiet" data-action="editSchedule" ${args(s.id, s.spec, s.goal, s.scope)}>Edit</button>
