@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -22,6 +23,10 @@ def _is_link(path: str) -> bool:
     except OSError:
         return False
     return st.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
+def _ignore_literal(path: str) -> str:
+    return re.sub(r"([\\*?\[\]!# ])", r"\\\1", path)
 
 
 def git_available() -> bool:
@@ -119,7 +124,7 @@ class ShadowRepo:
             self._git("rm", "-r", "--cached", "-q", "--ignore-unmatch", "--", *links, index=index)
         big = self._big_files()
         if big:
-            self._git("rm", "--cached", "-q", "--ignore-unmatch", "--", *big, index=index)
+            self._git("rm", "--cached", "-q", "--ignore-unmatch", "--", *(f":(literal){b}" for b in big), index=index)
 
     def checkpoint(self, label: str) -> str | None:
         if not self.scopes:
@@ -138,17 +143,26 @@ class ShadowRepo:
             self._stage(index)
             return self._git("write-tree", index=index).stdout.strip()
 
-    def restore(self, sha: str) -> None:
+    def restore(self, sha: str) -> list[str]:
         links = self._links()
         if links:
             raise ShadowUnavailable("the scope contains a link (" + ", ".join(links[:5]) + "); a restore could delete "
                                     "files where it points. Remove it, then rewind")
         self.ensure()
         dirs = [self.work_tree / s for s in self.scopes if (self.work_tree / s).is_dir()]
-        self._git("read-tree", "--reset", "-u", sha)
-        self._git("clean", "-fdxq", "--", *self.scopes)
+        big = self._big_files()
+        self._git("read-tree", "--reset", sha)
+        tracked = set(self._git("ls-files", "-z").stdout.split("\0"))
+        if under := [b for b in big if tracked & {p.as_posix() for p in Path(b).parents}]:
+            raise ShadowUnavailable(f"{', '.join(under[:5])} is too big to be in a checkpoint, and its folder would be "
+                                    "replaced by a file. Move it, then rewind")
+        if big:
+            self._git("rm", "-f", "--cached", "-q", "--ignore-unmatch", "--", *(f":(literal){b}" for b in big))
+        self._git("checkout-index", "-a", "-f")
+        self._git("clean", "-fdxq", *(f"--exclude=/{_ignore_literal(b)}" for b in big), "--", *self.scopes)
         for d in dirs:
             d.mkdir(parents=True, exist_ok=True)
+        return big
 
     def diff(self, a: str, b: str) -> str:
         return self._git("diff", "--no-color", "--no-ext-diff", a, b, "--", *self.scopes).stdout

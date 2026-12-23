@@ -71,11 +71,14 @@ def _render(ctx, task_id: str, items: list[Item], marks: dict[str, set[str]]) ->
 
 
 def items(conn, task_id: str, plan) -> list[Item]:
-    return _replay(conn, task_id, {s.id: Item(s.id, s.intent, s.success_criterion) for s in plan.steps})
+    log = EventLog(conn)
+    written = log.last(task_id, "board.written", match={"plan_id": plan.id})
+    return _replay(conn, task_id, {s.id: Item(s.id, s.intent, s.success_criterion) for s in plan.steps},
+                   since=written["seq"] if written else -1)
 
 
-def _replay(conn, task_id: str, state: dict[str, Item]) -> list[Item]:
-    for e in EventLog(conn).events(task_id, *_MOVES):
+def _replay(conn, task_id: str, state: dict[str, Item], since: int = -1) -> list[Item]:
+    for e in EventLog(conn).events(task_id, *_MOVES, since_seq=since):
         etype, p = e["type"], e["payload"]
         i = state.setdefault(p["item"], Item(p["item"], "", ""))
         if etype in ("board.item_paused", "board.item_unpaused"):
@@ -198,7 +201,7 @@ def write_board(ctx, task, plan) -> Path:
     _write(d / "spec.md", f"# {plan.objective}\n\n## Done checks\n{checks}\n")
     marks = coupling(plan)
     _render(ctx, task.id, [Item(s.id, s.intent, s.success_criterion) for s in plan.steps], marks)
-    ctx.log.append(task.id, "board.written", {"run": str(d), "items": len(plan.steps),
+    ctx.log.append(task.id, "board.written", {"plan_id": plan.id, "run": str(d), "items": len(plan.steps),
                                               "independent": sorted(k for k, v in marks.items() if not v)})
     return d
 
@@ -207,9 +210,12 @@ def _spec_hash(d: Path) -> str:
     return hashlib.sha256((d / "spec.md").read_bytes()).hexdigest()
 
 
-def pin_spec(ctx, task) -> None:
+def pin_spec(ctx, task, plan) -> None:
     d = run_dir(ctx, task.id)
     if (d / "spec.md").is_file():
+        written = ctx.log.last(task.id, "board.written")
+        if written is None or written["payload"].get("plan_id") != plan.id:
+            write_board(ctx, task, plan)
         ctx.log.append(task.id, "board.spec_pinned", {"hash": _spec_hash(d)})
 
 

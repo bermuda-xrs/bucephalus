@@ -61,23 +61,23 @@ def _rewind(ctx, task_id: str, step: int | None, what: str) -> dict:
     if cp is None:
         raise RewindError(f"no checkpoint at step {step}; have {[c['step'] for c in cps]}")
 
-    undo = None
+    undo, kept = None, []
     if what in ("code", "both"):
         if not cp.get("sha"):
             raise RewindError("that checkpoint holds no files (the task has no artifact_scope)")
         repo = ShadowRepo.for_task(ctx, task)
         try:
             undo = repo.checkpoint(f"{task_id} before rewind to step {cp['step']}")
-            repo.restore(cp["sha"])
+            kept = repo.restore(cp["sha"])
         except ShadowUnavailable as e:
             raise RewindError(str(e)) from e
     if what in ("conversation", "both"):
         ctx.log.append(task_id, "task.park_seed",
                        {k: cp[k] for k in ("artifact", "sha256", "entries")})
     _void_approvals(ctx, task_id, cp["step"])
-    ctx.log.append(task_id, "task.rewound", {"step": cp["step"], "what": what, "sha": cp.get("sha"), "undo": undo})
+    ctx.log.append(task_id, "task.rewound", {"step": cp["step"], "what": what, "sha": cp.get("sha"), "undo": undo, "kept": kept})
     set_status(ctx.conn, ctx.log, task, TaskStatus.PAUSED, f"rewound to step {cp['step']} ({what})")
-    return {"step": cp["step"], "what": what, "undo": undo}
+    return {"step": cp["step"], "what": what, "undo": undo, "kept": kept}
 
 
 def undo(ctx, task_id: str) -> dict:
@@ -91,8 +91,8 @@ def _undo(ctx, task_id: str) -> dict:
     if not sha:
         raise RewindError("nothing to undo")
     try:
-        ShadowRepo.for_task(ctx, load_task(ctx.conn, task_id)).restore(sha)
+        kept = ShadowRepo.for_task(ctx, load_task(ctx.conn, task_id)).restore(sha)
     except ShadowUnavailable as e:
         raise RewindError(str(e)) from e
-    ctx.log.append(task_id, "task.rewound", {"step": None, "what": "undo", "sha": sha, "undo": None})
-    return {"what": "undo", "sha": sha}
+    ctx.log.append(task_id, "task.rewound", {"step": None, "what": "undo", "sha": sha, "undo": None, "kept": kept})
+    return {"what": "undo", "sha": sha, "kept": kept}

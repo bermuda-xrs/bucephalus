@@ -155,3 +155,68 @@ def test_a_link_two_levels_down_is_found(tmp_path):
     if not make_dir_link(tmp_path / "w" / "work" / "sub" / "d", tmp_path / "out"):
         pytest.skip("cannot make a junction here")
     assert ShadowRepo(tmp_path / "s", tmp_path / "w", ["work"])._links() == ["work/sub/d"]
+
+
+def _big(monkeypatch):
+    monkeypatch.setattr(shadow, "BIG_FILE_BYTES", 10)
+    return b"x" * 50
+
+
+def test_a_restore_leaves_files_over_the_limit_alone(repo, monkeypatch):
+    r, root = repo
+    big = _big(monkeypatch)
+    names = ["big.bin", "sub/deep.bin", "odd [1] !#*name.bin" if shadow.os.name != "nt" else "odd [1] !#name.bin"]
+    (root / "work" / "sub").mkdir()
+    (root / "work" / "a.txt").write_text("v1", encoding="utf-8")
+    sha = r.checkpoint("step 0")
+    for n in names:
+        (root / "work" / n).write_bytes(big)
+    (root / "work" / "a.txt").write_text("v2", encoding="utf-8")
+    (root / "work" / "new.txt").write_text("later", encoding="utf-8")
+    kept = r.restore(sha)
+    assert all((root / "work" / n).read_bytes() == big for n in names)
+    assert sorted(kept) == sorted(f"work/{n}" for n in names)
+    assert (root / "work" / "a.txt").read_text(encoding="utf-8") == "v1" and not (root / "work" / "new.txt").exists()
+
+
+def test_a_file_that_grew_over_the_limit_is_not_replaced(repo, monkeypatch):
+    r, root = repo
+    big = _big(monkeypatch)
+    (root / "work" / "log.txt").write_text("small", encoding="utf-8")
+    sha = r.checkpoint("step 0")
+    (root / "work" / "log.txt").write_bytes(big)
+    undo = r.checkpoint("before rewind")
+    assert r.restore(sha) == ["work/log.txt"] and (root / "work" / "log.txt").read_bytes() == big
+    r.restore(undo)
+    assert (root / "work" / "log.txt").read_bytes() == big
+
+
+def test_a_restore_refuses_when_a_file_must_replace_a_folder_holding_a_big_file(repo, monkeypatch):
+    r, root = repo
+    big = _big(monkeypatch)
+    (root / "work" / "x").write_text("a file", encoding="utf-8")
+    sha = r.checkpoint("step 0")
+    (root / "work" / "x").unlink()
+    (root / "work" / "x").mkdir()
+    (root / "work" / "x" / "big.bin").write_bytes(big)
+    with pytest.raises(shadow.ShadowUnavailable, match="big.bin"):
+        r.restore(sha)
+    assert (root / "work" / "x" / "big.bin").read_bytes() == big
+
+
+def test_a_restore_swaps_a_file_and_a_folder_of_the_same_name(repo):
+    r, root = repo
+    (root / "work" / "x").write_text("a file", encoding="utf-8")
+    (root / "work" / "y").mkdir()
+    (root / "work" / "y" / "in.txt").write_text("inside", encoding="utf-8")
+    sha = r.checkpoint("step 0")
+    (root / "work" / "x").unlink()
+    (root / "work" / "x").mkdir()
+    (root / "work" / "x" / "in.txt").write_text("inside", encoding="utf-8")
+    (root / "work" / "y" / "in.txt").unlink()
+    (root / "work" / "y").rmdir()
+    (root / "work" / "y").write_text("a file", encoding="utf-8")
+    r.checkpoint("before rewind")
+    r.restore(sha)
+    assert (root / "work" / "x").read_text(encoding="utf-8") == "a file"
+    assert (root / "work" / "y" / "in.txt").read_text(encoding="utf-8") == "inside"

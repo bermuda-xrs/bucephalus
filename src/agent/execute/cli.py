@@ -65,6 +65,8 @@ def cmd_rewind(ctx, args, console) -> int:
     else:
         console.print(f"rewound {args.task_id} to step {out['step']} ({out['what']}); "
                       f"paused, continue with: bucephalus run {args.task_id}")
+    if out["kept"]:
+        console.print(f"left as they are, too big for a checkpoint: {', '.join(out['kept'])}", markup=False)
     return 0
 
 

@@ -243,3 +243,53 @@ def test_the_scheduled_origin_derives_a_tool_floor(ctx):
                         TaskContract(goal="mine", artifact_scope=["work"]),
                         Budget(usd=1.0, seconds=60))
     assert ctx.tool_policy(local.id) is UNRESTRICTED
+
+
+NEVER = "0 0 30 2 *"
+
+
+def _bad_row(ctx, spec=NEVER):
+    sid = _sched(ctx, created=_base())
+    ctx.conn.execute("UPDATE schedules SET spec=? WHERE id=?", (spec, sid))
+    ctx.conn.commit()
+    return sid
+
+
+def test_a_date_that_never_comes_is_refused_and_not_stored(ctx):
+    with pytest.raises(CronError, match="never fires"):
+        _sched(ctx, NEVER)
+    good = _sched(ctx)
+    with pytest.raises(CronError, match="never fires"):
+        sched.replace(ctx.conn, good, NEVER, TaskContract(goal="g"), Budget(usd=1.0, seconds=60))
+    assert [s["id"] for s in sched.active(ctx.conn)] == [good]
+
+
+@pytest.mark.parametrize("spec", [NEVER, "not a cron"])
+def test_one_bad_stored_schedule_does_not_stop_the_others(ctx, spec):
+    bad = _bad_row(ctx, spec)
+    good = _sched(ctx, created=_base())
+    out = sched.tick(ctx)
+    assert [(r["schedule_id"], r["action"]) for r in out if r["action"] in ("invalid", "fired")] == [
+        (bad, "invalid"), (good, "fired")]
+    assert not [r for r in sched.tick(ctx) if r["action"] == "invalid"], "it is reported once, then paused"
+
+
+def test_the_schedule_pages_still_open_with_a_bad_row(ctx, capsys):
+    from types import SimpleNamespace
+
+    from rich.console import Console
+
+    from agent.control import panels
+
+    bad, good = _bad_row(ctx), _sched(ctx)
+    rows = {r["id"]: r for r in panels.schedules(ctx)["schedules"]}
+    assert rows[bad]["next_fire"] is None and rows[good]["next_fire"]
+    assert sched.cmd_schedule(ctx, SimpleNamespace(action="list"), Console()) == 0
+    assert bad in capsys.readouterr().out
+    assert sched.remove(ctx.conn, bad)
+
+
+def test_a_slot_the_clock_change_hides_is_skipped_not_a_crash(ctx, monkeypatch):
+    _sched(ctx, created=_base())
+    monkeypatch.setattr(Cron, "last_at_or_before", lambda self, t, floor: None)
+    assert sched.tick(ctx) == []

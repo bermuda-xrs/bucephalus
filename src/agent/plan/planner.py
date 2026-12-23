@@ -258,7 +258,7 @@ def approve_plan(ctx, task, plan: Plan, edits: list[dict] | None = None) -> Plan
     ctx.anchor.record(f"plan:{task.id}", plan.id)
     from .board import pin_spec
 
-    pin_spec(ctx, task)
+    pin_spec(ctx, task, plan)
     return plan
 
 

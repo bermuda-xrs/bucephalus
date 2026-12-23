@@ -130,7 +130,7 @@ def seal(s: dict) -> str:
 
 def _insert(conn: sqlite3.Connection, spec: str, contract: TaskContract, budget: Budget,
             now: float, paused_at: float | None = None) -> str:
-    Cron.parse(spec)
+    Cron.parse(spec).next_after(now)
     sid = "c_" + uuid.uuid4().hex[:12]
     conn.execute(
         """INSERT INTO schedules(id, spec, contract_json, budget_json,
@@ -207,8 +207,11 @@ def _last(conn: sqlite3.Connection, s: dict) -> float:
     return float(r[0]) if r and r[0] is not None else float(s["created_at"])
 
 
-def next_fire(conn: sqlite3.Connection, s: dict) -> float:
-    return Cron.parse(s["spec"]).next_after(_last(conn, s))
+def next_fire(conn: sqlite3.Connection, s: dict) -> float | None:
+    try:
+        return Cron.parse(s["spec"]).next_after(_last(conn, s))
+    except CronError:
+        return None
 
 
 def claim(conn: sqlite3.Connection, sid: str, occurrence: float, outcome: str,
@@ -255,11 +258,16 @@ def tick(ctx, now: float | None = None) -> list[dict]:
     busy = _measuring(ctx)
     for s in active(ctx.conn):
         _seal_unsealed(ctx, s)
-        cron = Cron.parse(s["spec"])
-        first = cron.next_after(_last(ctx.conn, s))
-        if first > now:
+        try:
+            cron = Cron.parse(s["spec"])
+            first = cron.next_after(_last(ctx.conn, s))
+        except CronError as e:
+            if pause(ctx.conn, s["id"]):
+                out.append({"schedule_id": s["id"], "action": "invalid", "error": str(e)})
             continue
-        latest = cron.last_at_or_before(now, first)
+        latest = cron.last_at_or_before(now, first) if first <= now else None
+        if latest is None:
+            continue
         fire_at = latest if now - latest <= GRACE_S else None
         reason = "passed while nothing was watching"
         if s["paused_at"]:
@@ -415,21 +423,27 @@ def supervise(ctx, tick_s: float = 30.0, once: bool = False, report=print) -> No
         time.sleep(tick_s)
 
 
+def _when(t: float | None) -> str:
+    return "never" if t is None else time.strftime("%Y-%m-%d %H:%M", time.localtime(t))
+
+
 def cmd_schedule(ctx, args, console) -> int:
     if args.action == "add":
         if not args.spec or not args.goal:
             console.print('usage: bucephalus schedule add "<cron>" "<goal>"')
             return 2
         lim = ctx.config.limits
-        sid = add(ctx.conn, args.spec,
-                        TaskContract(goal=args.goal,
-                                     artifact_scope=args.scope or ["work"]),
-                        Budget(usd=args.budget_usd or lim.default_task_budget_usd,
-                               seconds=args.budget_seconds
-                               or lim.default_task_budget_seconds), anchor=ctx.anchor)
-        nxt = next_fire(ctx.conn, get(ctx.conn, sid))
-        console.print(f"{sid}  {args.spec}  next "
-                      f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(nxt))}")
+        try:
+            sid = add(ctx.conn, args.spec,
+                            TaskContract(goal=args.goal,
+                                         artifact_scope=args.scope or ["work"]),
+                            Budget(usd=args.budget_usd or lim.default_task_budget_usd,
+                                   seconds=args.budget_seconds
+                                   or lim.default_task_budget_seconds), anchor=ctx.anchor)
+        except CronError as e:
+            console.print(str(e), markup=False)
+            return 2
+        console.print(f"{sid}  {args.spec}  next {_when(next_fire(ctx.conn, get(ctx.conn, sid)))}")
         return 0
     if args.action == "remove":
         ok = remove(ctx.conn, args.id or "")
@@ -457,11 +471,8 @@ def cmd_schedule(ctx, args, console) -> int:
     if not rows:
         console.print("no schedules")
     for s in rows:
-        nxt = next_fire(ctx.conn, s)
         goal = json.loads(s["contract_json"])["goal"]
-        console.print(f"{s['id']}  {s['spec']:<16} next "
-                      f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(nxt))}  "
-                      f"{goal[:50]}")
+        console.print(f"{s['id']}  {s['spec']:<16} next {_when(next_fire(ctx.conn, s))}  {goal[:50]}")
     return 0
 
 

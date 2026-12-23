@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -91,10 +92,23 @@ def link_into(workdir: str, path: str, rel: str | None = None,
                 side = src.with_name(src.name + s)
                 if side.exists():
                     shutil.copy2(side, dest.with_name(dest.name + s))
-        return {"mode": "copy", "src": str(src), "dest": str(dest)}
+        return {"mode": "copy", "src": str(src), "dest": str(dest), "before": {str(f): _digest(f) for f in _files(dest)}}
 
 
-def _copy_back(entries: list[dict]) -> list[str]:
+def _files(dest: Path) -> list[Path]:
+    return [f for f in dest.rglob("*") if f.is_file()] if dest.is_dir() else [
+        f for f in (dest, *(dest.with_name(dest.name + s) for s in CARRIED_SIDECARS)) if f.is_file()]
+
+
+def _digest(p: Path) -> str | None:
+    try:
+        with p.open("rb") as fh:
+            return hashlib.file_digest(fh, "sha256").hexdigest()
+    except FileNotFoundError:
+        return None
+
+
+def _copy_back(entries: list[dict], kept: list[str] | None = None) -> list[str]:
     changed: list[str] = []
     for e in entries:
         if e["mode"] != "copy":
@@ -102,23 +116,24 @@ def _copy_back(entries: list[dict]) -> list[str]:
         src, dest = Path(e["src"]), Path(e["dest"])
         if not dest.exists():
             continue
-        if dest.is_dir():
-            for f in dest.rglob("*"):
-                if f.is_file():
-                    rel = f.relative_to(dest)
-                    out = src / rel
-                    out.parent.mkdir(parents=True, exist_ok=True)
-                    if not out.exists() or out.read_bytes() != f.read_bytes():
-                        shutil.copy2(f, out)
-                        changed.append(str(out))
-            for f in dest.rglob("*"):
-                if f.is_file() and not f.name.endswith(CARRIED_SIDECARS):
-                    _mirror_sidecars(f, src / f.relative_to(dest), changed)
-        else:
-            if not src.exists() or src.read_bytes() != dest.read_bytes():
-                shutil.copy2(dest, src)
-                changed.append(str(src))
-            _mirror_sidecars(dest, src, changed)
+        before = e["before"]
+        for f in _files(dest):
+            if any(f.name.endswith(x) and f.with_name(f.name.removesuffix(x)).is_file() for x in CARRIED_SIDECARS):
+                continue
+            out = src / f.relative_to(dest) if dest.is_dir() else src
+            now, was, outside = _digest(f), before.get(str(f)), _digest(out)
+            sides = [f.with_name(f.name + s) for s in CARRIED_SIDECARS]
+            if now == was and all(_digest(s) == before.get(str(s)) for s in sides):
+                continue
+            if outside not in (was, now):
+                if kept is not None:
+                    kept.append(str(out))
+                continue
+            if outside != now:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, out)
+                changed.append(str(out))
+            _mirror_sidecars(f, out, changed)
     return changed
 
 
@@ -592,8 +607,10 @@ def run_sandboxed(
         else:
             result = _run_with_bridge(argv, workdir, env, timeout_s, tool_handler, limits)
 
-        result["changed_files"] = _copy_back(links)
-        result["notes"] = notes
+        kept: list[str] = []
+        result["changed_files"] = _copy_back(links, kept)
+        result["notes"] = notes + [f"{p} was changed outside this program while it ran, so the outside version was kept "
+                                   "and the program's was not copied back" for p in kept]
         result["touched"] = (_read_touched(touch_path, workdir, links)
                              if touch_path else None)
         if touch_path:
