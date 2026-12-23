@@ -81,6 +81,12 @@ class BackendError(RuntimeError):
     pass
 
 
+class Retryable(BackendError):
+    def __init__(self, msg: str, after: float = 0.0):
+        super().__init__(msg)
+        self.after = after
+
+
 class PlanLimit(BackendError):
     outcome = "plan_limit"
 

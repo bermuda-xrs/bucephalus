@@ -109,11 +109,11 @@ class AgentContext:
         return b.cfg.budgeted_window if b else 200000
 
     def call_model(self, task, backend, purpose: str, escalated: bool = False,
-                   **kwargs) -> ModelResponse:
+                   retry: int = 0, **kwargs) -> ModelResponse:
         from . import cost as ledger
-        from . import plan_limit
+        from . import plan_limit, retries
         from .instrument.telemetry import abort_call, begin_call, complete_call
-        from .models.base import PlanLimit
+        from .models.base import PlanLimit, Retryable
         from .tokens import count_tokens
 
         b = plan_limit.route(self, self.backends[backend] if isinstance(backend, str) else backend)
@@ -128,6 +128,14 @@ class AgentContext:
         except BaseException as e:
             stopped = "interrupted" if isinstance(e, (KeyboardInterrupt, SystemExit)) else "error"
             abort_call(self.conn, cid, int((time.time() - t0) * 1000), getattr(e, "outcome", stopped))
+            if isinstance(e, Retryable) and (limit := self.config.limits.max_retries):
+                stopped = retry >= limit
+                retries.tell(self, task_id, f"A {purpose} call to {b.name}", retry + (not stopped), str(e), stopped=stopped)
+                if stopped:
+                    raise
+                time.sleep(retries.wait_s(retry + 1, e.after))
+                kwargs["tail"] = (kwargs.get("tail") or "") + retries.model_note(retry + 1, limit, str(e))
+                return self.call_model(task, b, purpose, escalated=escalated, retry=retry + 1, **kwargs)
             if not isinstance(e, PlanLimit):
                 raise
             to = plan_limit.failover(self, task_id, b, e)

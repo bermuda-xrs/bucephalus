@@ -49,36 +49,42 @@ def _b(client):
     return OllamaBackend("t", BackendConfig(kind="ollama", model="m", endpoint="http://127.0.0.1:9"), client=client)
 
 
-def test_a_connection_dropped_before_any_token_is_tried_once_more(monkeypatch):
+@pytest.fixture
+def call(ctx, task):
+    ctx.config.limits.max_retries = 1
+    return lambda client, **kw: ctx.call_model(task, _b(client), "step", prefix="p", tail="t", **kw)
+
+
+def test_a_connection_dropped_before_any_token_is_tried_once_more(monkeypatch, call):
     monkeypatch.setattr("time.sleep", lambda s: None)
     c = Client([httpx.ConnectError("refused"), Stream(DONE)])
-    r = _b(c).complete("p", "t")
+    r = call(c)
     assert r.text == "hello" and c.calls == 2
 
 
-def test_a_reset_before_the_first_token_is_retried_too(monkeypatch):
+def test_a_reset_before_the_first_token_is_retried_too(monkeypatch, call):
     monkeypatch.setattr("time.sleep", lambda s: None)
     c = Client([Stream(DONE, fail_after=0), Stream(DONE)])
-    assert _b(c).complete("p", "t").text == "hello" and c.calls == 2
+    assert call(c).text == "hello" and c.calls == 2
 
 
-def test_a_drop_after_tokens_streamed_is_not_retried(monkeypatch):
+def test_a_drop_after_tokens_streamed_is_not_retried(monkeypatch, call):
     monkeypatch.setattr("time.sleep", lambda s: None)
     c = Client([Stream(DONE, fail_after=1), Stream(DONE)])
     with pytest.raises(BackendError):
-        _b(c).complete("p", "t", on_chunk=lambda s: None)
+        call(c, on_chunk=lambda s: None)
     assert c.calls == 1
 
 
-def test_it_is_tried_once_only(monkeypatch):
+def test_it_is_tried_once_only(monkeypatch, call):
     monkeypatch.setattr("time.sleep", lambda s: None)
     c = Client([httpx.ConnectError("x"), httpx.ConnectError("y"), Stream(DONE)])
     with pytest.raises(BackendError):
-        _b(c).complete("p", "t")
+        call(c)
     assert c.calls == 2
 
 
-def test_an_http_error_status_is_not_retried(monkeypatch):
+def test_an_http_error_status_is_not_retried(monkeypatch, call):
     monkeypatch.setattr("time.sleep", lambda s: None)
 
     class Bad(Stream):
@@ -87,5 +93,5 @@ def test_an_http_error_status_is_not_retried(monkeypatch):
 
     c = Client([Bad(DONE), Stream(DONE)])
     with pytest.raises(BackendError):
-        _b(c).complete("p", "t")
+        call(c)
     assert c.calls == 1

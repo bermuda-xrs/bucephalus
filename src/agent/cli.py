@@ -108,8 +108,16 @@ def cmd_run(ctx, args, console) -> int:
         console.print("[red]plan_required is on: approve a plan first[/red]")
         return 1
 
-    with console.status("working...", spinner="dots"):
-        result = run_task(ctx, args.task_id)
+    from .stream import subscribe
+
+    unsubscribe = subscribe(args.task_id, lambda kind, d: kind == "notice" and console.print(d["text"], style=theme["warning"], markup=False))
+    try:
+        with console.status("working...", spinner="dots"):
+            result = run_task(ctx, args.task_id)
+    finally:
+        unsubscribe()
+    if result.status == "retry_limit":
+        return 2
     for e in ctx.log.events(args.task_id, "model.window_short"):
         console.print(f"[yellow]{e['payload']['warning']}[/yellow]")
 

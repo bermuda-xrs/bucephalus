@@ -2,21 +2,26 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from ... import retries
 from ...assure.monitor import flags as monitor_flags
 from ...cost import spend_view, spent_usd
 from ...execute.loop import run_task
 from ...github.pr import pr_state
 from ...kernel.tasks import create_task, set_status
 from ...kernel.types import Budget, TaskContract, TaskStatus
+from ...plan.board import is_board
 from ...plan.planner import approve_plan, draft_plan, load_plan, reject_plan
 from ..events import stream_events
 from .shared import _runs, _runs_lock, task_or_404
 
+
+RETRY_NEWS_S = 60
 
 
 class CreateTask(BaseModel):
@@ -100,6 +105,7 @@ def register(app: FastAPI, ctx) -> None:
             "conversation_id": conversation_of(ctx.conn, task_id),
             "who": who(ctx, task),
             "pr": pr_state(ctx.conn, task_id).view(),
+            "retries": retries.shown(ctx, task_id),
         }
 
     @app.get("/tasks/{task_id}/stream")
@@ -131,6 +137,11 @@ def register(app: FastAPI, ctx) -> None:
         task = task_or_404(ctx, task_id)
         if ctx.config.autonomy.plan_required and ctx.approved_plan(task) is None:
             raise HTTPException(409, "autonomy.plan_required: approve a plan first")
+        with _runs_lock:
+            running = task_id in _runs and _runs[task_id].is_alive()
+        again = None if running else retries.failed_before(ctx, task, is_board(ctx, task_id))
+        if again is not None and again.n > again.limit:
+            raise HTTPException(409, f"This task already used its {again.limit} retries. Raise limits.max_retries to allow more.")
 
         if not background:
             result = run_task(ctx, task_id)
@@ -211,6 +222,7 @@ def register(app: FastAPI, ctx) -> None:
 
         return {
             "integrity": integrity_findings(ctx),
+            "retries": retries.recent(ctx, time.time() - RETRY_NEWS_S),
             "monitor": monitor_flags(ctx.conn),
             "channel_drops": recent_drops(ctx.conn, limit=25),
         }

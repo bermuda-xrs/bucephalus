@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 from ..config import BackendConfig
 from ..kernel.types import ModelResponse, TokenUsage
-from .base import BackendBase, BackendError
+from .base import BackendBase, BackendError, Retryable
 from .stall import (
     ModelStall,
     StallWatch,
@@ -19,9 +19,6 @@ from .stall import (
     next_call_index,
     reset_rates,  # noqa: F401
 )
-
-
-RETRY_AFTER_S = 1.0
 
 
 def _dropped():
@@ -95,40 +92,35 @@ class OllamaBackend(BackendBase):
             if injecting_timeout(n):
                 raise httpx.ReadTimeout(
                     "INJECTED transport timeout (BUCEPHALUS_INJECT_STALL)")
-            for attempt in (0, 1):
-                try:
-                    with client.stream("POST", f"{self.endpoint}/api/chat",
-                                       timeout=httpx.Timeout(connect=15.0, read=900.0,
-                                                             write=30.0, pool=15.0),
-                                       json=body) as r:
-                        r.raise_for_status()
-                        for line in r.iter_lines():
-                            if not line:
-                                continue
-                            try:
-                                chunk = json.loads(line)
-                            except ValueError:
-                                continue
-                            calls += (chunk.get("message") or {}).get("tool_calls") or []
-                            piece = (chunk.get("message") or {}).get("content") or ""
-                            if piece:
-                                parts.append(piece)
-                                if on_chunk is not None:
-                                    on_chunk(piece)
-                            watch.count(piece)
-                            if chunk.get("done"):
-                                final = chunk
-                                break
-                            watch.judge()
-                    break
-                except DROPPED:
-                    if attempt or parts:
-                        raise
-                    time.sleep(RETRY_AFTER_S)
+            with client.stream("POST", f"{self.endpoint}/api/chat",
+                               timeout=httpx.Timeout(connect=15.0, read=900.0,
+                                                     write=30.0, pool=15.0),
+                               json=body) as r:
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    if not line:
+                        continue
+                    try:
+                        chunk = json.loads(line)
+                    except ValueError:
+                        continue
+                    calls += (chunk.get("message") or {}).get("tool_calls") or []
+                    piece = (chunk.get("message") or {}).get("content") or ""
+                    if piece:
+                        parts.append(piece)
+                        if on_chunk is not None:
+                            on_chunk(piece)
+                    watch.count(piece)
+                    if chunk.get("done"):
+                        final = chunk
+                        break
+                    watch.judge()
         except ModelStall:
             raise
         except httpx.TimeoutException as e:
             raise watch.timeout_as_stall(self.endpoint, e, t0) from e
+        except DROPPED as e:
+            raise (BackendError if parts else Retryable)(f"ollama call failed at {self.endpoint}: {e}") from e
         except Exception as e:  # noqa: BLE001
             raise BackendError(f"ollama call failed at {self.endpoint}: {e}") from e
 

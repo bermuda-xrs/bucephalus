@@ -198,6 +198,8 @@ class BucephalusTUI(App):
         self.state.apply_live(kind, data)
         if kind in ("token", "tool_output"):
             self.query_one("#output", RichLog).write(data.get("text", ""))
+        elif kind == "notice":
+            self.notify(data["text"], severity="warning", markup=False)
         else:
             self.refresh_budget()
 

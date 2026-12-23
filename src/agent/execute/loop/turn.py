@@ -5,7 +5,7 @@ import time
 from typing import Any
 
 from ...config import fill_ratio
-from ... import plan_limit
+from ... import plan_limit, retries
 from ...cost import BudgetStop, spend_view
 from ...models.base import PlanLimit
 from ...kernel.events import canonical, sha256_hex
@@ -45,7 +45,11 @@ def run_task(ctx, task_id: str) -> TaskResult:
     from ...runlock import task_lock
 
     with task_lock(ctx, task_id):
-        return run_board(ctx, task_id) if is_board(ctx, task_id) else _run_task(ctx, task_id)
+        task, board = load_task(ctx.conn, task_id), is_board(ctx, task_id)
+        retry = retries.failed_before(ctx, task, board)
+        if retry is not None and not retries.begin(ctx, task, retry):
+            return TaskResult(task_id, "retry_limit", reason=retries.shown(ctx, task_id)[-1])
+        return run_board(ctx, task_id) if board else _run_task(ctx, task_id, retry)
 
 
 def open_run(ctx, task) -> None:
@@ -59,7 +63,7 @@ def open_run(ctx, task) -> None:
     checkpoint(ctx.log, ctx.anchor, task.id)
 
 
-def _run_task(ctx, task_id: str) -> TaskResult:
+def _run_task(ctx, task_id: str, retry: retries.Retry | None = None) -> TaskResult:
     task = load_task(ctx.conn, task_id)
     open_run(ctx, task)
     _check_window(ctx, task)
@@ -105,6 +109,8 @@ def _run_task(ctx, task_id: str) -> TaskResult:
 
             plan = verify_plan_pin(ctx, task)
         entries.extend(_restore_park_seed(ctx, task, entries))
+        if retry is not None:
+            entries.extend(retries.entries(ctx, task, retry))
         entries.extend(_release_decided(ctx, task))
 
         for step in range(ctx.config.limits.max_steps):

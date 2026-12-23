@@ -2,13 +2,36 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import contextmanager
 
 from ..config import BackendConfig
 from ..cost import price, price_of
 from ..kernel.types import ModelResponse, TokenUsage
 from . import tiers
-from .base import BackendBase, BackendError
+from .base import BackendBase, BackendError, Retryable
 from .stall import StallWatch, injected_stall, injecting_timeout, next_call_index
+
+
+@contextmanager
+def _drops(streamed, timeouts: bool = False):
+    import anthropic
+
+    try:
+        yield
+    except (anthropic.APIConnectionError, anthropic.APIStatusError) as e:
+        status = getattr(e, "status_code", None)
+        if (streamed() or (isinstance(e, anthropic.APITimeoutError) and not timeouts)
+                or (status is not None and status not in (408, 409, 429) and status < 500)):
+            raise
+        raise Retryable(f"api.anthropic.com {f'answered {status}' if status else 'could not be reached'}",
+                        after=_retry_after(e)) from e
+
+
+def _retry_after(e) -> float:
+    try:
+        return float(e.response.headers.get("retry-after") or 0)
+    except (AttributeError, ValueError):
+        return 0.0
 
 
 class AnthropicBackend(BackendBase):
@@ -43,7 +66,7 @@ class AnthropicBackend(BackendBase):
                 import anthropic
             except ImportError as e:  # pragma: no cover
                 raise BackendError("pip install anthropic") from e
-            self._client = anthropic.Anthropic()
+            self._client = anthropic.Anthropic(max_retries=0)
         return self._client
 
     def complete(
@@ -57,7 +80,8 @@ class AnthropicBackend(BackendBase):
         on_chunk=None,
     ) -> ModelResponse:
         t0 = time.time()
-        r = self.resolved
+        with _drops(lambda: 0, timeouts=True):
+            r = self.resolved
 
         kwargs: dict = {
             "model": self.model,
@@ -97,7 +121,7 @@ class AnthropicBackend(BackendBase):
         try:
             if injecting_timeout(n):
                 raise anthropic.APITimeoutError(None)
-            with self.client.messages.stream(**kwargs) as stream:
+            with _drops(lambda: watch.n), self.client.messages.stream(**kwargs) as stream:
                 for text in stream.text_stream:
                     if on_chunk is not None and text:
                         on_chunk(text)

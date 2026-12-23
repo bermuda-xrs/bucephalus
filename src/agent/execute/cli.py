@@ -93,6 +93,8 @@ def cmd_exec(ctx, args, console) -> int:
 
     def on_live(kind: str, data: dict) -> None:
         emit({"type": f"live.{kind}", "data": data})
+        if kind == "notice" and not jsonl:
+            print(data["text"], file=sys.stderr)
         if kind in ("waiting", "step"):
             flush()
 

@@ -97,6 +97,8 @@ EVENT_TYPES = frozenset(
         "checkpoint.shadow",
         "checkpoint.skipped",
         "task.rewound",
+        "retry.started",
+        "retry.stopped",
         "agents_md.loaded",
         "agents_md.skipped",
         "hook.ran",

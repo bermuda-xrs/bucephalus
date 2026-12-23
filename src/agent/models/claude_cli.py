@@ -16,7 +16,7 @@ from ..config import BackendConfig
 from ..frozen import interpreter_argv
 from ..kernel.types import ModelResponse, TokenUsage
 from . import inert_mcp
-from .base import BackendBase, BackendError, Billing, NotLoggedIn, PlanLimit
+from .base import BackendBase, BackendError, Billing, NotLoggedIn, PlanLimit, Retryable
 from .stall import StallWatch, injected_stall, next_call_index
 
 log = logging.getLogger(__name__)
@@ -30,16 +30,9 @@ HARD = {"rate_limit": PlanLimit, "billing_error": Billing, "authentication_faile
 RETRYABLE = {"overloaded", "server_error"}
 STATUS = {429: "rate_limit", 402: "billing_error", 401: "authentication_failed",
           529: "overloaded", 500: "server_error", 503: "server_error"}
-RETRY_AFTER_S = 2.0
 INSTALL = ("the claude program was not found: install Claude Code (https://claude.com/claude-code), "
            "sign in with `claude auth login`, or set `command:` on this backend")
 LOGIN = "not signed in to Claude: run `claude auth login`, then try again"
-
-
-class Overloaded(BackendError):
-    def __init__(self, msg: str, streamed: bool):
-        super().__init__(msg)
-        self.streamed = streamed
 
 
 def find_claude(cfg: BackendConfig) -> list[str]:
@@ -125,17 +118,6 @@ class ClaudeCliBackend(BackendBase):
     def login_status(self) -> dict:
         return auth_status(self.cfg)
 
-    def complete(self, prefix, tail, tools=None, max_tokens=4096, temperature=0.0,
-                 schema=None, on_chunk=None) -> ModelResponse:
-        for attempt in (0, 1):
-            try:
-                return self._once(prefix, tail, tools, max_tokens, temperature, schema, on_chunk)
-            except Overloaded as e:
-                if attempt or e.streamed:
-                    raise
-                time.sleep(RETRY_AFTER_S)
-        raise AssertionError("unreachable")
-
     def _files(self, d: Path, prefix, tools, max_tokens, temperature, schema) -> None:
         extra: dict = {"max_tokens": max(max_tokens, self.cfg.max_output_tokens)}
         if self.cfg.accepts_temperature:
@@ -150,7 +132,8 @@ class ClaudeCliBackend(BackendBase):
                                 "type": "stdio", "command": mcp[0], "args": mcp[1:]}}}))):
             (d / fname).write_text(body, encoding="utf-8")
 
-    def _once(self, prefix, tail, tools, max_tokens, temperature, schema, on_chunk) -> ModelResponse:
+    def complete(self, prefix, tail, tools=None, max_tokens=4096, temperature=0.0,
+                 schema=None, on_chunk=None) -> ModelResponse:
         t0 = time.time()
         watch = StallWatch(f"claude_cli|{self.route}")
         injected = injected_stall(next_call_index(), watch.baseline)
@@ -178,6 +161,12 @@ class ClaudeCliBackend(BackendBase):
             if kill is not None:
                 kill()
             remove(d)
+
+    def _stop_if_hard(self, err: str | None) -> None:
+        if err in HARD:
+            msg = LOGIN if err == "authentication_failed" else (f"Claude plan stopped the call ({err}); "
+                                                                "this is a hard stop and is not retried")
+            raise PlanLimit(msg, self.name) if HARD[err] is PlanLimit else HARD[err](msg)
 
     def _read(self, proc, lines, errs, watch, on_chunk, t0) -> ModelResponse:
         parts: list[str] = []
@@ -222,6 +211,11 @@ class ClaudeCliBackend(BackendBase):
                             "name": name[len(TOOL_PREFIX):] if name.startswith(TOOL_PREFIX) else name}
                     elif isinstance(b, dict) and b.get("type") == "text":
                         blocks.append(b)
+            elif kind == "system" and ev.get("subtype") == "api_retry":  # the CLI would retry by itself, unseen
+                err = str(ev.get("error") or "unknown")
+                if err not in HARD:
+                    raise (BackendError if parts else Retryable)(f"the claude CLI reported {err}")
+                self._stop_if_hard(err)
             elif kind == "result":
                 result = ev
                 break
@@ -234,12 +228,9 @@ class ClaudeCliBackend(BackendBase):
         if result is not None:
             err = err or STATUS.get(result.get("api_error_status"))
             stop = result.get("stop_reason") or stop
-        if err in HARD:
-            msg = LOGIN if err == "authentication_failed" else (f"Claude plan stopped the call ({err}); "
-                                                                "this is a hard stop and is not retried")
-            raise PlanLimit(msg, self.name) if HARD[err] is PlanLimit else HARD[err](msg)
+        self._stop_if_hard(err)
         if err in RETRYABLE:
-            raise Overloaded(f"the claude CLI reported {err}", streamed=bool(parts))
+            raise (BackendError if parts else Retryable)(f"the claude CLI reported {err}")
         if result is None:
             raise BackendError(f"the claude CLI ended (exit {proc.returncode}) without a result: {tail}")
         if stop == "refusal":
