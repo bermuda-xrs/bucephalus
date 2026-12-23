@@ -251,7 +251,7 @@ def _adjudicate(ctx, task, tool, args, decision: GateDecision, step: int, plan,
 
     arg_taint = call_taint(tool, rate_args(ctx, task, tool, args))
     tier = tier_of(ctx, tool.name)
-    human_only = tier == "trusted" or tier in ctx.config.autonomy.human_only_tiers or bool(tool.always_ask)
+    human_only = tier == "trusted" or tier in ctx.config.autonomy.human_only_tiers or bool(tool.always_ask or decision.detail.get("copied"))
 
     if is_unattended(task.origin):
         ctx.log.append(task.id, "review.skipped",
@@ -283,7 +283,7 @@ def _adjudicate(ctx, task, tool, args, decision: GateDecision, step: int, plan,
     if not park:
         return GateDecision.deny(
             f"{tool.name} needs a human, and this call cannot wait for one")
-    approval_id = ctx.request_approval(task, tool, args, decision.reason, step)
+    approval_id = ctx.request_approval(task, tool, args, decision.reason, step, decision.preview)
     raise TaskPaused(approval_id, f"approval required for {tool.name}")
 
 

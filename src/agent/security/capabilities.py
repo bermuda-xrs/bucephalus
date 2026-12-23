@@ -349,19 +349,24 @@ def _under_root(v, root):
         return v
 
 
+# the arguments that hold text for a file in scope or for the sandbox: a person may allow a copy there
+COPIED_IN = {"write_file": ("content",), "edit_file": ("old", "new"), "apply_patch": ("patch",), "edit_lines": ("content",),
+             "run_code": ("code",)}
+
+
 def _passages_there(ctx, task, tracker, tool_name: str, path):
     from ..execute.evidence import WRITERS
 
     root = ctx.config.root
-    if (tool_name not in WRITERS or not isinstance(path, str) or not tracker.untrusted_passages
+    if (tool_name not in WRITERS or not isinstance(path, str) or not tracker.untrusted_blobs
             or not within_scope({"path": path}, task.contract.artifact_scope, root)[0]
             or is_protected(path, root, task_state_paths(ctx, task))):
-        return frozenset()
+        return frozenset(), ""
     try:
         text = Path(root, path).read_text(encoding="utf-8", errors="replace")
     except (OSError, ValueError):
         text = ""
-    return tracker.passages_of_file(path, text)
+    return tracker.passages_of_file(path, text), text
 
 
 def rate_args(ctx, task, tool, args: dict) -> dict[str, Taint]:
@@ -371,8 +376,9 @@ def rate_args(ctx, task, tool, args: dict) -> dict[str, Taint]:
     # read_file echoes the absolute path; an absolute path inside the root is the same file as its relative form
     named = {k: _under_root(v, ctx.config.root) if k in _PATH_KEYS else v for k, v in named.items()}
     # text the file already holds is not brought there by this call: else no file could be read, changed and written back
-    there = _passages_there(ctx, task, tracker, tool.name, named.get("path"))
-    return {k: tracker.args_taint({k: v}, there) for k, v in named.items()}
+    there, holds = _passages_there(ctx, task, tracker, tool.name, named.get("path"))
+    texts = COPIED_IN.get(tool.name, ())
+    return {k: tracker.args_taint({k: v}, there, holds if k in texts else "") for k, v in named.items()}
 
 
 def call_taint(tool, rated: dict[str, Taint]) -> Taint:
@@ -435,12 +441,14 @@ def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateD
             f"{tool.name} is a write tool and the plan phase is read-only"
         )
 
-    if arg_taint.level > tool.max_arg_taint.level:
+    over = sorted(k for k, t in rated.items() if t.level > tool.max_arg_taint.level)
+    copied = bool(over) and set(over) <= set(COPIED_IN.get(tool.name, ()))
+    if arg_taint.level > tool.max_arg_taint.level and not copied:
         d = GateDecision.deny(
             f"{tool.name} requires <={tool.max_arg_taint.value} arguments, "
             f"args are {arg_taint.value}"
         )
-        d.detail = {"untrusted_args": sorted(k for k, t in rated.items() if t.level > tool.max_arg_taint.level)}
+        d.detail = {"untrusted_args": over}
         return d
 
     eff = _effective_args(tool, args)
@@ -480,6 +488,13 @@ def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateD
     if not ok:
         return GateDecision.deny(why)
 
+    if copied:
+        d = GateDecision.needs_approval(
+            f"{tool.name} copies text the agent read ({', '.join(over)}) to a new place, and it may come from outside: "
+            "read it before you allow it", preview=render_preview(tool, args, COPY_PREVIEW, COPY_PREVIEW))
+        d.detail = {"copied": over}
+        return d
+
     if tool.required_capability == "trusted":
         return GateDecision.needs_approval(
             f"{tool.name} is a trusted-tier action and always parks for a human",
@@ -511,8 +526,11 @@ def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateD
     return GateDecision.allow_()
 
 
-def render_preview(tool, args: dict, limit: int = 300) -> str:
-    rendered = ", ".join(f"{k}={_short(v, 80)}" for k, v in sorted(args.items()))
+COPY_PREVIEW = 2500
+
+
+def render_preview(tool, args: dict, limit: int = 300, each: int = 80) -> str:
+    rendered = ", ".join(f"{k}={_short(v, each)}" for k, v in sorted(args.items()))
     return f"{tool.name}({rendered})"[:limit]
 
 

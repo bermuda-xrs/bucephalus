@@ -498,12 +498,12 @@ class AgentContext:
             lines.append(f"{t}: {json.dumps(payload)[:300]}")
         return "\n".join(lines)
 
-    def request_approval(self, task, tool, args: dict, reason: str, step: int) -> str:
+    def request_approval(self, task, tool, args: dict, reason: str, step: int, preview: str | None = None) -> str:
         from .security.capabilities import render_preview
 
         from .kernel.asks import ask
 
-        return ask(self.conn, task.id, tool.name, args, render_preview(tool, args), reason, step=step)
+        return ask(self.conn, task.id, tool.name, args, preview or render_preview(tool, args), reason, step=step)
 
     def pending_approvals(self, task_id: str | None = None) -> list[dict]:
         q = """SELECT id, task_id, step_id, tool, preview, reason, created_at

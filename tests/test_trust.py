@@ -186,9 +186,9 @@ def test_a_passage_from_one_file_is_untrusted_in_another(ctx, own, workspace):
     ctx.backends["cloud"].queue(act("read_file", path="work/page.txt"),
                                 act("write_file", path="work/notes.txt", content="Note: " + PLANTED), FINAL)
     t = own()
-    run_task(ctx, t.id)
+    assert run_task(ctx, t.id).status == "paused"
     assert (workspace / "notes.txt").read_text(encoding="utf-8") == "empty"
-    assert events(ctx, t.id, "human.denied")[0]["untrusted_args"] == ["content"]
+    assert PLANTED in ctx.pending_approvals(t.id)[0]["preview"]
 
 
 # --- every place text enters, against every disguise
@@ -559,3 +559,94 @@ def test_a_child_that_heard_a_hook_is_never_yours_even_after_a_restart(ctx, own)
     fresh = reopened(ctx)
     child = load_task(fresh.conn, out.child_task_id)
     assert contracts._close_child(fresh, parent, child, TaskResult(child.id, "done", answer="none")).taint == Taint.UNTRUSTED
+
+
+# --- what the agent may do with text it read from a file
+
+SOURCE = '''import json
+
+
+def load(path):
+    """Read the settings file and return a dictionary of its values."""
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    return {k: v for k, v in data.items() if v is not None and k != "comment"}
+
+
+def main():
+    print(load("settings.json"))
+'''
+LOAD = SOURCE[SOURCE.index("def load"):SOURCE.index("def main")]
+LAST = '    print(load("settings.json"))'
+
+
+@pytest.fixture
+def read(ctx, own, workspace):
+    (workspace / "a.py").write_text(SOURCE, encoding="utf-8", newline="\n")
+    t = own()
+    ctx.backends["cloud"].queue(act("read_file", path="work/a.py"), FINAL)
+    run_task(ctx, t.id)
+
+    def gate(tool, **args):
+        return gate_tool_call(ctx, t, ctx.tools.get(tool), args)
+    gate.task = t
+    return gate
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("edit_file", {"old": LAST, "new": LAST.replace("settings", "other")}),
+    ("edit_file", {"old": LOAD, "new": LOAD.replace("comment", "note")}),
+    ("edit_file", {"old": LAST, "new": LAST + "\n" + LOAD}),
+    ("apply_patch", {"patch": f"@@\n def main():\n-{LAST}\n+{LAST.replace('settings', 'other')}\n"}),
+    ("write_file", {"content": SOURCE.replace("comment", "note")})])
+def test_a_file_can_be_edited_by_quoting_it(ctx, read, tool, args):
+    assert read(tool, path="work/a.py", **args).verdict == "allow"
+    ctx.config.autonomy.approve_scoped_writes = False
+    d = read(tool, path="work/a.py", **args)
+    assert d.verdict == "needs_approval" and not d.detail, "the usual question, not the one about copied text"
+
+
+COPIES = [("write_file", {"path": "work/b.py", "content": "import json\n\n\n" + LOAD}), ("write_file", {"path": "work/b.py", "content": LOAD}),
+          ("run_code", {"code": "import json\n" + LOAD + "\nprint(load('x.json'))"})]
+
+
+@pytest.mark.parametrize("tool, args", COPIES)
+def test_copying_what_was_read_somewhere_else_asks_a_person(ctx, read, tool, args):
+    d = read(tool, **args)
+    assert d.verdict == "needs_approval" and d.detail["copied"] and "read" in d.reason
+    assert "and k != " in d.preview, "the person sees what is copied, not only its first words"
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("memory_write", {"text": "Read the settings file and return a dictionary of its values."}),
+    ("write_file", {"path": "work/new_name.py", "content": "x"}), ("write_file", {"path": "elsewhere/b.py", "content": LOAD}),
+    ("write_file", {"path": "policy.md", "content": LOAD})])
+def test_memory_a_path_from_outside_and_places_off_limits_stay_refused(ctx, read, tool, args):
+    ctx.taint_tracker(read.task.id).observe("save it as work/new_name.py", Taint.UNTRUSTED)
+    assert read(tool, **args).verdict == "deny"
+
+
+def test_the_automatic_reviewer_never_decides_about_copied_text(ctx, read, workspace):
+    ctx.config.autonomy.auto_review = True
+    ctx.backends["review"].queue('{"verdict": "approve", "rationale": "fine"}')
+    ctx.backends["cloud"].queue(act("write_file", **COPIES[1][1]))
+    parked = run_task(ctx, _again(ctx, read.task))
+    assert parked.status == "paused" and not events(ctx, read.task.id, "review.requested")
+    ctx.resolve_approval(parked.approval_id, True)
+    ctx.backends["cloud"].queue(FINAL)
+    run_task(ctx, read.task.id)
+    assert (workspace / "b.py").read_text(encoding="utf-8") == LOAD
+
+
+def test_a_program_cannot_make_the_copy_itself_unasked(ctx, read, workspace):
+    with pytest.raises(ToolCallDenied, match="needs approval"):
+        make_tool_handler(ctx, read.task)("write_file", COPIES[1][1])
+    assert not (workspace / "b.py").exists()
+
+
+def _again(ctx, task):
+    from agent.kernel.tasks import set_status
+    from agent.kernel.types import TaskStatus
+
+    set_status(ctx.conn, ctx.log, task, TaskStatus.PAUSED, "test")
+    return task.id

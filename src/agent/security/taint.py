@@ -103,14 +103,14 @@ class TaintTracker:
                 own[i:i + PASSAGE_WORDS] = b"\x01" * PASSAGE_WORDS
         return any(p in self.untrusted_passages and not any(own[i:i + PASSAGE_WORDS]) for i, p in enumerate(found))
 
-    def taint_of(self, value, there=frozenset()) -> Taint:
+    def taint_of(self, value, there=frozenset(), holds: str = "") -> Taint:
         if isinstance(value, (list, tuple, dict)):
             if self._quotes_a_passage(" ".join(_strings(value)), there):
                 return Taint.UNTRUSTED
             parts = value.values() if isinstance(value, dict) else value
-            return join_taint(Taint.USER, *(self.taint_of(v, there) for v in parts))
+            return join_taint(Taint.USER, *(self.taint_of(v, there, holds) for v in parts))
         s = str(value)
-        if len(s) < _MIN_MATCH_LEN or self._is_own(s):
+        if len(s) < _MIN_MATCH_LEN or self._is_own(s) or (holds and s.replace("\r\n", "\n") in holds):
             return Taint.USER
         if s.lower() in self.untrusted_tokens or any(s in blob for blob in self.untrusted_blobs):
             return Taint.UNTRUSTED
@@ -128,9 +128,9 @@ class TaintTracker:
     def trust_named(self, paths) -> None:
         self.known_paths.update(_norm_path(p) for p in paths)
 
-    def args_taint(self, args: dict, there=frozenset()) -> Taint:
+    def args_taint(self, args: dict, there=frozenset(), holds: str = "") -> Taint:
         parts = []
         for key, v in args.items():
             named = _norm_path(v) if key in PATH_KEYS and isinstance(v, str) else None
-            parts.append(Taint.USER if named in self.known_paths or named in self.failed_paths else self.taint_of(v, there))
+            parts.append(Taint.USER if named in self.known_paths or named in self.failed_paths else self.taint_of(v, there, holds))
         return join_taint(Taint.USER, *parts)

@@ -3,6 +3,9 @@
 - A long passage of untrusted text (12 words in a row) is now recognised inside a larger argument, also when it was
   re-wrapped, re-cased, shortened or stored as JSON. Short shared phrases stay yours. So do your goal and the messages
   you send, even when a page quotes them. A file that was read can still be changed and written back to the same path.
+- A file that was read can now be edited by quoting it: `edit_file` was refused every time. Copying text that was read into
+  another file in scope, or into code, asks a person, who sees up to 2,500 characters of it. The automatic reviewer never
+  decides this. Memory, outward tools and a path that came from outside stay refused.
 - Text a program reads through `call_tool`, the output of hooks, the evaluator's notes and a shortened tool result are
   recorded as untrusted, like a direct tool result. A child task's answer carries the lowest trust the child saw.
 - A path becomes known only through a call that worked and named it before any untrusted text did, or because the task's
