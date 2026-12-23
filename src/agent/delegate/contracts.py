@@ -86,6 +86,9 @@ class DelegationResult:
 SUMMARY_TOKEN_CAP = 200
 
 
+HEARD = ("hook.ran", "hook.denied", "hook.stop_blocked", "evaluator.returned")
+
+
 def run_delegated(ctx, parent_task, subtask_plan: SubtaskPlan, child_id: str | None = None,
                   start: str = "HEAD", run=None) -> DelegationResult:
     from ..execute.loop import run_task
@@ -124,6 +127,7 @@ def _open_child(ctx, parent_task, subtask_plan: SubtaskPlan, child_id: str, star
 
     scope = subtask_plan.artifact_scope or parent_task.contract.artifact_scope
     worktree = None
+    grader, grader_copy = parent_task.contract.grader_dir, None
     if ctx.config.git_mode:
         from ..gitmode import WORKTREES, GitModeError, add_worktree, toplevel
 
@@ -137,12 +141,15 @@ def _open_child(ctx, parent_task, subtask_plan: SubtaskPlan, child_id: str, star
             inner = [os.path.normpath(os.path.join(rel, s)) for s in scope]
             worktree = {"path": str(path), "scopes": inner, "branch": f"bucephalus/{child_id}", "identity": ident}
             scope = [os.path.join(WORKTREES, child_id, s).replace(os.sep, "/") for s in inner]
+            if grader and not os.path.isabs(grader):
+                grader_copy = os.path.normpath(os.path.join(WORKTREES, child_id, rel, grader)).replace(os.sep, "/")
     contract = TaskContract(
         goal=subtask_plan.goal,
         output_schema=subtask_plan.output_schema or {},
         success_criterion=subtask_plan.success_criterion or "always_pass",
         artifact_scope=scope,
-        grader_dir=parent_task.contract.grader_dir,
+        grader_dir=grader,
+        grader_copy=grader_copy,
     )
     child = create_task(
         ctx.conn, ctx.log, contract, subtask_plan.budget, parent_id=parent_task.id, task_id=child_id
@@ -171,6 +178,8 @@ def _close_child(ctx, parent_task, child, result) -> DelegationResult:
         else json.dumps(result.answer or {}, indent=2)
     )
     taint = ctx.taint_tracker(child.id).context_taint
+    if ctx.log.has(child.id, *HEARD):  # their text is not kept, so a rebuilt tracker cannot know it
+        taint = Taint.UNTRUSTED
     aid = write_artifact(
         ctx.conn, parent_task.id, "answer", answer_text, taint,
         {"from_child": child.id},

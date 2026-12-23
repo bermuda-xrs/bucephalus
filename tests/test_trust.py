@@ -526,3 +526,36 @@ def test_a_search_pattern_cannot_leave_the_folder(ctx, own, tool, args):
                                   {"pattern": "*.py", "names": True}])
 def test_a_text_search_may_look_for_such_a_pattern(ctx, own, args):
     assert gate_tool_call(ctx, own(), ctx.tools.get("search"), {"path": "work", **args}).allowed
+
+
+def test_nested_escapes_cannot_stall_the_tracker():
+    t0 = time.perf_counter()
+    TaintTracker().observe("\\u005c" + "u005c" * 60_000, Taint.UNTRUSTED)
+    assert time.perf_counter() - t0 < 5
+
+
+def test_the_grading_folder_is_protected_in_a_childs_worktree_too(ctx, own, workspace):
+    import subprocess
+
+    (workspace / "marks").mkdir()
+    (workspace / "marks" / "key.txt").write_text("42", encoding="utf-8")
+    root = str(ctx.config.root)
+    for a in (["init", "-q"], ["add", "work"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x"]):
+        subprocess.run(["git", "-C", root, *a], check=True, capture_output=True)
+    ctx.config.git_mode = True
+    out = _child(ctx, own(grader_dir="work/marks"), '<final>{"findings": "none"}</final>')
+    child = load_task(ctx.conn, out.child_task_id)
+    copy = f"{child.contract.artifact_scope[0]}/marks/key.txt"
+    assert (ctx.config.resolve(copy)).is_file() and is_protected(copy, root, task_state_paths(ctx, child))
+
+
+def test_a_child_that_heard_a_hook_is_never_yours_even_after_a_restart(ctx, own):
+    from agent.delegate import contracts
+    from agent.execute.loop import TaskResult
+
+    parent = own()
+    out = _child(ctx, parent, '<final>{"findings": "none"}</final>')
+    ctx.log.append(out.child_task_id, "hook.stop_blocked", {"step": 0, "why": "x"})
+    fresh = reopened(ctx)
+    child = load_task(fresh.conn, out.child_task_id)
+    assert contracts._close_child(fresh, parent, child, TaskResult(child.id, "done", answer="none")).taint == Taint.UNTRUSTED

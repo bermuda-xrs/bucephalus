@@ -8,6 +8,7 @@ from agent.ledger.prefix import (PROMPT_VISIBLE_CONTRACT_FIELDS, PrefixBuilder,
 
 HIDDEN_CONTRACT_FIELDS = {
     "grader_dir": "the grader's path; telling the model where the answer "
+    "grader_copy": "the same folder inside a child's git worktree; as secret as grader_dir",
                   "lives is the leak artifact_scope was meant to close",
 }
 

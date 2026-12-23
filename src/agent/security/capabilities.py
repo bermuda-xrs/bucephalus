@@ -141,8 +141,8 @@ def _modules(argv: list[str]) -> list[str]:
 
 def task_state_paths(ctx, task) -> tuple[Path, ...]:
     out = state_paths(ctx)
-    grader = getattr(getattr(task, "contract", None), "grader_dir", None)
-    if grader:
+    contract = getattr(task, "contract", None)
+    for grader in filter(None, (getattr(contract, "grader_dir", None), getattr(contract, "grader_copy", None))):
         out += (Path(os.path.abspath(ctx.config.resolve(grader))),)
     return out
 
