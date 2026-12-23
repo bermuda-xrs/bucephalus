@@ -22,7 +22,7 @@ def _missing(why):
     pytest.skip(why)
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope="module")  # not session: Playwright holds an event loop that later asyncio tests trip on
 def chromium():
     try:
         from playwright.sync_api import Error, sync_playwright
