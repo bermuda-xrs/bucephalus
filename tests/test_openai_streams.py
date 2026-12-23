@@ -52,9 +52,10 @@ def test_chat_finish_without_done_is_a_reply():
     assert b.complete("s", "u", None, 64, 0.0).text == "ok"
 
 
-def test_chat_text_without_done_or_finish_is_a_reply():
+def test_chat_text_without_done_or_finish_is_an_error():
     b, _ = chat.backend(['data: {"choices":[{"delta":{"content":"cut"}}]}'])
-    assert b.complete("s", "u", None, 64, 0.0).text == "cut"
+    with pytest.raises(BackendError, match="ended with no finish_reason"):
+        b.complete("s", "u", None, 64, 0.0)
 
 
 def test_chat_empty_stream_is_an_error():

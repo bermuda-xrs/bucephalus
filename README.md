@@ -51,7 +51,8 @@ no subscription login and none is planned; it is an API key or nothing.
   Auto). `XAI_API_KEY` is always kept from the child so the run bills the plan. Unverified live (D99).
 - **API key** (prepaid credits, billed apart from any subscription): the existing OpenAI-compatible backend,
   `{kind: openai, model: grok-4.6, base_url: "https://api.grok.com/v1", api_key_env: XAI_API_KEY}` with a key from
-  console.x.ai.
+  console.x.ai. Add `input_cost_per_mtok` and `output_cost_per_mtok`: without them its calls are charged at the
+  highest known price, as an estimate, so that the budget still stops it.
 
 ## Running it
 
@@ -437,8 +438,9 @@ tests/         the spec's acceptance tests, per milestone, + source invariants
   adapter handles that the spec predates: `temperature` is rejected outright by
   current models (a 400, not a warning), and thinking is `{"type": "adaptive"}`
   with depth set by `output_config.effort` — `budget_tokens` is gone. Switch
-  models by editing the config; also update the four cost numbers, or your
-  telemetry lies.
+  models by editing the config; a Claude model is
+  priced from the table in `cost.py`, and the four cost numbers, if you set them,
+  win over it.
 - **`usable_context_window`** sits alongside `context_window`. The advertised
   window is real; the budget is not the same thing. M3.4 measures the fill
   ratio against the usable figure, because long-context degradation arrives in

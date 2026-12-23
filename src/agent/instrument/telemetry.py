@@ -97,7 +97,7 @@ class Telemetry:
             (task_id,),
         ).fetchall()
         cache_read = 0
-        raw_input = 0
+        uncached = 0
         escalated = 0
         measurable = False
         for backend, ti, to, cr, cw, cost, wall, esc in rows:
@@ -114,9 +114,9 @@ class Telemetry:
             if backend in self.cache_reporting and ti is not None:
                 measurable = True
                 cache_read += cr or 0
-                raw_input += ti
+                uncached += ti + (cw or 0)
         m.n_calls = len(rows)
-        denom = cache_read + raw_input
+        denom = cache_read + uncached
         m.cache_hit_ratio = (cache_read / denom) if (measurable and denom) else None
         m.escalation_rate = (escalated / len(rows)) if rows else 0.0
 

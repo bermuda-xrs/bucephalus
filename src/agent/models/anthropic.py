@@ -1,15 +1,26 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from contextlib import contextmanager
 
 from ..config import BackendConfig
-from ..cost import price, price_of
+from ..cost import price
 from ..kernel.types import ModelResponse, TokenUsage
 from . import tiers
 from .base import BackendBase, BackendError, Retryable
 from .stall import StallWatch, injected_stall, injecting_timeout, next_call_index
+
+
+# error types that arrive inside a stream, after HTTP 200
+BUSY = {"overloaded_error", "api_error", "rate_limit_error", "timeout_error"}
+
+
+def _busy(e) -> bool:
+    body = getattr(e, "body", None)
+    err = body.get("error") if isinstance(body, dict) else None
+    return isinstance(err, dict) and err.get("type") in BUSY
 
 
 @contextmanager
@@ -20,9 +31,11 @@ def _drops(streamed, timeouts: bool = False):
         yield
     except (anthropic.APIConnectionError, anthropic.APIStatusError) as e:
         status = getattr(e, "status_code", None)
-        if (streamed() or (isinstance(e, anthropic.APITimeoutError) and not timeouts)
-                or (status is not None and status not in (408, 409, 429) and status < 500)):
-            raise
+        again = status is None or status in (408, 409, 429) or status >= 500 or (status == 200 and _busy(e))
+        if streamed() or not again or (isinstance(e, anthropic.APITimeoutError) and not timeouts):
+            if status is None:
+                raise
+            raise BackendError(f"api.anthropic.com answered {status}: {e}") from e
         raise Retryable(f"api.anthropic.com {f'answered {status}' if status else 'could not be reached'}",
                         after=_retry_after(e)) from e
 
@@ -32,6 +45,13 @@ def _retry_after(e) -> float:
         return float(e.response.headers.get("retry-after") or 0)
     except (AttributeError, ValueError):
         return 0.0
+
+
+def _trimmed_key() -> dict[str, str]:
+    for k in ("api_key", "auth_token"):
+        if v := os.environ.get(f"ANTHROPIC_{k.upper()}"):
+            return {k: v.strip()} if v != v.strip() else {}
+    return {}
 
 
 class AnthropicBackend(BackendBase):
@@ -44,8 +64,7 @@ class AnthropicBackend(BackendBase):
     def resolved(self) -> tiers.Resolved:
         if self._resolved is None:
             self._resolved = tiers.resolve(self.client, self.tier)
-            if self.price == price_of(self.tier):
-                self.price = price_of(self._resolved.id)
+            self.price = price(self.cfg.model_copy(update={"model": self._resolved.id}))
         return self._resolved
 
     @property
@@ -66,7 +85,9 @@ class AnthropicBackend(BackendBase):
                 import anthropic
             except ImportError as e:  # pragma: no cover
                 raise BackendError("pip install anthropic") from e
-            self._client = anthropic.Anthropic(max_retries=0)
+            client = anthropic.Anthropic(max_retries=0, **_trimmed_key())
+            self._not_the_users(str(client.base_url))
+            self._client = client
         return self._client
 
     def complete(
@@ -97,8 +118,6 @@ class AnthropicBackend(BackendBase):
         }
         if tools:
             kwargs["tools"] = tools
-        if self.cfg.accepts_temperature:
-            kwargs["temperature"] = temperature
 
         output_config: dict = {}
         if effort := tiers.effort_param(r, self.cfg.effort):
@@ -130,9 +149,12 @@ class AnthropicBackend(BackendBase):
                 resp = stream.get_final_message()
         except anthropic.APITimeoutError as e:
             raise watch.timeout_as_stall("api.anthropic.com", e, t0) from e
-        watch.finish(resp.usage.output_tokens)
+        if resp.stop_reason is None:
+            raise (BackendError if watch.n else Retryable)(
+                "the stream from api.anthropic.com ended before the answer was complete")
+        watch.finish()
 
-        if getattr(resp, "stop_reason", None) == "refusal":
+        if resp.stop_reason == "refusal":
             details = getattr(resp, "stop_details", None)
             cat = getattr(details, "category", None) if details else None
             raise BackendError(f"model declined the request (category={cat})")
@@ -147,7 +169,7 @@ class AnthropicBackend(BackendBase):
             action_or_text(resp),
             usage,
             t0,
-            {"stop_reason": getattr(resp, "stop_reason", None),
+            {"stop_reason": resp.stop_reason,
              "model": getattr(resp, "model", self.model)},
         )
 

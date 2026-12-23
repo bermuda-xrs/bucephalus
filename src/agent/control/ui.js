@@ -116,7 +116,7 @@ async function loadAlerts() {
   try {
     const a = await api("/alerts");
     const crit = (a.integrity || []).filter(f => f.severity === "critical");
-    for (const r of a.retries || []) if (!S.toldRetries.has(r.id)) { S.toldRetries.add(r.id); toast(r.text); notify("Trying again", r.text); }
+    for (const r of a.retries || []) if (!S.toldRetries.has(r.id)) { S.toldRetries.add(r.id); toast(r.text); notify(r.kind === "price" ? "Cost is an estimate" : "Trying again", r.text); }
     const was = S.unsafe;
     S.unsafe = crit.length > 0;
     if (was !== S.unsafe) afterChange();

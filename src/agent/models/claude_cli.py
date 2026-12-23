@@ -13,9 +13,10 @@ from pathlib import Path
 
 from .. import keystore
 from ..config import BackendConfig
+from ..cost import price
 from ..frozen import interpreter_argv
 from ..kernel.types import ModelResponse, TokenUsage
-from . import inert_mcp
+from . import inert_mcp, tiers
 from .base import BackendBase, BackendError, Billing, NotLoggedIn, PlanLimit, Retryable
 from .stall import StallWatch, injected_stall, next_call_index
 
@@ -118,10 +119,8 @@ class ClaudeCliBackend(BackendBase):
     def login_status(self) -> dict:
         return auth_status(self.cfg)
 
-    def _files(self, d: Path, prefix, tools, max_tokens, temperature, schema) -> None:
+    def _files(self, d: Path, prefix, tools, max_tokens, schema) -> None:
         extra: dict = {"max_tokens": max(max_tokens, self.cfg.max_output_tokens)}
-        if self.cfg.accepts_temperature:
-            extra["temperature"] = temperature
         if schema:
             extra["output_config"] = {"effort": self.cfg.effort, "format": {"type": "json_schema", "schema": schema}}
         mcp = [*interpreter_argv(), inert_mcp.__file__, str(d / "tools.json")]
@@ -143,7 +142,7 @@ class ClaudeCliBackend(BackendBase):
         d = Path(tempfile.mkdtemp(prefix="bucephalus-claude-")).resolve()
         kill = None
         try:
-            self._files(d, prefix, tools, max_tokens, temperature, schema)
+            self._files(d, prefix, tools, max_tokens, schema)
             try:
                 proc, kill = _spawn(build_argv(exe, self.route, d, self.cfg.effort),
                                     child_env(self.cfg), d)
@@ -172,7 +171,7 @@ class ClaudeCliBackend(BackendBase):
         parts: list[str] = []
         blocks: list[dict] = []
         calls: dict[str, dict] = {}
-        result, err, stop = None, None, None
+        result, err, stop, served = None, None, None, ""
         while True:
             try:
                 line = lines.get(timeout=self.cfg.claude_cli.read_idle_s)
@@ -203,6 +202,7 @@ class ClaudeCliBackend(BackendBase):
                 msg = ev.get("message") or {}
                 err = ev.get("error") or err
                 stop = msg.get("stop_reason") or stop
+                served = str(msg.get("model") or served)
                 for b in msg.get("content") or []:
                     if isinstance(b, dict) and b.get("type") == "tool_use":
                         name = str(b.get("name", ""))
@@ -244,7 +244,9 @@ class ClaudeCliBackend(BackendBase):
         usage = TokenUsage(input_tokens=u.get("input_tokens", 0) or 0, output_tokens=u.get("output_tokens", 0) or 0,
                            cache_read_tokens=u.get("cache_read_input_tokens", 0) or 0,
                            cache_write_tokens=u.get("cache_creation_input_tokens", 0) or 0)
-        watch.finish(usage.output_tokens)
+        watch.finish()
+        if tiers.tier_of(tiers.bare(served)):
+            self.price = price(self.cfg.model_copy(update={"model": served}))
         text = "".join(parts) or "".join(str(b.get("text", "")) for b in blocks) or said
         first = next(iter(calls.values()), None)
         if first is not None:

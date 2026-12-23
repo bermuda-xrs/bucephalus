@@ -53,7 +53,7 @@ def _read() -> dict[str, str]:
 
 
 def get(name: str) -> str | None:
-    return os.environ.get(name) or _read().get(name) or None
+    return (os.environ.get(name) or _read().get(name) or "").strip() or None
 
 
 def names() -> list[str]:
@@ -121,7 +121,8 @@ def _write(p: Path, d: dict) -> None:
 
 
 def put(name: str, value: str, limit: int = MAX_LEN) -> None:
-    if not value.strip() or len(value) > limit or "\n" in value or "\r" in value:
+    value = value.strip()
+    if not value or len(value) > limit or "\n" in value or "\r" in value:
         raise ValueError(f"a key is one line of 1 to {limit} characters")
     with _changing() as d:
         d[name] = value.strip()
