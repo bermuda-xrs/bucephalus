@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+import io
 import json
 import re
 import tomllib
@@ -8,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
+from rich.console import Console
 
 from agent import keystore, tokens
 from agent.config import BackendConfig
@@ -297,6 +299,12 @@ def test_an_unknown_paid_model_stops_at_its_budget_and_the_user_is_told(ctx, tas
     finally:
         off()
     assert [t for t in told if "grok-4.6" in t and "estimate" in t and "input_cost_per_mtok" in t] == told[:1]
+    from agent import retries, schedule
+
+    assert [(n["kind"], n["text"]) for n in retries.recent(ctx, 0)] == [("price", told[0])]
+    out = io.StringIO()
+    schedule.cmd_notifications(ctx, NS(all=True, seen=False), Console(file=out, width=500))
+    assert told[0] in out.getvalue()
     flags = ctx.conn.execute("SELECT DISTINCT price_flag FROM calls WHERE outcome='returned'").fetchall()
     assert flags == [("tier_max",)]
 

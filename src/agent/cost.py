@@ -132,10 +132,10 @@ def _tell_estimated(ctx, task_id: str) -> None:
                            (task_id,)).fetchone()
     if row is None or any(e["payload"].get("estimated") == row[0] for e in ctx.log.events(task_id, "budget.warning")):
         return
-    from . import stream
+    from .retries import notice
 
     ctx.log.append(task_id, "budget.warning", {"estimated": row[0]})
-    stream.publish(task_id, "notice", {"text": (
+    notice(ctx, task_id, "price", {"text": (
         f"{row[0]} has no known price, so its cost is an estimate at the highest known price. "
         "Set input_cost_per_mtok and output_cost_per_mtok on its backend to use the real price (0 if it is free)")})
 

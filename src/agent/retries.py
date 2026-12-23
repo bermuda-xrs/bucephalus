@@ -33,10 +33,18 @@ def _limit(ctx) -> int:
     return ctx.config.limits.max_retries
 
 
-def tell(ctx, task_id: str, what: str, n: int, why: str, stopped: bool = False) -> str:
+def notice(ctx, task_id: str, kind: str, detail: dict) -> None:
     from .channel.telegram import send_to_allowed
-    from .github.notify import insert, plain
+    from .github.notify import insert
     from .stream import publish
+
+    insert(ctx, "n_" + uuid.uuid4().hex[:12], kind, detail, time.time(), task_id)
+    publish(task_id, "notice", {"text": detail["text"]})
+    send_to_allowed(ctx, f"{task_id}: {detail['text']}")
+
+
+def tell(ctx, task_id: str, what: str, n: int, why: str, stopped: bool = False) -> str:
+    from .github.notify import plain
 
     limit = _limit(ctx)
     spent = f"All {limit} retries are used; raise" if limit else "Retries are off; set"
@@ -44,9 +52,7 @@ def tell(ctx, task_id: str, what: str, n: int, why: str, stopped: bool = False) 
             if stopped else f"{what} is being tried again, retry {n} of {limit}: {plain(why)}")
     detail = {"what": what, "retry": n, "max": limit, "why": plain(why), "stopped": stopped, "text": text}
     ctx.log.append(task_id, "retry.stopped" if stopped else "retry.started", detail)
-    insert(ctx, "n_" + uuid.uuid4().hex[:12], "retry", detail, time.time(), task_id)
-    publish(task_id, "notice", {"text": text})
-    send_to_allowed(ctx, f"{task_id}: {text}")
+    notice(ctx, task_id, "retry", detail)
     return text
 
 
@@ -55,8 +61,8 @@ def shown(ctx, task_id: str) -> list[str]:
 
 
 def recent(ctx, since: float) -> list[dict]:
-    return [{"id": r[0], "task_id": r[1], "text": r[2]} for r in ctx.conn.execute(
-        "SELECT id, task_id, json_extract(detail_json, '$.text') FROM notifications WHERE kind='retry' AND created_at>=? "
+    return [{"id": r[0], "task_id": r[1], "text": r[2], "kind": r[3]} for r in ctx.conn.execute(
+        "SELECT id, task_id, json_extract(detail_json, '$.text'), kind FROM notifications WHERE kind IN ('retry', 'price') AND created_at>=? "
         "ORDER BY created_at, rowid", (since,)).fetchall()]
 
 
