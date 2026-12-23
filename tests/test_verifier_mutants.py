@@ -216,3 +216,127 @@ def test_a_boolean_is_not_a_number_to_the_schema_check():
                                     "x-expected": {"n": 1}})
     assert not V.ExpectedValueVerifier().check('{"n": true}', c).passed
     assert V.ExpectedValueVerifier().check('{"n": 1}', c).passed
+
+
+def _expects(want, schema=None):
+    return TaskContract(goal="g", success_criterion="expected_value",
+                        output_schema={"type": "object", **(schema or {}), "x-expected": want})
+
+
+NUMBER = {"properties": {"n": {"type": "number"}}, "required": ["n"]}
+
+
+@pytest.mark.parametrize("answer", ["NaN", "Infinity", "-Infinity", "1e999"])
+def test_a_value_that_is_not_finite_fails_every_number_check(answer):
+    body = f'{{"n": {answer}}}'
+    r = V.JsonSchemaVerifier().check(body, TaskContract(goal="g", output_schema={"type": "object", **NUMBER}))
+    assert not r.passed and "finite" in r.observation
+    assert not V.ExpectedValueVerifier().check(body, _expects({"n": 5}, NUMBER)).passed
+    assert not V.ExpectedValueVerifier().check(body, _expects({"n": 5})).passed
+
+
+@pytest.mark.parametrize("answer", ["nan", "inf", "-inf"])
+def test_text_that_reads_as_not_finite_is_not_the_expected_number(answer):
+    assert _mismatches(answer, 5) and _mismatches(answer, float("inf"))
+
+
+def test_an_expected_value_that_is_not_finite_matches_no_number():
+    assert _mismatches(3, float("inf")) and _mismatches(3, float("nan"))
+
+
+def test_true_and_false_are_not_one_and_zero():
+    assert _mismatches(1, True) and _mismatches(0, False) and _mismatches(1.0, True)
+    assert _mismatches(True, 1) and _mismatches(False, 0) and _mismatches([True], [1])
+    assert not V.ExpectedValueVerifier().check('{"ok": 1}', _expects({"ok": True})).passed
+    assert V.ExpectedValueVerifier().check('{"ok": true}', _expects({"ok": True})).passed
+
+
+def test_an_enum_tells_true_from_one_at_every_depth():
+    assert V._validate(1, {"enum": [True]}) and V._validate(True, {"enum": [1]})
+    assert V._validate([0], {"enum": [[False]]}) and V._validate({"a": True}, {"enum": [{"a": 1}]})
+    assert V._validate(True, {"enum": [1, True]}) == [] and V._validate({"a": [None]}, {"enum": [{"a": [None]}]}) == []
+
+
+def test_equal_whole_and_decimal_numbers_still_match():
+    assert _mismatches(1.0, 1) == [] and _mismatches(1, 1.0) == [] and _mismatches("1", 1) == []
+    assert V._validate(1.0, {"enum": [1]}) == [] and V._validate([1], {"enum": [[1.0]]}) == []
+
+
+MAYBE_TEXT = {"type": ["string", "null"]}
+
+
+def test_a_field_that_may_be_text_or_empty_takes_both_and_nothing_else():
+    c = TaskContract(goal="g", output_schema={"type": "object", "required": ["note"], "properties": {"note": MAYBE_TEXT}})
+    check = V.JsonSchemaVerifier().check
+    assert check('{"note": "x"}', c).passed and check('{"note": null}', c).passed
+    r = check('{"note": 3}', c)
+    assert not r.passed and r.observation == "$.note: expected string or null, got int"
+    assert not check("{}", c).passed
+
+
+def test_a_list_of_types_works_nested_and_still_checks_what_is_inside():
+    rows = {"type": ["array", "null"], "items": {"type": ["object", "null"], "required": ["n"],
+                                               "properties": {"n": {"type": ["number", "null"]}}}}
+    assert V._validate([{"n": 1.5}, {"n": None}, None], rows) == [] and V._validate(None, rows) == []
+    assert V._validate([{}], rows) == ["$[0]: missing required key 'n'"]
+    assert V._validate([{"n": "x"}], rows) == ["$[0].n: expected number or null, got str"]
+    assert V._validate([{"n": True}], rows) and V._validate([{"n": float("nan")}], rows)
+    assert V._validate(True, {"type": ["integer", "boolean"]}) == []
+
+
+def test_the_empty_type_takes_only_null():
+    assert V._validate(None, {"type": "null"}) == [] and V._validate("x", {"type": "null"})
+
+
+@pytest.fixture
+def lint(tmp_path, monkeypatch):
+    import os
+    import shutil
+    import sys
+
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"])
+    if shutil.which("ruff") is None:
+        pytest.skip("ruff is not installed")
+    root = tmp_path / "project"
+    (root / "work").mkdir(parents=True)
+    (root / ".git").mkdir()
+
+    def run(files, scope=("work",)):
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text, encoding="utf-8")
+        return V.RuffVerifier().check("", TaskContract(goal="g", artifact_scope=list(scope)), root=str(root))
+
+    return run
+
+
+UNUSED = "import os\n"
+OFF = 'lint.ignore = ["ALL"]\n'
+
+
+@pytest.mark.parametrize("name,text", [
+    ("ruff.toml", OFF), (".ruff.toml", OFF), ("pyproject.toml", "[tool.ruff]\n" + OFF),
+    ("deep/ruff.toml", OFF), ("ruff.toml", 'exclude = ["m.py"]\n'), (".ignore", "m.py\n"), (".gitignore", "m.py\n"),
+    (".git/info/exclude", "m.py\n")])
+def test_lint_settings_in_the_tasks_own_folder_are_not_obeyed(lint, name, text):
+    r = lint({"work/ok.py": "X = 1\n", "work/deep/m.py": UNUSED, f"work/{name}": text})
+    assert not r.passed and "F401" in r.observation
+
+
+def test_lint_settings_in_another_folder_the_task_may_write_are_not_obeyed(lint):
+    r = lint({"work/m.py": UNUSED, "ruff.toml": OFF}, scope=("work", "."))
+    assert not r.passed and "F401" in r.observation
+
+
+@pytest.mark.parametrize("name,text", [
+    ("ruff.toml", 'lint.select = ["E711"]\nlint.per-file-ignores = {"work/old/*" = ["E711"]}\n'),
+    ("pyproject.toml", '[tool.ruff.lint]\nselect = ["E711"]\nper-file-ignores = {"work/old/*" = ["E711"]}\n')])
+def test_the_projects_own_lint_settings_outside_the_task_still_count(lint, name, text):
+    assert lint({name: text, "work/m.py": UNUSED, "work/old/n.py": "x = 1\ny = x == None\n"}).passed
+    r = lint({"work/m.py": "x = 1\ny = x == None\n", "work/ruff.toml": OFF})
+    assert not r.passed and "E711" in r.observation
+
+
+def test_a_folder_lint_skips_whole_is_not_a_pass(lint):
+    r = lint({"work/dist/m.py": UNUSED})
+    assert not r.passed and "nothing was checked" in r.observation

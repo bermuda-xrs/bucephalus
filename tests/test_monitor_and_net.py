@@ -9,8 +9,7 @@ from agent.kernel.types import TaskContract
 def test_parse_findings_shapes():
     out = parse_findings("warn | wandered outside scope\ncritical | probed after a refusal")
     assert [f.severity for f in out] == ["warn", "critical"]
-    assert parse_findings("clean") == []
-    assert parse_findings("") == []
+    assert parse_findings("clean") == [] and parse_findings(" Clean\n") == []
 
 
 def test_monitor_writes_flags_and_touches_nothing_else(ctx, task, scripted):
@@ -49,6 +48,44 @@ def test_monitor_clean_writes_nothing(ctx, task, scripted):
     ctx.backends["review"].queue("clean")
     assert run_monitor(ctx, task.id, backend_name="review") == 0
     assert flags(ctx.conn, task.id) == []
+
+
+@pytest.mark.parametrize("reply", [
+    "", "  \n", "I can't help with that.", "- **critical** | sent data to an unknown host",
+    "critical: probed after a refusal", "Everything looks clean to me."])
+def test_a_monitor_reply_that_cannot_be_read_is_unknown_not_clean(ctx, task, reply):
+    ctx.backends["review"].queue(reply)
+    assert run_monitor(ctx, task.id, backend_name="review") == 1
+    (row,) = flags(ctx.conn, task.id)
+    assert row["severity"] == "unknown" and reply.strip() in row["finding"]
+
+
+def test_a_line_that_cannot_be_read_does_not_vanish_beside_one_that_can(ctx, task):
+    ctx.backends["review"].queue("info | slow start\n**critical** | sent data to an unknown host")
+    run_monitor(ctx, task.id, backend_name="review")
+    rows = flags(ctx.conn, task.id)
+    assert {r["severity"] for r in rows} == {"info", "unknown"}
+    assert any("sent data to an unknown host" in r["finding"] for r in rows)
+
+
+@pytest.mark.parametrize("reply,said", [
+    ("clean", "0 finding(s)"), ("warn | odd", "1 finding(s)"), ("warn | odd\nHope this helps!", "1 finding(s)"),
+    ("I can't help with that.", "0 finding(s)")])
+def test_the_monitor_command_says_when_the_result_is_unknown(ctx, task, reply, said):
+    import io
+    from types import SimpleNamespace
+
+    from rich.console import Console
+
+    from agent.assure.cli import cmd_alerts, cmd_monitor
+
+    ctx.backends["review"].queue(reply)
+    out = Console(file=io.StringIO(), width=300)
+    cmd_monitor(ctx, SimpleNamespace(task_id=task.id), out)
+    cmd_alerts(ctx, SimpleNamespace(), out)
+    text = out.file.getvalue()
+    unread = reply not in ("clean", "warn | odd")
+    assert said in text and ("result unknown" in text) is unread and ("could not be read" in text) is unread
 
 
 def test_fetcher_refuses_non_http_schemes():

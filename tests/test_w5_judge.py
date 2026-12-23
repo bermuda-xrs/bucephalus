@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 
 import pytest
 
@@ -219,3 +221,132 @@ def test_the_judge_lets_control_flow_stops_through(ctx, task, stop):
 
 def test_the_judge_is_not_a_primary_verifier(ctx):
     assert "judge" not in ctx.mesh.registry
+
+
+OK = VerifyResult(passed=True, score=1.0, observation="ok", verifier_id="pytest")
+needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+
+
+def _git(root, *args):
+    return subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                          check=True, capture_output=True, text=True, encoding="utf-8").stdout
+
+
+@pytest.fixture
+def repo(ctx, workspace):
+    (workspace / "old.txt").write_text("before\n", encoding="utf-8", newline="\n")
+    _git(ctx.config.root, "init", "-q")
+    _git(ctx.config.root, "add", "work")
+    _git(ctx.config.root, "commit", "-q", "-m", "base")
+    return workspace
+
+
+def _judged_on(ctx, task):
+    seen = _wire(ctx, PASS)
+    assert JudgeVerifier(ctx).check("done", task.contract, task=task, mechanical=[OK]).passed
+    return seen[0].split("<diff-", 1)[1].split("</diff-", 1)[0].split("\n", 1)[1]
+
+
+@needs_git
+def test_the_judge_sees_a_new_file_and_the_index_is_left_alone(ctx, task, repo):
+    (repo / "new file é.py").write_text("SECRET_OF_THE_NEW_FILE = 1\n", encoding="utf-8")
+    index = ctx.config.resolve(".git/index").read_bytes()
+    diff = _judged_on(ctx, task)
+    assert "+SECRET_OF_THE_NEW_FILE = 1" in diff and "+++ b/work/new file é.py" in diff
+    assert ctx.config.resolve(".git/index").read_bytes() == index
+    assert _git(ctx.config.root, "status", "--porcelain", "work").startswith("?? ")
+
+
+@needs_git
+def test_a_new_file_is_shown_when_the_project_is_a_folder_inside_a_repository(ctx, task, workspace):
+    _git(ctx.config.root, "init", "-q", "..")
+    (workspace / "new.txt").write_text("fresh\n", encoding="utf-8")
+    diff = _judged_on(ctx, task)
+    assert "+fresh" in diff and f"+++ b/{ctx.config.resolve('.').name}/work/new.txt" in diff
+
+
+@needs_git
+def test_a_folder_without_git_still_has_no_diff(ctx, task, workspace):
+    (workspace / "new.txt").write_text("fresh\n", encoding="utf-8")
+    assert _judged_on(ctx, task) == "none\n"
+
+
+@needs_git
+def test_the_diff_of_a_changed_file_keeps_its_shape(ctx, task, repo):
+    (repo / "old.txt").write_text("after\n", encoding="utf-8", newline="\n")
+    assert _judged_on(ctx, task).strip() == _git(ctx.config.root, "diff", "--", "work").strip()
+
+
+@needs_git
+def test_line_endings_alone_do_not_flood_the_diff(ctx, task, repo):
+    _git(ctx.config.root, "config", "core.autocrlf", "true")
+    (repo / "same.txt").write_text("x\n" * 50, encoding="utf-8", newline="\n")
+    (repo / "edited.txt").write_text("x\n" * 50, encoding="utf-8", newline="\n")
+    _git(ctx.config.root, "add", "work")
+    (repo / "same.txt").write_text("x\n" * 50, encoding="utf-8", newline="\r\n")
+    (repo / "edited.txt").write_text("x\n" * 50 + "y\n", encoding="utf-8", newline="\r\n")
+    diff = _judged_on(ctx, task)
+    assert "same.txt" not in diff and "+y" in diff and "-x" not in diff
+
+
+@needs_git
+def test_a_large_or_binary_new_file_is_cut_and_the_judge_is_told(ctx, task, repo):
+    (repo / "a.bin").write_bytes(b"\x00\x01" * 5000)
+    (repo / "b.txt").write_text("line\n" * 100_000, encoding="utf-8", newline="\n")
+    for i in range(100):
+        (repo / f"c{i:03}.txt").write_text("word\n" * 200, encoding="utf-8", newline="\n")
+    diff = _judged_on(ctx, task)
+    assert len(diff) < 15_000
+    assert "work/a.bin" in diff and "binary, 10000 bytes" in diff
+    assert "work/b.txt" in diff and "cut here: 500000 bytes in all" in diff
+    assert "more new files" in diff
+
+
+@needs_git
+def test_a_new_file_with_a_secret_name_or_behind_a_link_is_named_but_not_shown(ctx, task, repo, tmp_path_factory):
+    from conftest import make_dir_link
+
+    outside = tmp_path_factory.mktemp("outside")
+    (outside / "far.txt").write_text("OUTSIDE-TEXT", encoding="utf-8")
+    (repo / ".env").write_text("KEY=HIDDEN-VALUE", encoding="utf-8")
+    make_dir_link(repo / "link", outside)
+    diff = _judged_on(ctx, task)
+    assert "work/.env" in diff and "HIDDEN-VALUE" not in diff and "OUTSIDE-TEXT" not in diff
+
+
+@needs_git
+def test_a_command_in_the_repository_config_does_not_run_while_judging(ctx, task, repo, tmp_path):
+    ran = tmp_path / "ran.txt"
+    _git(ctx.config.root, "config", "core.fsmonitor", f"touch '{ran.as_posix()}'; true")
+    (repo / "old.txt").write_text("after\n", encoding="utf-8", newline="\n")
+    assert "+after" in _judged_on(ctx, task)
+    assert not ran.exists()
+
+
+@needs_git
+def test_an_attributes_file_the_task_wrote_cannot_hide_a_change(ctx, task, repo):
+    (repo / ".gitattributes").write_text("* binary\n", encoding="utf-8")
+    (repo / "old.txt").write_text("after\n", encoding="utf-8", newline="\n")
+    assert "+after" in _judged_on(ctx, task)
+
+
+@needs_git
+def test_a_diff_git_cannot_give_is_said_not_shown_as_no_changes(ctx, task, repo):
+    ctx.config.resolve(".git/index").write_bytes(b"broken")
+    assert "could not be read" in _judged_on(ctx, task)
+
+
+@pytest.mark.parametrize("fence", ["```json\n{}\n```", "```\n{}\n```", "\n```JSON\n{}\n```\n"])
+def test_a_verdict_inside_one_code_block_is_read(ctx, task, fence):
+    _wire(ctx, fence.replace("{}", PASS))
+    assert JudgeVerifier(ctx).check("a", task.contract, task=task, mechanical=[OK]).passed
+    _wire(ctx, fence.replace("{}", FAIL))
+    r = JudgeVerifier(ctx).check("a", task.contract, task=task, mechanical=[OK])
+    assert not r.passed and "the file is empty" in r.observation
+
+
+@pytest.mark.parametrize("reply", [
+    f"```json\n{PASS}\n```\nBut the file is empty.", f"```json\n{PASS}\n```\n```json\n{FAIL}\n```", "```json\n```"])
+def test_a_code_block_with_anything_beside_it_is_still_a_fail(ctx, task, reply):
+    _wire(ctx, reply)
+    assert not JudgeVerifier(ctx).check("a", task.contract, task=task, mechanical=[OK]).passed
