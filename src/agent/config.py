@@ -211,6 +211,7 @@ class Limits(_Section):
     max_parallel_tools: int = 4
     board_lease_seconds: int = 900
     board_workers: int = 1
+    max_retries: int = Field(3, ge=0)
 
 
 class GateConfig(_Section):

@@ -149,6 +149,7 @@ def add_message(ctx, cid: str, text: str, scope: list[str], budget_usd: float | 
 
 
 def thread(ctx, cid: str) -> dict:
+    from .. import retries
     from ..github.pr import pr_state
     from ..plan.planner import load_plan
 
@@ -174,6 +175,7 @@ def thread(ctx, cid: str) -> dict:
             "answer": shown_answer(answer[0]) if answer else None,
             "who": who(ctx, load_task(ctx.conn, tid)),
             "pr": pr_state(ctx.conn, tid).view(),
+            "retries": retries.shown(ctx, tid),
         })
     runs = {run_root(ctx.conn, i["task_id"]) for i in items}
     spent = {"usd": round(sum(spent_usd(ctx.conn, r) for r in runs), 6),

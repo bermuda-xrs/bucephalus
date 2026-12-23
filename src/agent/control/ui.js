@@ -19,7 +19,7 @@ window.addEventListener("hashchange", () => {
 let RETURN_FOCUS = null;           // where focus goes back when a dialog closes
 const S = {conv: null, thread: null, loose: null, archived: false, streams: new Map(), trails: new Map(),
            drafting: new Set(), answers: new Map(), filesTask: null, filesPath: "", pane: "memory",
-           lastSide: "", rewind: null, changes: null, callsLoaded: new Set(), traceTask: null, trace: null, traceSel: null,
+           lastSide: "", rewind: null, changes: null, callsLoaded: new Set(), toldRetries: new Set(), traceTask: null, trace: null, traceSel: null,
            run: null, focus: null, unsafe: false, typed: new Map()};
 
 function toast(msg, bad) {
@@ -116,6 +116,7 @@ async function loadAlerts() {
   try {
     const a = await api("/alerts");
     const crit = (a.integrity || []).filter(f => f.severity === "critical");
+    for (const r of a.retries || []) if (!S.toldRetries.has(r.id)) { S.toldRetries.add(r.id); toast(r.text); notify("Trying again", r.text); }
     const was = S.unsafe;
     S.unsafe = crit.length > 0;
     if (was !== S.unsafe) afterChange();
@@ -431,6 +432,7 @@ function runCard(it) {
       <span id="steps-${esc(it.task_id)}">${trail(it.task_id).step ? `step ${trail(it.task_id).step}` : ""}</span>
       <button class="link trace-link" data-action="traceTask" ${args(it.task_id)}>Trace</button></div>
     <div class="budget" aria-hidden="true"><i data-pct="${pct}"></i></div>
+    ${it.retries.length ? `<p class="note">${it.retries.slice(-4).map(esc).join("<br>")}</p>` : ""}
     ${it.who ? `<p class="note">Requested by ${esc(it.who.requested_by)}${it.who.approved_by.length ? ", approved by " + esc(it.who.approved_by.join(", ")) : ""}; ${esc(it.who.agent)}${it.who.model ? " on " + esc(it.who.model) : ""}${it.pr.url ? ` · <a href="${esc(it.pr.url)}" target="_blank" rel="noopener">draft PR</a>` : ""}</p>` : ""}
     ${it.pr.offerable && it.status.startsWith("done") ? `<div class="row"><button class="btn" data-action="openPr" ${args(it.task_id)}>Open draft PR</button></div>` : ""}
     <p class="prefill" id="pre-${esc(it.task_id)}" ${trail(it.task_id).waiting ? "" : "hidden"}><span class="spin"></span> Reading its prompt before the first word. On a CPU this is most of a turn.</p>
@@ -679,7 +681,7 @@ async function looseItem(taskId) {
   try { const p = await api(`/tasks/${taskId}/plan`); plan = {plan_id: p.plan_id, status: p.status, body: p.plan}; }
   catch (e) { if (e.status !== 404) toast(e.message, true); }
   return {task_id: taskId, goal: t.goal, scope: [], status: t.status, created_at: Date.now() / 1000,
-          budget: t.budget, spent_usd: t.spent_usd, task_usd: t.task_usd, plan, approvals: gates.pending, answer: t.answer_shown, who: t.who, pr: t.pr};
+          budget: t.budget, spent_usd: t.spent_usd, task_usd: t.task_usd, plan, approvals: gates.pending, answer: t.answer_shown, who: t.who, pr: t.pr, retries: t.retries};
 }
 async function openTaskAlone(taskId) {
   showPage(false); closeStreams(); S.conv = null; S.thread = null; S.loose = taskId;

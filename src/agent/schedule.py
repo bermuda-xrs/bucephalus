@@ -494,8 +494,8 @@ def cmd_notifications(ctx, args, console) -> int:
         console.print("nothing new")
     for n in rows:
         d = n["detail"]
-        if (gh := line(n)) is not None:
-            console.print(Text(gh))
+        if (told := f"{n['id']}  retry  {n['task_id'][:12]}  {d['text']}" if n["kind"] == "retry" else line(n)) is not None:
+            console.print(Text(told))
             continue
         console.print(f"{n['id']}  {n['kind']:<7} {n['task_id'][:12]}  "
                       f"{d.get('tool', '')}  {d.get('preview', '')[:60]}  "

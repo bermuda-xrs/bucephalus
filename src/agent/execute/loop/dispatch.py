@@ -6,7 +6,7 @@ import time
 from ... import plan_limit
 from ...kernel.asks import answers, consume
 from ...kernel.events import sha256_hex
-from ...kernel.receipts import execute_once, idempotency_key, rewind_epoch
+from ...kernel.receipts import execute_once, idempotency_key, run_epoch
 from ...kernel.types import GateDecision, Taint, join_taint
 from ...ledger.artifacts import project, write_artifact
 from ...ledger.entries import LedgerEntry
@@ -69,7 +69,7 @@ def _perform_approved(ctx, task, a) -> tuple[LedgerEntry, str]:
     if refusal is not None:
         return LedgerEntry.observation(f"A human approved {a.question}, but it is no longer permitted: {refusal}",
                                        taint=Taint.TRUSTED, label="human"), "void"
-    entry, ran = _hooked_perform(ctx, task, tool, a.question, a.args, a.step)
+    entry, ran = _hooked_perform(ctx, task, tool, a.question, a.args, a.step, approval=a.id)
     return entry, "executed" if ran else "void"
 
 
@@ -118,7 +118,7 @@ def execute_action(ctx, task, parsed: ParsedAction, step: int, plan=None) -> Led
     return _hooked_perform(ctx, task, tool, tool_name, args, step)[0]
 
 
-def _hooked_perform(ctx, task, tool, tool_name: str, args: dict, step: int) -> tuple[LedgerEntry, bool]:
+def _hooked_perform(ctx, task, tool, tool_name: str, args: dict, step: int, approval: str | None = None) -> tuple[LedgerEntry, bool]:
     from ..hooks import run_hooks
 
     if ctx.config.hooks.pre_tool:
@@ -129,7 +129,7 @@ def _hooked_perform(ctx, task, tool, tool_name: str, args: dict, step: int) -> t
                 f"hook refused {tool_name} (a check the user configured): {why}" + chr(10)
                 + "This is a rule, not a judgment call.", taint=Taint.UNTRUSTED, label="hook"), False
 
-    obs = _perform(ctx, task, tool, tool_name, args, step)
+    obs = _perform(ctx, task, tool, tool_name, args, step, approval)
     if ctx.config.hooks.post_tool:
         _, text = run_hooks(ctx, task, "post_tool", tool_name, args=args, result=obs.content[:2000])
         if text:
@@ -148,8 +148,8 @@ def _file_bytes(ctx, args: dict):
         return None
 
 
-def _perform(ctx, task, tool, tool_name: str, args: dict, step: int) -> LedgerEntry:
-    key = idempotency_key(task.id, step + rewind_epoch(ctx.conn, task.id), tool_name, args)
+def _perform(ctx, task, tool, tool_name: str, args: dict, step: int, approval: str | None = None) -> LedgerEntry:
+    key = idempotency_key(task.id, approval or step + run_epoch(ctx.conn, task.id), tool_name, args)
     intent = {"tool": tool_name, "step": step, "key": key,
               "preview": render_preview(tool, args)}
     if tool_name == "run_code":

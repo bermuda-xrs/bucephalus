@@ -11,17 +11,27 @@ from .db import chain_lock
 from .events import EventLog, canonical, sha256_hex
 
 
-def idempotency_key(task_id: str, step_seq: int, tool: str, args: dict) -> str:
+def idempotency_key(task_id: str, step_seq: int | str, tool: str, args: dict) -> str:
     return sha256_hex(
         canonical({"task": task_id, "step": step_seq, "tool": tool, "args": args})
     )
 
 
-REWIND_STRIDE = 1_000_000
+RUN_STRIDE = 1_000_000
 
 
-def rewind_epoch(conn: sqlite3.Connection, task_id: str) -> int:
-    return EventLog(conn).count(task_id, "task.rewound") * REWIND_STRIDE
+def run_epoch(conn: sqlite3.Connection, task_id: str) -> int:
+    runs, live, parked = 0, False, False
+    for e in EventLog(conn).events(task_id, "task.status_changed", "task.park_seed"):
+        p = e["payload"]
+        if e["type"] == "task.park_seed":
+            parked = True
+        elif p["status"] == "running":
+            runs += not live
+            live, parked = True, False
+        elif p["status"] != "paused" or parked or p.get("reason") != "human requested":
+            live = False  # a pause a person asked for ends a run only once the run has parked
+    return max(runs - 1, 0) * RUN_STRIDE
 
 
 _CLAIM = "CLAIMED"

@@ -53,7 +53,6 @@ def fake(tmp_path, monkeypatch):
     d = tmp_path / "fake"
     d.mkdir()
     monkeypatch.setenv("FAKE_CLAUDE_DIR", str(d))
-    monkeypatch.setattr(claude_cli, "RETRY_AFTER_S", 0.0)
 
     def make(*scripts, **kw):
         for i, lines in enumerate(scripts, 1):
@@ -203,16 +202,38 @@ def test_not_logged_in_says_how_to_log_in(fake):
         fake([result(is_error=True, result="Not logged in · Please run /login")]).complete("P", "t")
 
 
-def test_overloaded_is_retried_once(fake):
-    r = fake([assistant(error="overloaded"), result(is_error=True)], OK).complete("P", "t")
+@pytest.fixture
+def call(ctx, task, monkeypatch):
+    monkeypatch.setattr("agent.retries.wait_s", lambda n, after: 0.0)
+    ctx.config.limits.max_retries = 1
+    return lambda b: ctx.call_model(task, b, "step", prefix="P", tail="t")
+
+
+def test_overloaded_is_retried_once(fake, call):
+    r = call(fake([assistant(error="overloaded"), result(is_error=True)], OK))
     assert r.text == "hello" and fake.calls() == 2
 
 
-def test_server_error_twice_gives_up(fake):
+def test_server_error_twice_gives_up(fake, call):
     bad = [assistant(error="server_error"), result(is_error=True)]
     with pytest.raises(BackendError, match="server_error"):
-        fake(bad, bad).complete("P", "t")
+        call(fake(bad, bad))
     assert fake.calls() == 2
+
+
+def _cli_retry(error):
+    return {"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 10, "retry_delay_ms": 500,
+            "error_status": 529, "error": error}
+
+
+def test_the_clis_own_retry_is_stopped_and_counted_as_ours(fake, call):
+    r = call(fake([_cli_retry("overloaded"), *OK], OK))
+    assert r.text == "hello" and fake.calls() == 2
+
+
+def test_the_clis_own_retry_of_a_plan_limit_is_a_plan_limit(fake):
+    with pytest.raises(PlanLimit):
+        fake([_cli_retry("rate_limit"), *OK]).complete("P", "t")
 
 
 def test_a_missing_claude_is_a_clear_error(tmp_path):

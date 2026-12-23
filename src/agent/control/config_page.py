@@ -13,7 +13,7 @@ import yaml
 
 PHRASE = "apply config"
 TENFOLD = 10
-LIMITS = {"max_steps": int, "max_parallel_tools": int,
+LIMITS = {"max_steps": int, "max_retries": int, "max_parallel_tools": int,
           "default_task_budget_seconds": int, "default_task_budget_usd": float,
           "delegation_min_isolated_tokens": int, "context_fill_ratio": float}
 NO_TENFOLD = {"context_fill_ratio", "delegation_min_isolated_tokens"}
@@ -74,7 +74,7 @@ def editable(ctx, raw: dict) -> dict[str, dict]:
 def _check(path: str, spec: dict, value):
     kind = spec["kind"]
     if kind == "int":
-        ok = isinstance(value, int) and not isinstance(value, bool) and value >= 1
+        ok = isinstance(value, int) and not isinstance(value, bool) and value >= (0 if path == "limits.max_retries" else 1)
     elif kind == "float":
         ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
         if ok and path == "limits.context_fill_ratio":
