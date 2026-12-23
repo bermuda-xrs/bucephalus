@@ -82,7 +82,7 @@ def put(name: str, value: str, limit: int = MAX_LEN) -> None:
     value = value.strip()
     if not value or len(value) > limit or "\n" in value or "\r" in value:
         raise ValueError(f"a key is one line of 1 to {limit} characters")
-    _write({**_read(), name: value})
+    _write({**_read(), name: value.strip()})
 
 
 def remove(name: str) -> None:
