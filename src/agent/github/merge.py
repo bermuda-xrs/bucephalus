@@ -171,6 +171,12 @@ def merge(ctx, task_id: str, gh, url: str, head: str, by: str, auto: bool, base:
     return {"merged": url}
 
 
+def _old(ctx, task_id: str) -> list[str]:
+    # a merge step can be taken up long after it was lost, when nobody expects this merge any more
+    days = int((time.time() - ctx.log.last(task_id, "pr.opened", "pr.pushed")["created_at"]) // 86400)
+    return [f"it was pushed {days} day{'s' if days > 1 else ''} ago"] if days else []
+
+
 def after_checks(ctx, task_id: str, gh) -> dict:
     setting = ctx.config.github.policy.merge
     url = pr_state(ctx.conn, task_id).url
@@ -188,7 +194,7 @@ def after_checks(ctx, task_id: str, gh) -> dict:
         ctx.log.append(task_id, "pr.merge_refused", {"url": url, "head": g.head, "why": NOT_OURS})
         notice(ctx, task_id, "github.trouble", {"url": url, "text": f"{url} is not merged: {NOT_OURS}"})
         return {"merge": NOT_OURS}
-    blocks = list(g.blocks) if setting == "when-green" else ["github.merge is ask"]
+    blocks = [*g.blocks, *_old(ctx, task_id)] if setting == "when-green" else ["github.merge is ask"]
     if not blocks:
         actor = _actor(ctx.conn, task_id)[0]
         try:

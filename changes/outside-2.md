@@ -8,7 +8,8 @@
 - A review comment for a GitHub task whose program stopped is kept until the task has run again, instead of being dropped.
 - The merge step after the checks survives a timeout and a restart. An error is told and tried again, up to
   `limits.max_retries`, and then you are asked. `bucephalus github poll` takes up a merge step that was lost, and so does
-  the next `bucephalus github run` once the checks have ended. You are not asked twice about the same push. A pull request
+  the next `bucephalus github run` once the checks have ended. You are not asked twice about the same push. When the push is
+  more than a day old, you are asked instead of a merge by itself. A pull request
   that you merged or closed yourself is left alone, and so is one that was pushed while `github.merge` was `never`.
 - A pull request whose target branch was changed is not merged by itself. You are asked, and the question names the branch. An
   approval counts only for the branch it named.

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import threading
+import time
 
 import pytest
 
@@ -327,6 +328,18 @@ def test_a_merge_step_lost_in_a_restart_is_taken_up_by_the_poller_once_and_told(
     poll(ctx, gh)
     assert len(gh.merged) == 1 and len([x for x in told(ctx) if "taken up again" in x]) == 1
     assert ctx.log.count(t.id, "github.checks") == 1
+
+
+def test_a_merge_step_that_was_lost_days_ago_asks_a_person(ctx, gh, monkeypatch):
+    t = gtask(ctx)
+    with_checks(gh)
+    later = time.time() + 3 * 86400
+    monkeypatch.setattr(merge.time, "time", lambda: later)
+    poll(ctx, gh)
+    poll(ctx, gh)
+    assert gh.merged == []
+    (reason, status), = ctx.conn.execute("SELECT reason, status FROM approvals WHERE task_id=?", (t.id,)).fetchall()
+    assert status == "pending" and "pushed 3 days ago" in reason
 
 
 @pytest.mark.parametrize("answer", [None, True, False])
