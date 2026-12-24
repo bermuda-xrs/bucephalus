@@ -298,3 +298,17 @@ def test_closing_waits_for_a_read_and_a_second_close_is_quiet(tmp_path):
         conn.execute("SELECT 1")
     (tmp_path / "a.db").unlink()
 
+
+
+def test_a_thread_finds_the_database_after_the_program_changed_its_folder(tmp_path, monkeypatch):
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path)
+    conn, found = dbm.open_db("a.db"), []
+    add_task(conn, "t1")
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    t = threading.Thread(target=lambda: found.append(conn.execute("SELECT id FROM tasks").fetchall()))
+    t.start()
+    t.join(60)
+    conn.close()
+    assert found == [[("t1",)]]
+    assert not (tmp_path / "elsewhere" / "a.db").exists()

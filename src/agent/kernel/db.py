@@ -644,12 +644,13 @@ class _Shared(_Connection):
     # A read that one thread has open holds an old view of the file for its whole connection, so with one connection for all
     # threads a thread does not see what it just saved. Each thread gets its own; the thread that opened this one uses it.
     def __init__(self, path, *args, **kw):
-        self._path, self._owner = path, threading.get_ident()
+        self._path, self._watch = Path(path).absolute(), None
         self._local, self._others, self._lock, self._closed = threading.local(), weakref.WeakSet(), threading.Lock(), False
+        self._local.first = True
         super().__init__(path, *args, **kw)
 
     def _mine(self) -> _Connection | None:
-        if threading.get_ident() == self._owner:
+        if getattr(self._local, "first", False):
             return None
         mine = getattr(self._local, "conn", None)
         if mine is None:
@@ -690,9 +691,14 @@ class _Shared(_Connection):
             return self.use.inside > 0 or any(c.in_use for c in self._others)
 
     def version(self) -> tuple:
-        # data_version tells one connection about the commits of all others, so every thread must ask the same one
-        ask = super().cursor
-        return *(ask().execute(f"PRAGMA {name}").fetchone()[0] for name in ("schema_version", "data_version")), self.total_changes
+        # data_version tells a connection about the commits of all others, so this one never writes and never keeps a read open
+        with self._lock:
+            if self._closed:
+                raise sqlite3.ProgrammingError(CLOSED)
+            if self._watch is None:
+                self._watch = connect(self._path)
+                self._others.add(self._watch)
+            return tuple(self._watch.execute(f"PRAGMA {name}").fetchone()[0] for name in ("schema_version", "data_version"))
 
     def close(self) -> None:
         with self._lock:
