@@ -460,7 +460,7 @@ def _audit(event, args):
                 finally:
                     _BUSY.on = False
         if event == "os.symlink":  # a relative target counts from the folder the link is in
-            args = (_os.path.join(_os.path.dirname(_os.fsdecode(args[1])), _os.fsdecode(args[0])), *args[1:])
+            args = (_os.path.join(_real(_os.path.dirname(_os.fsdecode(args[1])) or "."), _os.fsdecode(args[0])), *args[1:])
         for i, a in enumerate(args):
             if not isinstance(a, (str, bytes, _os.PathLike)):
                 continue
