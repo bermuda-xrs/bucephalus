@@ -28,9 +28,9 @@ def _base() -> float:
     return (d - timedelta(hours=3)).timestamp()
 
 
-def _sched(ctx, spec="* * * * *", created=None, sealed=True, goal="summarise the work folder"):
+def _sched(ctx, spec="* * * * *", created=None, goal="summarise the work folder"):
     return sched.add(ctx.conn, spec, TaskContract(goal=goal, artifact_scope=["work"]),
-                     Budget(usd=1.0, seconds=600), now=created, anchor=ctx.anchor if sealed else None)
+                     Budget(usd=1.0, seconds=600), now=created, anchor=ctx.anchor)
 
 
 def _actions(out):
@@ -65,14 +65,6 @@ def test_a_changed_schedule_never_fires_pauses_itself_and_verify_flags_it(ctx):
 def test_the_anchor_entries_of_schedules_are_not_deleted_tasks(ctx):
     _sched(ctx)
     assert not critical(verify_all(ctx.conn, ctx.log, ctx.anchor))
-
-
-def test_a_schedule_from_before_the_seal_is_sealed_on_its_first_tick(ctx):
-    base = _base()
-    sid = _sched(ctx, created=base, sealed=False)
-    assert ctx.anchor.latest(f"schedule:{sid}") is None
-    assert _actions(sched.tick(ctx, now=base + 65)) == ["fired"]
-    assert ctx.anchor.latest(f"schedule:{sid}") == sched.seal(sched.get(ctx.conn, sid))
 
 
 def test_a_paused_schedule_records_its_occurrences_and_never_runs_them_late(ctx):

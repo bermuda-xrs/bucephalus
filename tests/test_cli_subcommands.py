@@ -110,7 +110,7 @@ def cli(tmp_path_factory):
     schedule_id = sched.add(
         ctx.conn, "0 4 * * *",
         TaskContract(goal="seeded schedule", artifact_scope=["work"]),
-        Budget(usd=1.0, seconds=600))
+        Budget(usd=1.0, seconds=600), anchor=ctx.anchor)
 
     store = MemoryStore(root / "memory")
     store.write("user", "prefers metric units", Taint.USER)

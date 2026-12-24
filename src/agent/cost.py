@@ -113,17 +113,19 @@ def run_ledger(conn, task_id: str) -> dict:
             "items": items}
 
 
-def _spent(ctx, task_id: str) -> tuple[float, float, bool]:
+def _spent(ctx, task_id: str) -> tuple[float, float]:
     led = run_ledger(ctx.conn, task_id)
     row = ctx.conn.execute("SELECT budget_json FROM tasks WHERE id=?", (led["run_id"],)).fetchone()
-    usd = Budget.model_validate_json(row[0]).usd if row else 0.0
     cap = ctx.config.cost.run_budget_usd
-    return led["api_usd"], min(cap, usd) if usd > 0 else cap, usd > 0 or row is None
+    return led["api_usd"], min(cap, Budget.model_validate_json(row[0]).usd) if row else cap
 
 
-def check_before(ctx, task_id: str) -> None:
-    spent, cap, priced = _spent(ctx, task_id)
-    if spent >= cap or (spent > 0 and not priced):
+def check_before(ctx, task_id: str, b=None) -> None:
+    spent, cap = _spent(ctx, task_id)
+    if cap <= 0:
+        if spent > 0 if b is None else b.cfg.billing == "api" and b.price != Price():
+            raise BudgetStop("a budget of $0 is for free models only" + (f", and {b.name} is paid" if b else ""))
+    elif spent >= cap:
         raise BudgetStop(f"run budget ${cap:.2f} spent (${spent:.4f})")
 
 
@@ -141,11 +143,14 @@ def _tell_estimated(ctx, task_id: str) -> None:
         f"Set input_cost_per_mtok and output_cost_per_mtok on the backend {row[0]} to use the real price (0 if it is free)")})
 
 
-def check_after(ctx, task_id: str, cost: float) -> None:
+def check_after(ctx, task_id: str) -> None:
     _tell_estimated(ctx, task_id)
-    spent, cap, _ = _spent(ctx, task_id)
-    if spent - cost < cap * WARN_AT <= spent < cap:
-        ctx.log.append(task_id, "budget.warning", {"spent_usd": round(spent, 6), "budget_usd": cap})
-        from . import stream
+    spent, cap = _spent(ctx, task_id)
+    if not cap * WARN_AT <= spent < cap or ctx.log.select(
+            "1", f"WHERE type='budget.warning' AND json_extract(payload_json, '$.budget_usd')=? AND task_id IN ({_DOWN}"
+            "SELECT id FROM run) LIMIT 1", (cap, run_root(ctx.conn, task_id))):
+        return
+    from .retries import notice
 
-        stream.publish(task_id, "notice", {"text": f"run budget {spent / cap:.0%} spent (${spent:.2f} of ${cap:.2f})"})
+    ctx.log.append(task_id, "budget.warning", {"spent_usd": round(spent, 6), "budget_usd": cap})
+    notice(ctx, task_id, "budget", {"text": f"{spent / cap:.0%} of the run budget is spent (${spent:.2f} of ${cap:.2f})"})

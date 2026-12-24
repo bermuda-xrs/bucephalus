@@ -119,7 +119,7 @@ class AgentContext:
 
         b = plan_limit.route(self, self.backends[backend] if isinstance(backend, str) else backend)
         task_id = task if isinstance(task, str) else task.id
-        ledger.check_before(self, task_id)
+        ledger.check_before(self, task_id, b)
         est = count_tokens(kwargs.get("prefix") or "") + count_tokens(kwargs.get("tail") or "")
         cid = begin_call(self.conn, task_id, b.name, purpose, escalated=escalated,
                          thinking=b.cfg.thinking, model=b.cfg.model, est_input_tokens=est, billing=b.cfg.billing)
@@ -163,7 +163,7 @@ class AgentContext:
             return
         if not isinstance(task, str):
             self.log.append(task.id, "task.budget_spent", {"usd": round(cost, 8)})
-        ledger.check_after(self, task if isinstance(task, str) else task.id, cost)
+        ledger.check_after(self, task if isinstance(task, str) else task.id)
 
     def freeze_project_notes(self, task) -> str:
         if task.id not in self._notes_frozen:
