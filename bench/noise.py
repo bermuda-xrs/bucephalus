@@ -59,8 +59,9 @@ def run_once(ctx, spec: dict, run_ix: int) -> dict:
         output_schema=spec.get("output_schema", {}),
         artifact_scope=spec.get("artifact_scope", []),
     )
+    usd = spec.get("budget_usd")
     budget = Budget(
-        usd=spec.get("budget_usd", 0.0) or 0.0,
+        usd=ctx.config.limits.default_task_budget_usd if usd is None else usd,
         seconds=int((spec.get("budget_seconds")
                      or ctx.config.limits.default_task_budget_seconds)
                     * BUDGET_SCALE),

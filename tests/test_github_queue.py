@@ -6,6 +6,7 @@ import shutil
 import time
 
 import pytest
+from conftest import child_asks
 
 from agent.control import webhooks
 from agent.execute.loop import turn
@@ -241,3 +242,102 @@ def test_a_comment_that_arrives_as_the_round_starts_is_kept_for_the_next_one(ope
     ctx.config.github.mode = "auto"
     runner.run_pending(ctx, gh, run_isolated=lambda w, a, *, timeout_s: Ran(0, "ok"))
     assert "r2.json" in load_task(ctx.conn, tid).contract.goal
+
+
+@pytest.mark.parametrize("depth", [0, 1, 2])
+def test_a_github_task_goes_on_when_its_question_or_that_of_its_child_is_answered(gh_ctx, monkeypatch, depth):
+    from agent.execute import loop
+
+    [out], gh = start(gh_ctx, 1)
+    aid, ran = child_asks(gh_ctx, out["task_id"], depth), []
+    monkeypatch.setattr(loop, "run_task", lambda ctx, tid, **k: ran.append(tid) or loop.TaskResult(tid, "done"))
+    runner.run_pending(gh_ctx, gh)
+    assert ran == [], "nobody has answered yet"
+    gh_ctx.resolve_approval(aid, True)
+    runner.run_pending(gh_ctx, gh)
+    assert ran == [out["task_id"]]
+
+
+def test_an_answered_task_that_cannot_go_on_is_retried_within_the_limit_not_for_ever(gh_ctx, monkeypatch):
+    from agent.execute import loop
+
+    [out], gh = start(gh_ctx, 1)
+    gh_ctx.config.limits.max_retries = 2
+    gh_ctx.resolve_approval(child_asks(gh_ctx, out["task_id"], 0), True)
+    monkeypatch.setattr(loop, "run_task", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    for _ in range(2):
+        runner.run_pending(gh_ctx, gh)
+    assert status(gh_ctx, out["task_id"]) == "failed" and told(gh_ctx) == [], "it waits before it is tried again"
+
+
+def test_a_comment_that_arrives_as_the_task_ends_is_kept(opened, monkeypatch):
+    ctx, tid, gh = opened
+    real = repair.task_lock
+    ctx.conn.execute("UPDATE tasks SET status='running' WHERE id=?", (tid,))
+
+    def lock(*a):
+        ctx.conn.execute("UPDATE tasks SET status='done' WHERE id=?", (tid,))
+        return real(*a)
+
+    monkeypatch.setattr(repair, "task_lock", lock)
+    assert intake.handle(ctx, gh, "pull_request_review_comment", "r1", review(tid))["action"] == "kept"
+    assert intake.start_kept(ctx, gh)[0]["action"] == "reopened"
+
+
+def held(ctx):
+    return [r[0] for r in ctx.conn.execute("SELECT delivery_id FROM github_kept")]
+
+
+def test_a_comment_that_arrives_during_a_round_is_kept_for_the_next_one(opened, monkeypatch):
+    ctx, tid, gh = opened
+    judge_says(ctx, PASS)
+    fake_fix(monkeypatch)
+    ctx.config.github.mode = "auto"
+    intake.handle(ctx, gh, "pull_request_review_comment", "r1", review(tid))
+    ctx.conn.execute("UPDATE tasks SET status='running' WHERE id=?", (tid,))
+    with task_lock(ctx, tid):
+        assert intake.handle(ctx, gh, "pull_request_review_comment", "r2", review(tid, "late"))["action"] == "kept"
+        asked = len(gh.calls)
+        assert intake.start_kept(ctx, gh) == [] and held(ctx) == ["r2"]
+        assert len(gh.calls) == asked, "GitHub is not asked again while the round runs"
+    assert len([t for t in told(ctx) if "kept" in t]) == 1
+    ctx.conn.execute("UPDATE tasks SET status='pending' WHERE id=?", (tid,))
+    iso = lambda w, a, *, timeout_s: Ran(0, "ok")  # noqa: E731
+    fake_fix(monkeypatch, text="first\n")
+    ctx.conn.execute("UPDATE github_kept SET next_at=?", (time.time() + 60,))
+    runner.run_pending(ctx, gh, run_isolated=iso)
+    ctx.conn.execute("UPDATE github_kept SET next_at=0")
+    fake_fix(monkeypatch, text="second\n")
+    runner.run_pending(ctx, gh, run_isolated=iso)
+    assert "r2.json" in load_task(ctx.conn, tid).contract.goal and repair.rounds(ctx.log, tid) == 2 and held(ctx) == []
+
+
+def test_a_comment_during_a_round_that_waits_for_an_answer_is_kept(opened):
+    ctx, tid, gh = opened
+    intake.handle(ctx, gh, "pull_request_review_comment", "r1", review(tid))
+    aid = child_asks(ctx, tid, 0)
+    assert intake.handle(ctx, gh, "pull_request_review_comment", "r2", review(tid, "late"))["action"] == "kept"
+    intake.start_kept(ctx, gh)
+    assert held(ctx) == ["r2"]
+    ctx.resolve_approval(aid, True)
+    ctx.conn.execute("UPDATE tasks SET status='done' WHERE id=?", (tid,))
+    assert intake.start_kept(ctx, gh)[0]["action"] == "reopened" and held(ctx) == []
+
+
+def test_a_flood_of_comments_during_a_round_stays_within_the_limit_of_its_sender(opened, monkeypatch):
+    monkeypatch.setattr(intake, "KEPT_EACH", 1)
+    ctx, tid, gh = opened
+    child_asks(ctx, tid, 0)
+    assert intake.handle(ctx, gh, "pull_request_review_comment", "r1", review(tid))["action"] == "kept"
+    with pytest.raises(GitHubUnreachable, match="alice"):
+        intake.handle(ctx, gh, "pull_request_review_comment", "r2", review(tid, "two"))
+
+
+def test_a_comment_for_a_task_that_a_correction_replaced_is_dropped_and_told(opened):
+    from agent.kernel.tasks import set_status
+    from agent.kernel.types import TaskStatus
+
+    ctx, tid, gh = opened
+    set_status(ctx.conn, ctx.log, load_task(ctx.conn, tid), TaskStatus.PAUSED, "superseded by steer")
+    out = intake.handle(ctx, gh, "pull_request_review_comment", "r1", review(tid))
+    assert out["action"] == "dropped" and "correct" in out["why"]

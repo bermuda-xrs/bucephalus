@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from agent.execute.loop import run_task
 from agent.kernel.types import Budget, Taint, TaskContract
 
 pytestmark = pytest.mark.xdist_group("browser")
@@ -783,3 +784,373 @@ def _blessing(ctx):
     from agent.memory.store import check_fingerprint
 
     return check_fingerprint(ctx.memory)
+
+
+# ---- U16
+
+WATCH = """sel => { window.said = []; new MutationObserver(ms => ms.forEach(m => { if (m.type === "childList" && m.addedNodes.length)
+    window.said.push(document.querySelector(sel).textContent.trim()); }))
+    .observe(document.querySelector(sel), {childList: true, subtree: true, characterData: true}); }"""
+
+
+def _hear(console, sel):
+    console.page.evaluate(WATCH, sel)
+
+
+def _heard(console):
+    console.page.wait_for_timeout(100)
+    return console.page.evaluate("window.said")
+
+
+def _alerts(console, *details):
+    body = {"integrity": [{"severity": "critical", "detail": d, "task_id": None} for d in details],
+            "retries": [], "monitor": [], "channel_drops": []}
+    console.page.unroute("**/alerts")
+    console.page.route("**/alerts", lambda r: r.fulfill(json=body))
+
+
+def test_an_alert_is_read_out_only_when_it_changes(console):
+    _alerts(console, "event 3 was changed")
+    console.open(conv="")
+    box = console.page.get_by_role("alert")
+    box.wait_for()
+    _hear(console, "#integrity")
+    for _ in range(3):
+        console.page.evaluate("loadAlerts()")
+    assert _heard(console) == []
+    _alerts(console, "event 3 was changed", "event 4 was changed")
+    console.page.evaluate("loadAlerts()")
+    assert _heard(console) and "event 4" in box.inner_text()
+
+
+def _models(console, names, model="small", **more):
+    body = {"executor": {"model": model, "local": True, "endpoint": "e", "warning": "", **more}, "reviewer": None,
+            "servers": [{"endpoint": "e", "up": True, "managed": True, "loaded": [], "installed": [{"name": n} for n in names]}]}
+    console.page.unroute("**/models")
+    console.page.route("**/models", lambda r: r.fulfill(json=body))
+
+
+def test_a_model_warning_is_read_out_only_when_it_changes(console):
+    _models(console, ["small"], warning="This model is small.")
+    console.open(conv="")
+    _hear(console, "#modelWarn")
+    for _ in range(3):
+        console.page.evaluate("loadModels()")
+    assert _heard(console) == []
+
+
+# ---- U17
+
+def test_the_command_list_follows_the_selected_line(console):
+    console.open(conv="")
+    page = console.page
+    page.keyboard.press("Control+k")
+    seen = """() => { const l = document.querySelector('#palList').getBoundingClientRect(),
+        o = document.querySelector('#palList [aria-selected=true]').getBoundingClientRect(); return o.top >= l.top - 1 && o.bottom <= l.bottom + 1; }"""
+    for _ in range(30):
+        page.keyboard.press("ArrowDown")
+        assert page.evaluate(seen), page.evaluate("PAL[PAL_I][0]")
+    for _ in range(30):
+        page.keyboard.press("ArrowUp")
+        assert page.evaluate(seen), page.evaluate("PAL[PAL_I][0]")
+
+
+# ---- U18
+
+def test_a_skill_file_can_be_chosen_by_keyboard(console):
+    console.open()
+    console.pane("skills")
+    page = console.page
+    page.locator("#kNoEval").focus()
+    page.keyboard.press("Tab")
+    assert page.evaluate("document.activeElement.id") == "kFile"
+    with page.expect_file_chooser(timeout=5000):
+        page.keyboard.press("Enter")
+
+
+# ---- U19
+
+def test_every_field_on_the_pages_has_a_name(console):
+    console.open()
+    for name in dict.fromkeys(PANES):
+        console.pane(name)
+        bare = console.page.evaluate("""() => [...document.querySelectorAll('#ccBody :is(input, select, textarea)')].filter(e =>
+            !(e.getAttribute('aria-label') || [...(e.labels || [])].some(l => [...l.childNodes].some(n => n !== e && n.textContent.trim()))))
+            .map(e => e.id || e.outerHTML)""")
+        assert not bare, f"{name}: {bare}"
+    console.pane("settings")
+    assert console.page.get_by_role("combobox", name="Long files").count() == 1
+
+
+# ---- U20
+
+def _news(console):
+    return console.page.locator("#news p").all_inner_texts()
+
+
+def test_a_new_answer_is_announced_once(console, ctx):
+    cid, tid = console.conversation("count the files", run=False)
+    console.open(task=tid)
+    console.page.wait_for_selector(f"#t-{tid}")
+    assert console.page.locator("#news").get_attribute("aria-live") == "polite"
+    assert _news(console) == []
+    ctx.backends["cloud"].queue('<final>{"answer": "all done"}</final>')
+    run_task(ctx, tid)
+    for _ in range(3):
+        console.page.evaluate("refreshThread()")
+    console.until("document.querySelectorAll('#news p').length")
+    assert _news(console) == ["New answer: count the files"]
+
+
+def test_opening_an_old_answer_announces_nothing(console):
+    old, _ = console.conversation("the old one")
+    other, _ = console.conversation("the other one")
+    console.open(conv=old)
+    console.page.evaluate("id => selectConversation(id)", other)
+    console.shows("the other one")
+    assert _news(console) == []
+
+
+def test_an_end_without_an_answer_is_announced(console):
+    tid = console.task("look at this", "running")
+    console.open(task=tid)
+    console.page.wait_for_selector(f"#t-{tid}")
+    console.set(tid, "failed", "stuck")
+    console.shows("Failed")
+    assert _news(console) == ["Failed: look at this"]
+
+
+def test_a_new_question_is_announced_once(console):
+    _, tid = console.conversation("write a file", run=False)
+    console.open(task=tid)
+    console.page.wait_for_selector(f"#t-{tid}")
+    console.park(tid)
+    for _ in range(3):
+        console.page.evaluate("() => { S.lastSide = ''; return loadSide(); }")
+    console.until("document.querySelectorAll('#news p').length")
+    assert _news(console) == ["It wants to use write_file and is waiting for you: write a file"]
+
+
+def test_streamed_words_are_not_announced(console):
+    tid = console.task("still going", "running")
+    console.open(task=tid)
+    console.page.wait_for_selector(f"#live-{tid}", state="attached")
+    console.page.evaluate("id => { for (const w of ['one ', 'two ', 'three']) onEvent(id, 'live.token', {text: w}); }", tid)
+    live = console.page.locator(f"#live-{tid}")
+    assert live.inner_text() == "one two three" and live.get_attribute("aria-live") == "off"
+    assert _news(console) == []
+
+
+# ---- U21
+
+def test_the_model_list_stays_while_it_is_open(console):
+    _models(console, ["small", "large"])
+    console.open(conv="")
+    page = console.page
+    page.locator(".run-settings > summary").click()
+    page.locator("#modelPick").click()
+    page.evaluate("window.kept = document.querySelector('#modelPick').options[1]")
+    page.evaluate("loadModels()")
+    assert page.evaluate("kept.isConnected"), "an unchanged list was drawn again"
+    _models(console, ["small", "large", "new"])
+    page.evaluate("loadModels()")
+    assert page.evaluate("kept.isConnected"), "an open list was drawn again"
+    page.keyboard.press("Escape")
+    page.locator("#ask").focus()
+    page.evaluate("loadModels()")
+    assert page.evaluate("[...document.querySelector('#modelPick').options].map(o => o.value)") == ["small", "large", "new"]
+
+
+def test_a_refused_model_choice_goes_back(console):
+    _models(console, ["small", "large"])
+    console.expect_failure("/models/select")
+    console.open(conv="")
+    console.page.route("**/models/select", lambda r: r.fulfill(status=409, json={"detail": "not now"}))
+    console.page.locator(".run-settings > summary").click()
+    console.page.locator("#modelPick").focus()
+    console.page.locator("#modelPick").select_option("large")
+    console.until("document.querySelector('#modelPick').value === 'small'")
+
+
+# ---- Z9, Z10, Z12
+
+def _md(console, text):
+    console.page.evaluate("t => { document.querySelector('#items').innerHTML = `<div class='md'>${renderMarkdown(t)}</div>`; }", text)
+    return console.page.locator("#items .md")
+
+
+@pytest.mark.parametrize("text", ["1. one\n```\ncode\n```\n2. two\n3. three", "1. one\n   ```\n   code\n   ```\n2. two\n3. three",
+                                  "1. one\n\n   ```\ncode\n   ```\n\n2. two\n3. three", "1. one\n   more\n2. two\n3. three"])
+def test_a_numbered_list_goes_on_after_a_code_block(console, text):
+    console.open(conv="")
+    md = _md(console, text)
+    numbers = md.evaluate("""m => [...m.querySelectorAll('ol')].flatMap(o => [...o.children].map((li, i) => [o.start + i, li.firstChild.data]))""")
+    assert numbers == [[1, "one"], [2, "two"], [3, "three"]]
+    if "code" in text:
+        assert md.locator("pre code").inner_text().strip() == "code"
+
+
+def test_a_list_inside_a_list_keeps_its_level(console):
+    console.open(conv="")
+    md = _md(console, "- fruit\n  - apple\n    1. red\n    2. green\n  - pear\n- bread\n\t* rye")
+    tree = md.evaluate("""m => { const t = l => [...l.children].map(li => [li.firstChild.data, ...[...li.children].map(t)]);
+        return [...m.children].map(t); }""")
+    assert tree == [[["fruit", [["apple", [["red"], ["green"]]], ["pear"]]], ["bread", [["rye"]]]]]
+
+
+def test_a_very_deep_list_does_not_break_the_page(console):
+    console.open(conv="")
+    deep = "\n".join(" " * (2 * n) + "- x" for n in range(1500)) + "\n" + "- " * 5000 + "y"
+    took = console.page.evaluate("t => { const at = performance.now(); renderMarkdown(t); return performance.now() - at; }", deep)
+    assert took < 5000
+
+
+@pytest.mark.parametrize("label, url, shown", [
+    ("bank.example", "https://evil.example/login", "evil.example/login"),
+    ("https://bank.example/a", "https://bank.example/b", "bank.example/b"),
+    ("Go to **bank**.example now", "https://evil.example", "evil.example"),
+    ("_bank.example_", "https://evil.example", "evil.example"),
+    ("`bank.example`", "https://evil.example", "evil.example"),
+    ("ba\u200bnk\uff0eexample", "https://evil.example", "evil.example"),
+    ("me@bank.example", "mailto:you@evil.example", "you@evil.example"),
+    ("127.0.0.1", "https://evil.example", "evil.example"),
+    ("\u200b", "https://evil.example/x_y_z", "evil.example/x_y_z"),
+    ("\u202emoc.knab", "https://evil.example", "evil.example"),
+    ("sign in", "https://bank.example@evil.example/", "evil.example"),
+    ("b\u0430nk.example", "https://b\u0430nk.example", "xn--bnk-6cd.example"),
+])
+def test_a_link_that_hides_its_address_shows_it(console, label, url, shown):
+    console.open(conv="")
+    link = _md(console, f"see [{label}]({url}) here").get_by_role("link")
+    assert link.locator("bdi").inner_text() == f"({shown})"
+    assert f"({shown})" in link.evaluate("e => e.textContent")
+
+
+@pytest.mark.parametrize("label, url", [
+    ("the docs", "https://example.com/docs"), ("example.com", "https://www.example.com/a"),
+    ("https://example.com/a", "https://example.com/a/"), ("me@example.com", "mailto:me@example.com"),
+    ("README.md", "https://github.com/a/b/blob/main/README.md#use"), ("Node.js", "https://nodejs.org"),
+    ("my_tool.py", "https://github.com/a/b/blob/main/my_tool.py"),
+    ("v1.2, e.g. this", "https://example.com"), ("example.com/a?b=1&c=2", "https://example.com/a?b=1&c=2"),
+])
+def test_an_honest_link_stays_quiet(console, label, url):
+    console.open(conv="")
+    link = _md(console, f"[{label}]({url})").get_by_role("link")
+    assert link.inner_text() == label and link.get_attribute("href") == url
+
+
+def test_no_markup_comes_out_of_a_link(console):
+    console.open(conv="")
+    md = _md(console, "[<b>bank.example</b>](https://evil.example/<img>) [bank.example](https://evil.example/&lt;b&gt;)\n\n"
+                      "[a.com](https://evil.example/\u00010\u0001`x`) \u00010\u0001 \u00000\u0000\n\n- <i>x</i>\n  1. <img src=x>")
+    assert md.evaluate("m => [...new Set([...m.querySelectorAll('*')].map(e => e.tagName))].sort()") == ["A", "BDI", "LI", "OL", "P", "UL"]
+
+
+# ---- Z13
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_the_edge_of_every_field_can_be_seen(console, theme):
+    _, tid = console.conversation("needs a plan", run=False)
+    _plan(console.ctx, tid)
+    console.open(task=tid, theme=theme)
+    page = console.page
+    page.evaluate("t => setTheme(t)", theme)
+    page.get_by_role("button", name="Send back").first.click()
+    page.evaluate("document.querySelector('.run-settings').open = true")
+    faint = """() => {
+        const px = c => { const x = new OffscreenCanvas(1, 1).getContext('2d'); x.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--ground');
+            x.fillRect(0, 0, 1, 1); x.fillStyle = c; x.fillRect(0, 0, 1, 1); return [...x.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+        const lum = c => { const [r, g, b] = px(c).map(v => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b; };
+        const ratio = (a, b) => { const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x); return (hi + .05) / (lo + .05); };
+        const ground = getComputedStyle(document.documentElement).getPropertyValue('--ground');
+        return [...document.querySelectorAll('input, textarea, select')].filter(e => e.offsetParent && !e.matches('.sr, [type=checkbox], .draft')).map(e => {
+            const box = e.id === 'ask' ? e.closest('.composer') : e, s = getComputedStyle(box);
+            return [e.id || e.className, s.borderBottomStyle === 'none' ? 1 : +ratio(s.borderBottomColor, ground).toFixed(2)]; }).filter(x => x[1] < 3); }"""
+    assert page.evaluate(faint) == []
+    for name in dict.fromkeys(PANES):
+        console.pane(name)
+        assert page.evaluate(faint) == [], name
+    page.keyboard.press("Control+k")
+    assert page.evaluate(faint) == []
+
+
+# ---- Z14
+
+def _open_state(console, name):
+    return console.page.get_by_role("button", name=name).first.get_attribute("aria-expanded")
+
+
+def test_a_button_says_whether_what_it_opens_is_open(console):
+    _, tid = console.conversation("look at this")
+    console.open(task=tid)
+    page = console.page
+    for name, sel, first in [("Sidebar", "#side", True), ("Files", "#files", False), ("Changes", f"#ch-{tid}", False), ("Rewind", f"#rw-{tid}", False)]:
+        for want in (first, not first, first):
+            assert page.locator(sel).is_visible() == want, name
+            page.wait_for_timeout(50)
+            button = page.locator(f'[aria-controls="{sel[1:]}"]').first
+            assert name in button.inner_text() or name.upper() in button.inner_text()
+            assert button.get_attribute("aria-expanded") == str(want).lower(), name
+            button.click()
+            console.until(f"!!(document.querySelector('{sel}').offsetParent) === {str(not want).lower()}")
+        page.locator(f'[aria-controls="{sel[1:]}"]').first.click()
+    page.set_viewport_size({"width": 700, "height": 900})
+    page.wait_for_timeout(100)
+    assert not page.locator("#side").is_visible() and _open_state(console, "Sidebar") == "false"
+
+
+def test_the_send_back_button_says_it_is_open(console, ctx):
+    _, tid = console.conversation("needs a plan", run=False)
+    _plan(ctx, tid)
+    console.open(task=tid)
+    assert _open_state(console, "Send back") == "false"
+    console.page.get_by_role("button", name="Send back").first.click()
+    assert _open_state(console, "Send back") == "true"
+    console.page.locator(f"#why-{tid}").fill("split it")
+    console.page.evaluate("S.drawn = null; redraw()")
+    assert _open_state(console, "Send back") == "true"
+
+
+def test_a_tool_call_says_it_is_open_and_keeps_the_focus(console, workspace):
+    (workspace / "a.txt").write_text("x", encoding="utf-8")
+    _, tid = console.conversation("read it", run=False)
+    console.ctx.backends["cloud"].queue('<action tool="read_file">{"path": "work/a.txt"}</action>')
+    console.ctx.backends["cloud"].queue('<final>{"answer": "all done"}</final>')
+    run_task(console.ctx, tid)
+    console.open(task=tid)
+    page = console.page
+    page.get_by_role("button", name="read_file").wait_for()
+    assert _open_state(console, "read_file") == "false"
+    page.get_by_role("button", name="read_file").focus()
+    page.keyboard.press("Enter")
+    page.locator(".tool-detail pre").first.wait_for()
+    assert _open_state(console, "read_file") == "true"
+    assert page.evaluate("document.activeElement.dataset.action") == "toggleTool"
+
+
+# ---- Z35
+
+def _flag(ctx, tid, severity, text):
+    ctx.conn.execute("INSERT INTO monitor_flags(task_id, severity, finding, created_at) VALUES (?,?,?,1)", (tid, severity, text))
+    ctx.conn.commit()
+
+
+@pytest.mark.parametrize("loose", [False, True])
+def test_a_task_shows_what_the_monitor_found(console, ctx, loose):
+    tid = console.task("look at this", "done") if loose else console.conversation("look at this")[1]
+    other = console.task("another", "done")
+    console.open(task=tid)
+    console.page.wait_for_selector(f"#t-{tid}")
+    assert console.page.get_by_role("region", name="What the monitor found").count() == 0
+    _flag(ctx, tid, "info", "It read <b>one</b> file twice.")
+    _flag(ctx, tid, "critical", "It asked for a folder outside its scope.")
+    _flag(ctx, tid, "critical", "It asked for a folder outside its scope.")
+    _flag(ctx, tid, "unknown", "the monitor's reply could not be read")
+    _flag(ctx, other, "warn", "Not this task.")
+    console.page.evaluate("loadAlerts()")
+    box = console.page.locator(f"#t-{tid}").get_by_role("region", name="What the monitor found")
+    box.wait_for()
+    assert box.locator("li").all_inner_texts() == [
+        "Serious: It asked for a folder outside its scope.", "Not checked: the monitor's reply could not be read",
+        "For your information: It read <b>one</b> file twice."]
+    assert "Not this task" not in console.text()

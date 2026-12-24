@@ -20,7 +20,7 @@ let RETURN_FOCUS = null;           // where focus goes back when a dialog closes
 const S = {conv: null, thread: null, loose: null, archived: false, streams: new Map(), polled: 0, trails: new Map(),
            drafting: new Set(), answers: new Map(), filesTask: null, filesPath: "", pane: "memory",
            lastSide: "", rewind: null, changes: null, callsLoaded: new Set(), toldRetries: new Set(), traceTask: null, trace: null, traceSel: null,
-           run: null, focus: null, unsafe: "unknown", typed: new Map(), nav: 0, sending: false};
+           run: null, focus: null, unsafe: "unknown", typed: new Map(), nav: 0, sending: false, found: [], foundSig: "[]", ended: null};
 
 function toast(msg, bad) {
   const t = $("#toast"); t.textContent = msg; t.className = "show" + (bad ? " bad" : "");
@@ -33,6 +33,16 @@ async function api(path, opts) {
   let data; try { data = txt ? JSON.parse(txt) : {}; } catch { data = {raw: txt}; }
   if (!r.ok) { const e = new Error(data.detail || data.raw || r.statusText); e.status = r.status; throw e; }
   return data;
+}
+function announce(text) {   // added lines are read once each; the older ones go so the list stays short
+  const p = document.createElement("p");
+  p.textContent = text; $("#news").append(p);
+  while ($("#news").children.length > 5) $("#news").firstChild.remove();
+}
+function opened(id, on) {
+  const box = document.getElementById(id), button = $(`[aria-controls="${id}"]`);
+  if (box) box.hidden = !on;
+  if (button) button.setAttribute("aria-expanded", String(on));
 }
 const post = (path, body) => api(path, {method: "POST", body: JSON.stringify(body || {})});
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
@@ -113,6 +123,18 @@ const UNSAFE = {
   unknown: "The record could not be checked yet. Nothing can be signed or allowed until it is; it is tried again every few seconds.",
   broken: "The record does not verify. Nothing can be signed or allowed until that is explained.",
 };
+const FOUND = {critical: "Serious", warn: "Warning", unknown: "Not checked", info: "For your information"};
+function findings(taskId) {
+  const mine = S.found.filter(f => f.task_id === taskId), rank = Object.keys(FOUND);
+  return [...new Map(mine.map(f => [f.severity + f.finding, f])).values()]
+    .sort((a, b) => rank.indexOf(a.severity) - rank.indexOf(b.severity));
+}
+function findingsCard(taskId) {
+  const fs = findings(taskId);
+  return fs.length ? `<section class="card" aria-label="What the monitor found"><h3>What the monitor found</h3>
+    <p class="note">The monitor is a model that reads a task's record from outside. The agent does not see what it says.</p>
+    <ul>${fs.map(f => `<li><b>${FOUND[f.severity] || esc(f.severity)}:</b> ${esc(f.finding)}</li>`).join("")}</ul></section>` : "";
+}
 function redraw() {
   if (S.conv && S.thread && S.thread.conversation.id === S.conv) renderItems(S.thread.items);
   else if (S.loose && S.looseIt && S.looseIt.task_id === S.loose) drawItems(renderItem(S.looseIt));
@@ -125,17 +147,19 @@ async function loadAlerts() {
   } catch { crit = null; }
   const was = S.unsafe;
   S.unsafe = !crit ? was || "unknown" : crit.length ? "broken" : "";
-  if (was !== S.unsafe) redraw();
+  const found = a ? JSON.stringify(a.monitor || []) : S.foundSig, more = found !== S.foundSig;
+  if (more) { S.foundSig = found; S.found = JSON.parse(found); }
+  if (was !== S.unsafe || more) redraw();
   if (!crit) return;
   try {
-    for (const r of a.retries || []) if (!S.toldRetries.has(r.id)) { S.toldRetries.add(r.id); toast(r.text); notify(({price: "Cost is an estimate", budget: "Most of the budget is spent", schedule: "A schedule is paused", approval: "An approval was not used", "web.wait": "A page was skipped", "mcp.trouble": "Some MCP tools are off"})[r.kind] || "Trying again", r.text); }
+    for (const r of a.retries || []) if (!S.toldRetries.has(r.id)) { S.toldRetries.add(r.id); toast(r.text); notify(({price: "Cost is an estimate", budget: "Most of the budget is spent", schedule: "A schedule is paused", approval: "An approval was not used", "web.wait": "A page was skipped", "mcp.trouble": "Some MCP tools are off", "skill.trouble": "A skill was left out"})[r.kind] || "Trying again", r.text); }
     const box = $("#integrity");
-    box.hidden = !crit.length;
-    box.innerHTML = crit.length ? `<strong>The record does not verify.</strong>
+    const html = crit.length ? `<strong>The record does not verify.</strong>
       Something in the hash chain was changed after it was written. Do not approve
       anything until this is explained.
       <ul>${crit.map(f => `<li>${esc(f.detail)}${f.task_id ? ` (task <code>${esc(f.task_id)}</code>)` : ""}</li>`).join("")}</ul>
       <button class="link" data-action="openPane" ${args("integrity")}>Open Integrity</button>` : "";
+    if (S.alarm !== html) { S.alarm = html; box.hidden = !html; box.innerHTML = html; }
   } catch { /* health shows reachability */ }
 }
 
@@ -154,8 +178,10 @@ async function loadSide() {
   if (sig === S.lastSide) return;
   S.lastSide = sig;
   const t = tiers(tasks, gates, SEEN_RUNS, S.drafting);
-  notifyNeeds(new Set(t.decide.map(x => x.kind + ":" + x.task_id + ":" + (x.id || ""))));
-  const goal = id => (tasks.find(x => x.task_id === id) || {}).goal || "";
+  const goal = id => (tasks.find(x => x.task_id === id) || {}).goal || "", key = x => x.kind + ":" + x.task_id + ":" + (x.id || "");
+  const fresh = notifyNeeds(new Set(t.decide.map(key)));
+  for (const x of t.decide) if (x.kind !== "draft" && fresh.includes(key(x))) announce((x.kind === "plan" ? "A plan to sign: "
+    : `It wants to use ${x.tool} and is waiting for you: `) + (firstLine(goal(x.task_id)) || "A delegated task"));
   const decide = t.decide.map(x => `<button class="side-item needs-item" data-action="openTaskOf" ${args(x.task_id)}>
       <span class="t">${esc(firstLine(goal(x.task_id)) || "A delegated task")}</span>
       <span class="s">${x.kind === "plan" ? "A plan to sign" : x.kind === "draft" ? "No plan yet: draft one"
@@ -186,6 +212,13 @@ function notifyNeeds(keys) {
     const still = fresh.filter(k => SEEN.needs.has(k));
     if (still.length) notify("Something needs you", `${still.length} new: a plan to sign or a decision to make.`);
   }, HOLD_MS);
+  return fresh;
+}
+function tellEnds(at, items) {   // the first look at a conversation is not news
+  const key = x => `${x.task_id}:${x.answer ? "answer" : x.status}`, ends = items.filter(x => TERMINAL(x.status));
+  if (S.ended && S.ended.at === at) for (const x of ends) if (!S.ended.keys.has(key(x)))
+    announce(`${x.answer ? "New answer" : statusWord(x.status)}: ${firstLine(x.goal)}`);
+  S.ended = {at, keys: new Set(ends.map(key))};
 }
 const SEEN_RUNS = (() => {
   try {
@@ -265,7 +298,7 @@ async function refreshThread(scroll) {
   $("#archBtn").textContent = th.conversation.archived ? "Unarchive" : "Archive";
   $("#pinBtn").textContent = th.conversation.pinned ? "Unpin" : "Pin";
   $("#convSpent").textContent = th.items.length ? `$${th.spent.usd.toFixed(4)}, ${secs(th.spent.seconds)}` : "";
-  renderItems(th.items);
+  renderItems(th.items); tellEnds(id, th.items);
   syncTrace(th.items);
   const last = th.items[th.items.length - 1], ring = last ? last.task_id : null;
   if (!same || S.ringFor !== ring) updateRing(ring);
@@ -385,7 +418,7 @@ function renderItems(items) {
   const open = new Set($$("#items details.earlier[open]").map(d => d.id));
   drawItems(note + items.map(x => x.task_id === focus || waiting(x) ? renderItem(x)
     : `<details class="earlier" id="e-${esc(x.task_id)}" ${open.has("e-" + x.task_id) ? "open" : ""}>
-        <summary>${esc(firstLine(x.goal))}, ${esc(statusWord(x.status).toLowerCase())}</summary>${renderItem(x)}</details>`).join(""));
+        <summary>${esc(firstLine(x.goal))}, ${esc(statusWord(x.status).toLowerCase())}${findings(x.task_id).length ? ", with findings from the monitor" : ""}</summary>${renderItem(x)}</details>`).join(""));
 }
 function drawItems(html) {
   const box = $("#items"), at = document.activeElement;
@@ -397,7 +430,7 @@ function drawItems(html) {
   S.drawn = {html, first: box.firstElementChild};
   for (const [id, value] of typed) {
     const i = document.getElementById(id);
-    if (i) { i.value = value; i.closest(".sendback").hidden = false; }
+    if (i) { i.value = value; opened(i.closest(".sendback").id, true); }
   }
   if (!focus) return;
   const same = $$("#items input, #items button, #items select").find(e => focus.id ? e.id === focus.id
@@ -414,6 +447,7 @@ function renderItem(it) {
       <button class="link" data-action="editAsk" ${args(it.task_id)}>Edit and ask</button>` : ""}
       ${S.conv ? `<button class="link" data-action="branchConversation" ${args(S.conv, it.task_id)}
         title="Move what follows into a new conversation that still sees the exchanges up to here">Cut here</button>` : ""}</div>
+    ${findingsCard(it.task_id)}
     ${stateCard(it)}
     ${(it.approvals || []).map(g => approvalCard(g, it)).join("")}
   </article>`;
@@ -468,7 +502,7 @@ function planCard(it) {
         <div><div class="what">You are signing plan</div><div class="hash" title="${esc(id)}">${esc(hash.slice(0, 39))}…</div></div>
       </div>
       <div class="row">
-        <button class="btn" data-action="showSendBack" ${args(it.task_id)}>Send back</button>
+        <button class="btn" data-action="showSendBack" ${args(it.task_id)} aria-controls="back-${esc(it.task_id)}" aria-expanded="false">Send back</button>
         <button class="btn primary" data-action="sign" ${args(it.task_id, id)} ${S.unsafe ? "disabled" : ""}>Sign and run</button>
       </div>
       <div class="sendback" id="back-${esc(it.task_id)}" hidden>
@@ -498,7 +532,9 @@ function runCard(it) {
     ${it.status === "running" ? `<div class="row"><button class="btn" data-action="stopTask" ${args(it.task_id)}>Pause</button></div>` : ""}
     ${it.status === "paused" && !(it.approvals || []).length ? `<p class="note">Paused. It carries on from where it left off when you resume it.</p>
       <div class="row"><button class="btn primary" data-action="resumeTask" ${args(it.task_id)}>Resume</button></div>` : ""}
-    ${it.status !== "running" && it.status !== "pending" ? `<div class="row"><button class="quiet" data-action="showRewind" ${args(it.task_id)}>Rewind…</button><button class="quiet" data-action="showChanges" ${args(it.task_id)}>Changes</button></div>
+    ${it.status !== "running" && it.status !== "pending" ? `<div class="row"><button class="quiet" data-action="showRewind" ${args(it.task_id)}
+        aria-controls="rw-${esc(it.task_id)}" aria-expanded="${!!S.rewind && S.rewind.task === it.task_id}">Rewind…</button><button class="quiet" data-action="showChanges" ${args(it.task_id)}
+        aria-controls="ch-${esc(it.task_id)}" aria-expanded="${!!S.changes && S.changes.task === it.task_id}">Changes</button></div>
       <div class="changes" id="ch-${esc(it.task_id)}" ${S.changes && S.changes.task === it.task_id ? "" : "hidden"}>${S.changes && S.changes.task === it.task_id ? changesBody() : ""}</div>
       <div class="rewind" id="rw-${esc(it.task_id)}" ${S.rewind && S.rewind.task === it.task_id ? "" : "hidden"}>${S.rewind && S.rewind.task === it.task_id ? rewindBody() : ""}</div>` : ""}
     ${!live && !it.answer && TERMINAL(it.status) ? `<p class="note">It finished without an answer.</p>` : ""}
@@ -538,12 +574,12 @@ function changesBody() {
     <pre class="code">${d.diff ? esc(d.diff) : "No file changed."}</pre>${d.truncated ? `<p class="note">Cut at 50,000 characters.</p>` : ""}</details>`).join("");
 }
 async function showChanges(taskId) {
-  if (S.changes && S.changes.task === taskId) { S.changes = null; const b = document.getElementById(`ch-${taskId}`); if (b) b.hidden = true; return; }
+  if (S.changes && S.changes.task === taskId) { S.changes = null; return opened(`ch-${taskId}`, false); }
   try {
     const steps = await api(`/tasks/${taskId}/diff`);
     S.changes = {task: taskId, steps};
     const now = document.getElementById(`ch-${taskId}`);
-    if (now) { now.innerHTML = changesBody(); now.hidden = false; }
+    if (now) { now.innerHTML = changesBody(); opened(now.id, true); }
   } catch (e) { toast(e.message, true); }
 }
 function rewindBody() {
@@ -559,12 +595,12 @@ function rewindBody() {
 async function showRewind(taskId) {
   const box = document.getElementById(`rw-${taskId}`);
   if (!box) return;
-  if (S.rewind && S.rewind.task === taskId) { S.rewind = null; box.hidden = true; return; }
+  if (S.rewind && S.rewind.task === taskId) { S.rewind = null; return opened(box.id, false); }
   try {
     const cps = await api(`/tasks/${taskId}/checkpoints`);
     S.rewind = {task: taskId, cps, step: cps.length ? cps[cps.length - 1].step : null};
     const now = document.getElementById(`rw-${taskId}`);
-    if (now) { now.innerHTML = rewindBody(); now.hidden = false; }
+    if (now) { now.innerHTML = rewindBody(); opened(now.id, true); }
   } catch (e) { toast(e.message, true); }
 }
 async function doRewind(taskId, what) {
@@ -704,7 +740,7 @@ async function draft(taskId) {
   S.drafting.delete(taskId);
   await refreshThread(true); S.lastSide = ""; loadSide();
 }
-function showSendBack(taskId) { $("#back-" + taskId).hidden = false; $("#why-" + taskId).focus(); }
+function showSendBack(taskId) { opened("back-" + taskId, true); $("#why-" + taskId).focus(); }
 async function sign(taskId, planId) {
   if (S.unsafe) return toast(UNSAFE[S.unsafe], true);
   try {
@@ -768,7 +804,7 @@ async function openTaskAlone(taskId) {
   if (TERMINAL(it.status)) markSeen(taskId);
   if (S.focus !== taskId) { S.focus = taskId; S.lastSide = ""; loadSide(); }
   $("#convTitle").textContent = firstLine(it.goal);
-  drawItems(renderItem(it));
+  drawItems(renderItem(it)); tellEnds(taskId, [it]);
   S.traceTask = taskId; S.trace = null; loadTrace();
   updateRing(taskId); loadFiles(taskId, "");
   if (it.status === "running") openStream(taskId);
@@ -780,7 +816,7 @@ async function refreshLoose() {
   if (TERMINAL(it.status)) markSeen(taskId);
   const same = JSON.stringify(S.looseIt) === JSON.stringify(it);
   S.looseIt = it;
-  drawItems(renderItem(it));
+  drawItems(renderItem(it)); tellEnds(taskId, [it]);
   if (!same || S.ringFor !== taskId) updateRing(taskId);
   if (it.status === "running") openStream(taskId);
 }
@@ -870,13 +906,17 @@ async function toggleTool(taskId, key) {
     catch (e) { t.open = false; return toast(e.message, true); }
   }
   const box = $("#tools-" + taskId);
-  if (box) box.innerHTML = tr.tools.map(x => toolCard(x, taskId)).join("");
+  if (!box) return;
+  const at = box.contains(document.activeElement) && document.activeElement.dataset.args;
+  box.innerHTML = tr.tools.map(x => toolCard(x, taskId)).join("");
+  const same = at && [...box.querySelectorAll("button")].find(b => b.dataset.args === at);
+  if (same) same.focus({preventScroll: true});
 }
 function toolCard(t, taskId) {
   const res = t.ok === undefined ? `<span class="spin"></span>` : t.ok === null ? "no answer" : `${t.ok ? "done" : "failed"}, ${t.ms} ms`;
   const open = t.ok != null && t.key && taskId;
   return `<div class="tool ${t.ok === undefined ? "" : t.ok ? "ok" : "bad"}">
-    <span class="name">${open ? `<button class="quiet" data-action="toggleTool" ${args(taskId, t.key)}>${t.open ? "▾" : "▸"} ${esc(t.tool)}</button>` : esc(t.tool)}</span><span class="pv" title="${esc(t.preview)}">${esc(t.preview)}</span>
+    <span class="name">${open ? `<button class="quiet" data-action="toggleTool" ${args(taskId, t.key)} aria-expanded="${!!t.open}">${t.open ? "▾" : "▸"} ${esc(t.tool)}</button>` : esc(t.tool)}</span><span class="pv" title="${esc(t.preview)}">${esc(t.preview)}</span>
     <span class="res">${res}</span>${toolDetail(t)}</div>`;
 }
 function onEvent(taskId, name, d) {
@@ -1631,6 +1671,14 @@ function toggleSide() {
   try { localStorage.setItem("bucephalus-side", closed ? "closed" : "open"); } catch { /* per-viewer only */ }
 }
 function closeSideOnPhone() { $("#app").classList.remove("side-open"); }
+function sayPanels() {
+  const has = c => $("#app").classList.contains(c);
+  const open = {side: PHONE.matches ? has("side-open") : !has("side-closed"), files: !has("files-closed")};
+  for (const [id, on] of Object.entries(open)) $$(`[aria-controls="${id}"]`).forEach(b => b.setAttribute("aria-expanded", String(on)));
+}
+new MutationObserver(sayPanels).observe($("#app"), {attributeFilter: ["class"]});
+PHONE.addEventListener("change", sayPanels);
+sayPanels();
 function filesPage() { return S.pane === "files" && !$("#control").hidden; }
 const F = id => $("#" + id + (filesPage() ? "Pg" : ""));
 async function loadFiles(taskId, path) {
@@ -2295,7 +2343,7 @@ What to do, in the words a model reads.</textarea></label>
         become its name and when it applies. The file is read here in the browser; only its text is sent.</p>
       <label class="note"><input type="checkbox" id="kNoEval"> It was written without seeing any eval suite task.
         Leave this off if you are not sure: the gate then refuses its trials until you declare it.</label>
-      <label class="btn">Choose a skill file<input type="file" id="kFile" accept=".md,.markdown,.txt" hidden></label>`;
+      <label class="btn file-pick">Choose a skill file<input class="sr" type="file" id="kFile" accept=".md,.markdown,.txt"></label>`;
   },
   async suites() {
     return `<h3>Eval suites</h3><p class="lede">The tasks a skill is measured against. The gate needs
@@ -2387,7 +2435,7 @@ What to do, in the words a model reads.</textarea></label>
         <button class="btn" data-action="savePreset">Save what the composer uses now</button></div>
       <h4>Long files</h4><p class="note">How a file longer than the model can take at once reaches it. For new tasks;
       your config file is not changed.</p>
-      <label class="field"><select id="longFiles" data-change="longFiles">${d.long_files.choices.map(c =>
+      <label class="field"><select id="longFiles" data-change="longFiles" aria-label="Long files">${d.long_files.choices.map(c =>
         `<option value="${esc(c)}"${c === d.long_files.mode ? " selected" : ""}>${esc(LONG_FILES[c] || c)}</option>`).join("")}</select></label>
       <h4>Models</h4><table><tr><th>Name</th><th>Kind</th><th>Model</th><th>Trust</th><th class="r">Window</th></tr>
       ${d.backends.map(b => `<tr><td>${esc(b.name)}</td><td>${esc(b.kind)}</td><td><code>${esc(b.model)}</code></td>
@@ -2632,7 +2680,7 @@ async function viewSkill(id) {
   catch (e) { toast(e.message, true); }
 }
 let MODELS = null;
-async function loadModels() {
+async function loadModels(chosen) {
   const applied = S.presetBody;
   try { MODELS = await api("/models"); } catch { return; }
   if (S.preset && applied === S.presetBody && [[applied.executor_model, MODELS.executor], [applied.reviewer_model, MODELS.reviewer || MODELS.executor]]
@@ -2642,16 +2690,20 @@ async function loadModels() {
   const srv = MODELS.servers.find(s => s.endpoint === ex.endpoint);
   const names = ex.local && srv && srv.up ? srv.installed.map(m => m.name) : [];
   if (!names.includes(ex.model)) names.unshift(ex.model);
-  pick.innerHTML = names.map(n => `<option ${n === ex.model ? "selected" : ""}>${esc(n)}</option>`).join("");
-  pick.disabled = !ex.local || !(srv && srv.up);
-  pick.title = !ex.local ? "Not marked as a local model server: add model_server: ollama to this backend in the config, then restart" : srv && srv.up ? "The model the next task runs on"
-             : "The model server is not running; Run model starts it";
+  const html = names.map(n => `<option ${n === ex.model ? "selected" : ""}>${esc(n)}</option>`).join("");
+  if (chosen || document.activeElement !== pick) {   // drawing the list again closes it in the user's hands
+    if (pick._html !== html || pick.value !== ex.model) { pick._html = html; pick.innerHTML = html; }
+    pick.disabled = !ex.local || !(srv && srv.up);
+    pick.title = !ex.local ? "Not marked as a local model server: add model_server: ollama to this backend in the config, then restart" : srv && srv.up ? "The model the next task runs on"
+               : "The model server is not running; Run model starts it";
+  }
   btn.hidden = !ex.local || !srv || !srv.managed;
   const loaded = srv && srv.loaded.some(m => m.name === pick.value);
   btn.textContent = !srv || !srv.up ? "Start and run" : loaded ? "Running" : "Run model";
   btn.classList.toggle("on", !!loaded);
   btn.title = loaded ? "Loaded in memory and kept warm for 30 minutes" : "Load this model so the first step does not wait for it";
-  $("#modelWarn").textContent = ex.warning || ""; $("#modelWarn").hidden = !ex.warning;
+  const warn = $("#modelWarn");
+  if (warn.textContent !== (ex.warning || "")) { warn.hidden = !ex.warning; warn.textContent = ex.warning || ""; }
 }
 async function runModel() {
   const btn = $("#runModel"), model = $("#modelPick").value;
@@ -2664,7 +2716,7 @@ $("#modelPick").addEventListener("change", async e => {
   const model = e.target.value;
   try { const r = await post("/models/select", {model}); toast(r.warning || `New tasks run on ${model}.`, !!r.warning); }
   catch (err) { toast(err.message, true); }
-  loadModels();
+  loadModels(true);
 });
 const LONG_FILES = {
   pages: "In pages (default): one page at a time, the context stays small",
@@ -2684,6 +2736,7 @@ let SUITE = null;
 async function loadSuites() {
   let d;
   try { d = await api("/suites"); } catch (e) { return toast(e.message, true); }
+  if (!$("#minTrials")) return;
   $("#minTrials").textContent = d.min_paired_trials;
   $("#suiteRows").innerHTML = d.suites.length ? d.suites.map(s => {
     const pct = Math.min(100, Math.round(100 * s.n_tasks / d.min_paired_trials));
@@ -2816,6 +2869,7 @@ function renderPalette() {
   $("#palList").innerHTML = PAL.map((c, i) => `<li role="option" id="pal-${i}" aria-selected="${i === PAL_I}"
       data-pal="${i}">${esc(c[0])}</li>`).join("") || '<li class="empty">No command matches.</li>';
   $("#palInput").setAttribute("aria-activedescendant", PAL.length ? "pal-" + PAL_I : "");
+  if (PAL.length) $("#pal-" + PAL_I).scrollIntoView({block: "nearest"});
 }
 function runPalette(i) {
   const c = PAL[i]; if (!c) return;
@@ -2825,7 +2879,7 @@ function runPalette(i) {
 }
 $("#palInput").addEventListener("input", () => { PAL_I = 0; renderPalette(); });
 $("#palInput").addEventListener("keydown", e => {
-  if (e.key === "ArrowDown") { PAL_I = Math.min(PAL.length - 1, PAL_I + 1); renderPalette(); e.preventDefault(); }
+  if (e.key === "ArrowDown") { PAL_I = Math.max(0, Math.min(PAL.length - 1, PAL_I + 1)); renderPalette(); e.preventDefault(); }
   else if (e.key === "ArrowUp") { PAL_I = Math.max(0, PAL_I - 1); renderPalette(); e.preventDefault(); }
   else if (e.key === "Enter") { runPalette(PAL_I); e.preventDefault(); }
 });

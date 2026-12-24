@@ -13,7 +13,9 @@ import httpx
 
 from .. import proc
 from ..platform import current
+from ..github.notify import plain
 from ..keystore import scrubbed
+from .base import BackendError, Retryable, bare
 
 USER_PORT = 11434
 KEEP_ALIVE = "30m"
@@ -23,7 +25,8 @@ _starting = threading.Lock()
 
 
 class Refused(Exception):
-    pass
+    def __init__(self, msg: str):
+        super().__init__(bare(msg))
 
 
 USER_OWN = f"the Ollama on {USER_PORT} is the user's own; it is never started, loaded or called from here"
@@ -62,7 +65,7 @@ def is_up(endpoint: str) -> bool:
 
 
 def status(endpoint: str) -> dict:
-    out = {"endpoint": endpoint, "up": False, "installed": [], "loaded": [],
+    out = {"endpoint": bare(endpoint), "up": False, "installed": [], "loaded": [],
            "owned": endpoint in _owned, "managed": (urlparse(endpoint).port or USER_PORT) != USER_PORT}
     if not out["managed"]:
         return out
@@ -86,6 +89,26 @@ def window_warning(loaded: list[dict], model: str, configured: int) -> dict | No
             "warning": (f"The server holds {served} tokens of context for {model}; the config budgets {configured}. "
                         f"Past {served} it drops the start of the prompt without an error. "
                         "Start the server with OLLAMA_CONTEXT_LENGTH at least that large (ollama-serve.ps1 sets it).")}
+
+
+def shown_server(cfg) -> str | None:
+    server = server_of(cfg)
+    return server and bare(server)
+
+
+def remote_host(server: str, model: str) -> str:
+    # a cloud model can be copied to any name, so the server is asked: it names the other host in these fields
+    try:
+        r = httpx.post(f"{mine(server, 443 if urlparse(server).scheme == 'https' else 80)}/api/show", json={"model": model},
+                       timeout=15.0)
+        r.raise_for_status()
+        said = r.json()
+        return plain(said.get("remote_host") or said.get("remote_model") or "")
+    except (Refused, httpx.HTTPError, ValueError, AttributeError) as e:
+        status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else 0
+        again = isinstance(e, httpx.TransportError) or status == 429 or status >= 500
+        raise (Retryable if again else BackendError)(
+            f"only local models are allowed, and {server} did not say whether {model} runs on it: {e}") from e
 
 
 def installed(endpoint: str) -> list[str]:
@@ -134,7 +157,7 @@ def _launch(u, root: Path) -> subprocess.Popen:
 def run(endpoint: str, model: str, root: Path, num_ctx: int | None = None) -> dict:
     start_server(endpoint, root)
     if model not in installed(endpoint):
-        raise ValueError(f"{model} is not installed on {endpoint}; ollama pull it first")
+        raise ValueError(f"{model} is not installed on {bare(endpoint)}; ollama pull it first")
     t0 = time.monotonic()
     body = {"model": model, "prompt": "", "keep_alive": KEEP_ALIVE, **({"options": {"num_ctx": num_ctx}} if num_ctx else {})}
     for attempt in (1, 2):
@@ -144,7 +167,7 @@ def run(endpoint: str, model: str, root: Path, num_ctx: int | None = None) -> di
         except httpx.HTTPError:
             if attempt == 2:
                 raise
-    return {"model": model, "endpoint": endpoint, "loaded": True, "seconds": round(time.monotonic() - t0, 2),
+    return {"model": model, "endpoint": bare(endpoint), "loaded": True, "seconds": round(time.monotonic() - t0, 2),
             "context_length": next((m.get("context_length") for m in status(endpoint)["loaded"]
                                     if m["name"] == model), None)}
 

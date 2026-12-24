@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from ..assure.schema import refusal
+from ..kernel.db import transaction
 
 DEFAULT_OWNER = "local"
 
@@ -141,7 +142,6 @@ class UserStore:
             "VALUES (?,?,?,?,?,?)",
             (sid, name, self.owner, description, now, now),
         )
-        self.conn.commit()
         return Suite(id=sid, name=name, description=description, owner=self.owner)
 
     def list_suites(self) -> list[dict]:
@@ -239,7 +239,6 @@ class UserStore:
              int(t.catastrophic), t.position, now, now),
         )
         self.conn.execute("UPDATE suites SET updated_at=? WHERE id=?", (now, suite_id))
-        self.conn.commit()
         t.id = tid
         return t
 
@@ -271,9 +270,11 @@ class UserStore:
         bad = [f"{t.task_key}: {' '.join(problems)}" for t in tasks if (problems := validate_task(t))]
         if bad:  # all or nothing: a half-imported suite would be measured as if it were whole
             raise ValidationError("Nothing was imported. " + " | ".join(bad))
-        suite = self.get_suite_by_name(name) or self.create_suite(name, f"imported from {folder.name}")
-        for t in tasks:
-            self.upsert_task(suite.id, t)
+        with transaction(self.conn) as w:  # a commit inside create_suite or upsert_task would end it early
+            store = UserStore(w, self.owner)
+            suite = store.get_suite_by_name(name) or store.create_suite(name, f"imported from {folder.name}")
+            for t in tasks:
+                store.upsert_task(suite.id, t)
         return self.get_suite(suite.id)
 
     def get_active_policy(self) -> str | None:

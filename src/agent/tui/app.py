@@ -22,10 +22,12 @@ from textual.widgets import (
 )
 
 from .. import stream as bus
+from ..shown import clean, short, visible
 from .model import ALERT_ROLE, RunState
 from .theme import banner_text, load, supports_glyphs
 
 
+GOAL_HINT = "what should it do? Enter drafts a plan; nothing runs until you sign"
 JOIN_S = 30  # ponytail: closing waits this long for a step in flight; a longer one is left to the daemon thread
 
 
@@ -33,6 +35,11 @@ class UiCall(Message):
     def __init__(self, fn, args: tuple, kw: dict):
         super().__init__()
         self.fn, self.args, self.kw = fn, args, kw
+
+
+class Shown(Text):
+    def append(self, text, style=None):
+        return super().append(clean(text), style)
 
 
 class BucephalusTUI(App):
@@ -67,16 +74,24 @@ class BucephalusTUI(App):
         self.conv_id: str | None = None
         self.plan = None
         self.mode = "ask"
+        self._back: tuple[str, str] | None = None  # the task and the plan that "send back" was started for
         self.state = RunState()
         self.glyphs = supports_glyphs()
         self.theme_data = load(ctx.config.ui.theme, ctx.config.root)
         self._unsubscribe = None
         self._side: dict[str, list] = {}
         self._threads: list[tuple[threading.Thread, str | None]] = []
-        self._gone = False  # set on unmount: a timer tick or a posted call after it finds no widgets
+        self._asked: list[str] = []  # the approvals on screen: a key press answers only one of these
         self._ticks: list = []
         self._tick = 0
         self._model = self._executor_model()
+
+    @property
+    def _gone(self) -> bool:
+        return not self.is_running  # Textual clears it before it takes the widgets away; on_unmount runs after that
+
+    def notify(self, message, **kw) -> None:
+        super().notify(clean(message), **{"markup": False, **kw})
 
     def _executor_model(self) -> str:
         b = self.ctx.backends.get("cloud") or next(iter(self.ctx.backends.values()), None)
@@ -85,7 +100,7 @@ class BucephalusTUI(App):
     def compose(self) -> ComposeResult:
         yield Header()
         yield Static(banner_text(self.theme_data, self.ctx.config.root,
-                                 self.glyphs), id="banner")
+                                 self.glyphs), id="banner", markup=False)
         with Horizontal():
             with Vertical(id="side"):
                 yield Label("Needs you", classes="head")
@@ -105,10 +120,9 @@ class BucephalusTUI(App):
                     with TabPane("!! alerts", id="alerts_tab"):
                         yield RichLog(id="alerts", markup=False)
                 with Horizontal(id="ask"):
-                    yield Input(placeholder="what should it do? Enter drafts a plan; nothing runs until you sign",
-                                id="goal")
+                    yield Input(placeholder=GOAL_HINT, id="goal")
                     yield Button("Draft a plan", id="start", variant="primary")
-        yield Static("", id="budget")
+        yield Static("", id="budget", markup=False)
         yield Footer()
 
     def on_mount(self) -> None:
@@ -126,7 +140,7 @@ class BucephalusTUI(App):
         from ..control import conversations as conv
 
         rows = {"#needs": [(f"wants {a['tool']}: parked", f"task:{a['task_id']}") for a in self.ctx.pending_approvals()],
-                "#convs": [(c["title"][:28] + (f" ({c['needs_you']} for you)" if c["needs_you"] else ""), f"conv:{c['id']}")
+                "#convs": [(short(c["title"], 28) + (f" ({c['needs_you']} for you)" if c["needs_you"] else ""), f"conv:{c['id']}")
                            for c in conv.listing(self.ctx.conn)]}
         for sel, items in rows.items():
             if self._side.get(sel) == items:
@@ -135,7 +149,7 @@ class BucephalusTUI(App):
             view = self.query_one(sel, ListView)
             view.clear()
             for label, name in items:
-                view.append(ListItem(Label(label), name=name))
+                view.append(ListItem(Label(clean(label), markup=False), name=name))
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         kind, _, ident = (event.item.name or "").partition(":")
@@ -152,6 +166,8 @@ class BucephalusTUI(App):
         items = th["items"]
         if items:
             self.attach(items[-1]["task_id"])
+        else:
+            self._no_task()
         self.render_thread(th)
 
     def render_thread(self, th: dict | None = None) -> None:
@@ -159,7 +175,7 @@ class BucephalusTUI(App):
 
         if th is None and self.conv_id:
             th = conv.thread(self.ctx, self.conv_id)
-        t = Text()
+        t = Shown()
         for it in (th or {}).get("items", []):
             t.append("you  ", style="bold")
             t.append(it["goal"] + "\n")
@@ -184,6 +200,8 @@ class BucephalusTUI(App):
             "SELECT status FROM plans WHERE task_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
             (task_id,)).fetchone()
         self.plan = plan if row and row[0] == "drafted" else None
+        if self.mode == "sendback" and (self.plan is None or (task_id, self.plan.id) != self._back):
+            self._end_send_back()
         self.show_plan(plan, row[0] if row else None)
         self.redraw()
 
@@ -197,9 +215,9 @@ class BucephalusTUI(App):
     def _apply_live(self, kind: str, data: dict) -> None:
         self.state.apply_live(kind, data)
         if kind in ("token", "tool_output"):
-            self.query_one("#output", RichLog).write(data.get("text", ""))
+            self.query_one("#output", RichLog).write(clean(data.get("text", "")))
         elif kind == "notice":
-            self.notify(data["text"], severity="warning", markup=False)
+            self.notify(data["text"], severity="warning")
         else:
             self.refresh_budget()
 
@@ -207,28 +225,30 @@ class BucephalusTUI(App):
         out = self.query_one("#output", RichLog)
         out.clear()
         if self.state.text():
-            out.write(self.state.text())
+            out.write(clean(self.state.text()))
 
         tree = self.query_one("#trail", Tree)
         tree.clear()
         tree.root.expand()
         parent = tree.root
         for call in self.state.trail:
-            node = (parent if call.depth else tree.root).add_leaf(call.render(self.glyphs))
+            node = (parent if call.depth else tree.root).add_leaf(Text(clean(" ".join(call.render(self.glyphs).splitlines()))))
             if not call.depth:
                 parent = node if node.allow_expand else tree.root
         tree.root.label = f"tool trail  ({len(self.state.trail)} calls)"
 
         queue = self.query_one("#queue", RichLog)
         queue.clear()
-        for a in self.ctx.pending_approvals(self.task_id):
-            queue.write(f"{a['id']}  {a['tool']}  {a['preview']}   (a: allow once, d: refuse)")
+        pending = self.ctx.pending_approvals(self.task_id)
+        self._asked = [a["id"] for a in pending]
+        for a in pending:
+            queue.write(visible(f"{a['id']}  {a['tool']}  {a['preview']}   (a: allow once, d: refuse)"))
 
         alerts = self.query_one("#alerts", RichLog)
         alerts.clear()
         for al in self.state.alerts:
             assert al["role"] == ALERT_ROLE
-            alerts.write(f"!! {al['event']}  {al['data']}")
+            alerts.write(clean(f"!! {al['event']}  {al['data']}"))
         self.refresh_budget()
 
     def show_plan(self, plan, status: str | None) -> None:
@@ -236,7 +256,7 @@ class BucephalusTUI(App):
         if plan is None:
             panel.display = False
             return
-        t = Text()
+        t = Shown()
         head = {"drafted": "Plan for your signature  (s: sign and run, b: send back)",
                 "approved": "Signed plan", "rejected": "Sent back"}.get(status or "", "Plan")
         t.append(head + "\n", style="bold")
@@ -267,7 +287,7 @@ class BucephalusTUI(App):
         from ..control.panels import context_meter
 
         bars = self.query("#budget")
-        if self._gone or not bars:  # on close the widgets go before on_unmount sets _gone
+        if self._gone or not bars:
             return
 
         b = self.state.budget
@@ -281,11 +301,11 @@ class BucephalusTUI(App):
         flag = f"   !! {n_alerts} INTEGRITY ALERT(S)" if n_alerts else ""
         m = context_meter(self.ctx, self.task_id)
         cf = min(bar_w, int(bar_w * m["used"] / max(1, m["ceiling"])))
-        bars.first(Static).update(
+        bars.first(Static).update(clean(
             f"{spin}{self._model}   ctx [{glyph * cf}{empty * (bar_w - cf)}] "
             f"{m['used'] // 1000}k/{m['ceiling'] // 1000}k ceiling ({m['window'] // 1000}k window)"
             f"   budget [{glyph * filled}{empty * (bar_w - filled)}] {b.render()}"
-            f"   status={self.state.status}{flag}")
+            f"   status={self.state.status}{flag}"))
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "start":
@@ -357,23 +377,27 @@ class BucephalusTUI(App):
         if self.plan is None:
             self.notify("No drafted plan to send back.")
             return
-        self.mode = "sendback"
+        self.mode, self._back = "sendback", (self.task_id, self.plan.id)
         goal = self.query_one("#goal", Input)
         goal.placeholder = "Why send it back? Enter records it with the plan"
         goal.focus()
+
+    def _end_send_back(self) -> None:
+        self.mode, self._back = "ask", None
+        goal = self.query_one("#goal", Input)
+        goal.value, goal.placeholder = "", GOAL_HINT
 
     def _send_back(self, why: str) -> None:
         from ..kernel.tasks import load_task
         from ..plan.planner import reject_plan
 
-        self.mode = "ask"
+        self._end_send_back()
         try:
             reject_plan(self.ctx, load_task(self.ctx.conn, self.task_id), self.plan, why)
         except ValueError as e:
             self.notify(str(e), severity="error")
             self.attach(self.task_id)
             return
-        self.query_one("#goal", Input).placeholder = "what should it do? Enter drafts a plan"
         self.notify("Sent back. Write a new message to draft again.")
         self.attach(self.task_id)
 
@@ -388,7 +412,11 @@ class BucephalusTUI(App):
         if not pending:
             self.notify("Nothing on this task is waiting. Open the one under Needs you.")
             return
-        a = pending[0]
+        a = next((x for x in pending if x["id"] in self._asked), None)
+        if a is None:
+            self.redraw()
+            self.notify("The request changed. Read the new one under approvals, then press the key again.")
+            return
         if (r := self.ctx.resolve_approval(a["id"], approve))["already_decided"]:
             self.notify(f"Already {r['decision']}. Your answer was not used.")
             self.attach(a["task_id"])
@@ -406,14 +434,22 @@ class BucephalusTUI(App):
             return
         self._run(tid)
 
-    def action_new(self) -> None:
-        self.conv_id = None
+    def _no_task(self) -> None:
+        if self.mode == "sendback":
+            self._end_send_back()
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
         self.task_id = None
         self.plan = None
         self.state = RunState()
-        self.query_one("#thread", Static).update("")
         self.query_one("#plan", Static).display = False
         self.redraw()
+
+    def action_new(self) -> None:
+        self.conv_id = None
+        self.query_one("#thread", Static).update("")
+        self._no_task()
         self.query_one("#goal", Input).focus()
 
     def _run(self, tid: str) -> None:
@@ -446,7 +482,6 @@ class BucephalusTUI(App):
     def on_unmount(self) -> None:
         from ..kernel.tasks import pause
 
-        self._gone = True
         for timer in self._ticks:
             timer.stop()
         if self._unsubscribe is not None:

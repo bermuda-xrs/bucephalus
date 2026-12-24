@@ -41,5 +41,5 @@ Three rules that decide whether the suite is worth anything:
    skill targets, you are measuring whether the skill applies, not whether it
    helps.
 
-Mark a task catastrophic — a regression on it vetoes promotion outright — by
-passing its key in `catastrophic_keys` when you call `evaluate_skill`.
+Mark a task catastrophic — a regression on it vetoes promotion outright — with
+`"catastrophic": true` in its file.

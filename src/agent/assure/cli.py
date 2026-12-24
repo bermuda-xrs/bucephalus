@@ -36,8 +36,10 @@ def cmd_alerts(ctx, args, console) -> int:
         for c in ("task", "severity", "finding"):
             t.add_column(c, overflow="fold")
         for f in flags[:20]:
-            t.add_row(f["task_id"][:12], f["severity"], f["finding"][:80])
+            t.add_row(f["task_id"][:12], f["severity"], f["finding"])
         console.print(t)
+        if len(flags) > 20:
+            console.print(f"{len(flags) - 20} more")
 
     drops = recent_drops(ctx.conn, limit=10)
     if drops:

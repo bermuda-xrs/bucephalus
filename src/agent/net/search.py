@@ -6,6 +6,8 @@ from urllib.parse import parse_qs, quote_plus, urlparse
 
 import httpx
 
+from . import fetch
+from .pinned import Pinned
 from .politeness import USER_AGENT, wait_for_turn
 
 ENDPOINT = "https://html.duckduckgo.com/html/"
@@ -49,16 +51,21 @@ def search(query: str, limit: int = 5, *, client=None) -> list[dict]:
         raise SearchError("empty query", BAD_QUERY)
     limit = max(1, min(int(limit), MAX_RESULTS))
 
+    site = None
     try:
         wait_for_turn(ENDPOINT)
-        c = client or httpx
-        r = c.get(f"{ENDPOINT}?q={quote_plus(query)}", timeout=TIMEOUT_S,
-                  headers={"User-Agent": USER_AGENT}, follow_redirects=True)
+        site = Pinned(limit_s=fetch.TOTAL_S)
+        with httpx.Client(transport=site) as own:
+            r = (client or own).get(f"{ENDPOINT}?q={quote_plus(query)}", timeout=TIMEOUT_S,
+                                    headers={"User-Agent": USER_AGENT}, follow_redirects=True)
+        if site.spent:
+            raise httpx.ReadTimeout("the answer came too late")
         r.raise_for_status()
         body = r.text
     except Exception as e:  # noqa: BLE001
-        raise SearchError(f"search failed: {type(e).__name__}: {e}",
-                          TRANSPORT_FAILURE) from e
+        why = f"the search site took longer than {fetch.TOTAL_S:g} s, so it was given up" if site and site.spent else \
+            f"{type(e).__name__}: {e}"
+        raise SearchError(f"search failed: {why}", TRANSPORT_FAILURE) from e
 
     links = _RESULT_RX.findall(body)
     snippets = [_text(s) for s in _SNIPPET_RX.findall(body)]

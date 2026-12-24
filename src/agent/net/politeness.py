@@ -48,7 +48,7 @@ def _robots_for(url: str, timeout_s: float = 5.0):
     parser: object | None = None
     try:
         body = ""
-        with httpx.Client(transport=Pinned(), timeout=timeout_s, headers={"User-Agent": USER_AGENT},
+        with httpx.Client(transport=Pinned(limit_s=timeout_s), timeout=timeout_s, headers={"User-Agent": USER_AGENT},
                           follow_redirects=False) as c, c.stream("GET", f"{root}/robots.txt") as r:
             if r.status_code == 200:
                 for chunk in r.iter_text():
@@ -67,8 +67,8 @@ def _robots_for(url: str, timeout_s: float = 5.0):
     return parser
 
 
-def check_robots(url: str, user_agent: str = USER_AGENT) -> None:
-    rp = _robots_for(url)
+def check_robots(url: str, user_agent: str = USER_AGENT, timeout_s: float = 5.0) -> None:
+    rp = _robots_for(url, timeout_s)
     if rp is None:
         return
     if not rp.can_fetch(user_agent, url):  # type: ignore[attr-defined]

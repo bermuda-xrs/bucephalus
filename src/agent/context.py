@@ -119,6 +119,7 @@ class AgentContext:
         from .instrument.telemetry import abort_call, begin_call, complete_call
         from .models.base import PlanLimit, Retryable
         from .models.stall import used_by_failed
+        from .profiles import refuse_cloud_model
         from .tokens import count_tokens
 
         b = plan_limit.route(self, self.backends[backend] if isinstance(backend, str) else backend)
@@ -129,6 +130,7 @@ class AgentContext:
                          thinking=b.cfg.thinking, model=b.cfg.model, est_input_tokens=est, billing=b.cfg.billing)
         t0 = time.time()
         try:
+            refuse_cloud_model(self.config.profile, b.cfg)
             resp = b.complete(**kwargs)
         except BaseException as e:
             stopped = "interrupted" if isinstance(e, (KeyboardInterrupt, SystemExit)) else "error"
@@ -381,7 +383,7 @@ class AgentContext:
             else:
                 from .skills.retrieve import retrieve
 
-                chosen = retrieve(self, task.contract.goal)
+                chosen = retrieve(self, task.contract.goal, task_id=task.id)
                 self._record_frozen_skills(task.id, chosen, source="retrieved")
             self._frozen_skills[task.id] = chosen
         for s in chosen:

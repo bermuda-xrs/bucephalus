@@ -119,12 +119,12 @@ def _read_only_survey(ctx, task) -> str:
         if is_protected(str(scope), ctx.config.root, state):
             out.append(f"{scope}: protected state - not read (the gate refuses it too)")
         elif p.is_dir():
-            names = sorted(x.name for x in p.iterdir())[:80]
-            out.append(f"{scope}/ -> {', '.join(names)}")
+            names = sorted(x.name for x in p.iterdir())
+            out.append(f"{scope}/ -> {', '.join(names[:80])}" + (f"\n[and {len(names) - 80} more names]" if len(names) > 80 else ""))
         elif p.is_file():
             with p.open(encoding="utf-8", errors="replace") as fh:
-                head = fh.read(2000)
-            out.append(f"{scope}:\n{head}")
+                head = fh.read(2001)
+            out.append(f"{scope}:\n{head[:2000]}" + ("\n[cut here: the file goes on]" if len(head) > 2000 else ""))
         else:
             out.append(f"{scope}: does not exist yet")
     return "\n\n".join(out) or "(empty scope)"

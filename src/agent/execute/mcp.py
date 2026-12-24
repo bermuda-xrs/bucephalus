@@ -24,6 +24,7 @@ _TYPES = {"string", "number", "integer", "boolean", "array", "object", "null"}
 MAX_PAGES = 20
 MAX_TOOLS = 200
 MAX_ARGS = 100
+MAX_NESTED = 5
 MAX_LINE = 32_000_000
 MAX_FLOOD = 128_000_000
 MAX_WAITING = 1000
@@ -251,14 +252,18 @@ def _plain(v) -> bool:
     return isinstance(v, int) or (isinstance(v, float) and math.isfinite(v))
 
 
+def _value(v, unknown: dict, depth: int = 0) -> dict:
+    t = v.get("type") if isinstance(v, dict) else None
+    spec = {"type": t} if isinstance(t, str) and t in _TYPES else dict(unknown)
+    if isinstance(v, dict) and isinstance(v.get("enum"), list) and v["enum"] and all(_plain(e) for e in v["enum"]):
+        spec["enum"] = v["enum"][:50]
+    if t == "array":  # some model services refuse a list without "items"; an empty one says that anything may be in it
+        spec["items"] = _value(v.get("items"), {}, depth + 1) if depth < MAX_NESTED else {}
+    return spec
+
+
 def _schema(raw: dict) -> dict:
-    props = {}
-    for k, v in _props(raw).items():
-        t = v.get("type") if isinstance(v, dict) else None
-        spec = {"type": t if isinstance(t, str) and t in _TYPES else "string"}
-        if isinstance(v, dict) and isinstance(v.get("enum"), list) and v["enum"] and all(_plain(e) for e in v["enum"]):
-            spec["enum"] = v["enum"][:50]
-        props[_SAFE.sub("_", str(k))] = spec
+    props = {_SAFE.sub("_", str(k)): _value(v, {"type": "string"}) for k, v in _props(raw).items()}
     req = raw.get("required") if isinstance(raw, dict) else None
     return {"type": "object", "properties": props,
             "required": [r for r in (req if isinstance(req, list) else []) if r in props]}
@@ -307,7 +312,10 @@ def attach(ctx, task) -> None:
             tools = server.list_tools()
         except Exception as e:  # noqa: BLE001
             server.close()
-            ctx.log.append(task.id, "mcp.failed", {"server": name, "why": f"{type(e).__name__}: {e}"[:300]})
+            why = f"{type(e).__name__}: {e}"[:300]
+            ctx.log.append(task.id, "mcp.failed", {"server": name, "why": why})
+            notice(ctx, task.id, "mcp.trouble", {"server": name, "text": (
+                f"The MCP server {name} could not be used, so this task goes on without its tools: {why}")})
             continue
         ctx.mcp_servers.append(server)
         added, odd = 0, []

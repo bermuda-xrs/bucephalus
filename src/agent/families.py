@@ -45,7 +45,7 @@ def _spec(family, seed, goal, criterion, schema, fixtures, graders=None, version
     return {"key": key, "family": family, "seed": seed, "split": split_of(seed), "family_version": version,
             "goal": goal, "success_criterion": criterion, "output_schema": schema, "artifact_scope": ["work"],
             "fixtures": fixtures, "graders": graders or {},
-            "grader_dir": f"grading/{key}" if graders else None, "budget_usd": 0.0, "budget_seconds": 600}
+            "grader_dir": f"grading/{key}" if graders else None, "budget_seconds": 600}
 
 
 def needle(seed: int) -> dict:

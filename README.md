@@ -281,8 +281,15 @@ is not runnable. A skill written blind to the suite: `--add ... --drafted-from n
 
 **Both long runs are resumable.** They append each completed run to a
 `.partial.jsonl` ledger (noise floor) or to `skill_trials` (calibration), so a
-kill costs at most one task. `--resume` picks up where it stopped and refuses
-to blend results from a different suite, split, or profile.
+kill costs at most one task. For the noise floor, `--resume` picks up where it
+stopped and refuses to blend results from a different suite, split, or profile.
+For the calibration, run the same command again.
+
+**A skill version gets one set of trials.** Its first run fixes the tasks. A
+pair that has a result is never run again and no task can be added, so running
+it again does not add chances to pass; only pairs that never got a result (a
+crash, a plan limit) are completed, and there is no verdict before all of them
+have one. A changed skill is a new version and starts fresh.
 
 **Which conditions actually bind.** `min_discordant_pairs` is the real guard
 — McNemar reads only discordant pairs, and roughly 75-80% of disagreements

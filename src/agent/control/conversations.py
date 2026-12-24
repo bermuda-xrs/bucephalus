@@ -10,6 +10,7 @@ from ..kernel.events import EventLog
 from ..kernel.scope import run_root
 from ..kernel.tasks import create_task, load_task
 from ..kernel.types import Budget, TaskContract
+from ..shown import cut
 from ..who import who
 
 
@@ -245,9 +246,9 @@ def history(conn, task_id: str) -> tuple[str, int]:
     for tid, contract in reversed(rows):
         answer = conn.execute("SELECT content FROM artifacts WHERE task_id=? AND kind='answer' "
                               "ORDER BY created_at DESC, rowid DESC LIMIT 1", (tid,)).fetchone()
-        goal = json.loads(contract).get("goal", "")[:HISTORY_GOAL_CHARS]
-        said = answer[0][:HISTORY_ANSWER_CHARS] if answer else "(no answer)"
-        parts.append(f"Asked: {goal}\nAnswered: {said}")
+        goal = json.loads(contract).get("goal", "")
+        said = cut(answer[0], HISTORY_ANSWER_CHARS) if answer else "(no answer)"
+        parts.append(f"Asked: {cut(goal, HISTORY_GOAL_CHARS)}\nAnswered: {said}")
     if not parts:
         return "", 0
     return ("Earlier in this conversation (each request, then the answer given; "

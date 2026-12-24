@@ -20,7 +20,7 @@ def cmd_memory(ctx, args, console) -> int:
     try:
         return _memory(ctx, args, console)
     except RunLockBusy:
-        console.print(f"[red]refused:[/red] {BUSY}")
+        console.print(f"refused: {BUSY}", style="red")
         return 1
 
 
@@ -47,10 +47,10 @@ def _memory(ctx, args, console) -> int:
         try:
             fp = record_fingerprint(ctx.memory, ctx.memory.fingerprint(texts) if args.accept is True else args.accept)
         except MemoryChangedOutside as e:
-            console.print(f"[red]refused:[/red] {e}")
+            console.print(f"refused: {e}", style="red")
             return 1
         sync_memory(ctx.conn, ctx.memory)
-        console.print(f"[green]accepted[/green] (was {before}) {fp[:16]}")
+        console.print(f"accepted (was {before}) {fp[:16]}", style="green")
         return 0
 
     if args.consolidate:
@@ -59,10 +59,10 @@ def _memory(ctx, args, console) -> int:
             try:
                 out = ctx.memory.consolidate(tier)
             except MemoryChangedOutside as e:
-                console.print(f"[red]refused:[/red] {e}")
+                console.print(f"refused: {e}", style="red")
                 return 1
             except MemoryTooLarge as e:
-                console.print(f"[red]refused:[/red] {e}")
+                console.print(f"refused: {e}", style="red")
                 code = 1
                 continue
             sync_memory(ctx.conn, ctx.memory)
@@ -74,13 +74,13 @@ def _memory(ctx, args, console) -> int:
 
     texts = ctx.memory.texts()
     for tier in sorted(MemoryStore.FILES):
-        console.print(f"[bold]{tier}[/bold]  {len(parse_entries(texts[tier]))} entries, "
+        console.print(f"{tier}  {len(parse_entries(texts[tier]))} entries, "
                       f"{len(texts[tier])}/{ctx.memory.cap(tier)} chars")
         _print_lines(ctx, tier, texts[tier], console)
     if check_fingerprint(ctx.memory, texts) != INTACT:
         console.print("not accepted yet. To accept exactly what is shown here: bucephalus memory --accept "
                       f"{ctx.memory.fingerprint(texts)[:16]}")
-    console.print(f"[dim]{ctx.memory.root}[/dim]")
+    console.print(str(ctx.memory.root), style="dim")
     return 0
 
 

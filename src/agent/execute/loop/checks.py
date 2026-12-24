@@ -4,6 +4,7 @@ import json
 import re
 
 from ..evidence import schema_route, written_files
+from ...shown import cut
 
 
 MAX_VERIFY_CONTINUATIONS = 3
@@ -87,7 +88,7 @@ def _evaluated(ctx, task) -> bool:
 def _evaluate(ctx, task, backend, parsed, step: int) -> str | None:
     shown, diag = written_files(ctx, task)
     answer = parsed.payload if isinstance(parsed.payload, str) else json.dumps(parsed.payload)
-    tail = (f"<objective>{chr(10)}{task.contract.goal}{chr(10)}</objective>{chr(10)}<answer>{chr(10)}{answer[:2000]}"
+    tail = (f"<objective>{chr(10)}{task.contract.goal}{chr(10)}</objective>{chr(10)}<answer>{chr(10)}{cut(answer, 2000)}"
             f"{chr(10)}</answer>{chr(10)}<artifacts>{chr(10)}{(chr(10).join(shown) or 'none')}{chr(10)}</artifacts>"
             f"{chr(10)}<diagnostics>{chr(10)}{diag or 'none'}{chr(10)}</diagnostics>")
     backend = ctx.router.choose("evaluate", task)

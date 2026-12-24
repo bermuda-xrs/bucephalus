@@ -63,7 +63,7 @@ def finish_removals(config, conn) -> None:
     here = {p.name for name in FOLDERS if (parent := Path(config.resolve_state(name))).is_dir() for p in parent.iterdir()}
     if here:
         gone = {r[0] for r in conn.execute("SELECT task_id FROM task_tombstones WHERE task_id NOT IN (SELECT id FROM tasks)")}
-        _erase(config, [t for t in here & gone if TASK_ID.match(t)])
+        _erase(config, [t for t in here & gone if TASK_ID.fullmatch(t)])
 
 
 def remove_tasks(ctx, ids: list[str], conversation: str | None = None) -> dict:
@@ -71,7 +71,7 @@ def remove_tasks(ctx, ids: list[str], conversation: str | None = None) -> dict:
     ids = with_descendants(conn, ids)
     marks = ",".join("?" * len(ids))
     rows = dict(conn.execute(f"SELECT id, status FROM tasks WHERE id IN ({marks})", ids).fetchall())
-    if len(rows) != len(ids) or not all(TASK_ID.match(i) for i in ids):
+    if len(rows) != len(ids) or not all(TASK_ID.fullmatch(i) for i in ids):
         raise Refused(404, "no such task")
     live = [i for i in ids if rows[i] in LIVE]
     if live:

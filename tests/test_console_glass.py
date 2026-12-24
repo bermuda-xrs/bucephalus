@@ -116,6 +116,17 @@ def test_text_reads_on_glass_over_any_image(scheme):
     assert not low, f"{scheme}: below WCAG AA on glass: {low}"
 
 
+@pytest.mark.parametrize("scheme", ["dark", "light"])
+def test_field_edges_show_on_glass_over_any_image(scheme):
+    t, g = _palettes()[scheme], _root(scheme)
+    a, c, b = float(g["glass"].rstrip("%")) / 100, float(g["back-contrast"]), float(g["back-bright"])
+    for w in ((.5 - .5 * c) * b, min(1.0, (.5 + .5 * c) * b)):
+        for bg in ("ground", "panel", "raised"):
+            solid = _ratio(t["edge"], t[bg])
+            comp = "#" + "".join(f"{round((a * x + (1 - a) * w) * 255):02x}" for x in _hex(t[bg]))
+            assert min(solid, _ratio(t["edge"], comp)) >= 3, (scheme, bg, round(w, 2), solid, _ratio(t["edge"], comp))
+
+
 def test_the_integrity_colour_keeps_a_solid_surface():
     for sel in (r"\.integrity", r"\.integrity-row td"):
         body = " ".join(re.findall(sel + r"\s*\{([^}]*)\}", BARE))

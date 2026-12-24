@@ -157,6 +157,14 @@ def reopen(conn: sqlite3.Connection, log: EventLog, task: Task, note: str, budge
     return task
 
 
+SUPERSEDED = "superseded by steer"
+
+
+def superseded(conn: sqlite3.Connection, task_id: str) -> bool:
+    last = EventLog(conn).last(task_id, "task.status_changed")
+    return last is not None and last["payload"].get("reason") == SUPERSEDED
+
+
 def steer(conn: sqlite3.Connection, log: EventLog, task_id: str, correction: str) -> Task:
     with transaction(conn) as w:
         inner = EventLog(w)
@@ -165,5 +173,5 @@ def steer(conn: sqlite3.Connection, log: EventLog, task_id: str, correction: str
         contract = parent.contract.model_copy(update={"goal": parent.contract.goal + f"\n\n[steered] {correction}"})
         child = create_task(w, inner, contract, parent.budget.model_copy(), parent_id=task_id)
         if parent.status in OPEN:
-            set_status(w, inner, parent, TaskStatus.PAUSED, "superseded by steer")
+            set_status(w, inner, parent, TaskStatus.PAUSED, SUPERSEDED)
     return child

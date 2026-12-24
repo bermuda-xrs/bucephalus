@@ -4,9 +4,9 @@ import argparse
 import json
 import sys
 
-from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
+from rich.text import Text
 
 from . import evals, schedule, siwc
 from .assure import cli as assure_cli
@@ -24,10 +24,11 @@ from .kernel.tasks import create_task, load_task
 from .kernel.types import Budget, TaskContract
 from .memory import cli as memory_cli
 from .plan.planner import approve_plan, draft_plan, load_plan, reject_plan
+from .shown import short, visible
 from .skills import cli as skills_cli
 from .skills.cli import _parse_drafted_from
 from .tui import cli as tui_cli
-from .tui.theme import banner, load_theme
+from .tui.theme import PlainConsole, banner, load_theme
 from .who import who
 
 __all__ = ["_parse_drafted_from", "cmd_alerts", "cmd_serve"]
@@ -44,11 +45,11 @@ def cmd_new(ctx, args, console) -> int:
         seconds=args.seconds or ctx.config.limits.default_task_budget_seconds,
     )
     task = create_task(ctx.conn, ctx.log, contract, budget)
-    console.print(f"task [bold]{task.id}[/bold] created")
+    console.print(f"task {task.id} created")
     if not contract.artifact_scope:
-        console.print("[yellow]no --scope: this task may read or write no file "
+        console.print("no --scope: this task may read or write no file "
                       "(an empty scope permits nothing). Pass --scope work to "
-                      "declare one.[/]")
+                      "declare one.", style="yellow")
     console.print(f"next: bucephalus plan {task.id}")
     return 0
 
@@ -66,8 +67,8 @@ def cmd_plan(ctx, args, console) -> int:
     )
     if plan.open_questions:
         console.print(
-            f"[{theme['warning']}]answer the open questions before approving; "
-            f"that is what keeps this to two touches.[/]"
+            "answer the open questions before approving; that is what keeps this to two touches.",
+            style=theme["warning"],
         )
     console.print(f"approve: bucephalus approve {task.id} {plan.id}")
     return 0
@@ -77,12 +78,12 @@ def cmd_approve(ctx, args, console) -> int:
     task = load_task(ctx.conn, args.task_id)
     plan = load_plan(ctx, task.id)
     if plan is None:
-        console.print("[red]no plan drafted for this task[/red]")
+        console.print("no plan drafted for this task", style="red")
         return 1
     if args.plan_id and args.plan_id != plan.id:
         console.print(
-            f"[red]plan hash mismatch: you approved {args.plan_id[:12]}, "
-            f"current draft is {plan.id[:12]}[/red]"
+            f"plan hash mismatch: you approved {args.plan_id[:12]}, "
+            f"current draft is {plan.id[:12]}", style="red"
         )
         return 1
     try:
@@ -98,7 +99,7 @@ def cmd_reject(ctx, args, console) -> int:
     task = load_task(ctx.conn, args.task_id)
     plan = load_plan(ctx, task.id)
     if plan is None:
-        console.print("[red]no plan to reject[/red]")
+        console.print("no plan to reject", style="red")
         return 1
     try:
         reject_plan(ctx, task, plan, args.comment or "")
@@ -113,7 +114,7 @@ def cmd_run(ctx, args, console) -> int:
     theme = load_theme(ctx)
     task = load_task(ctx.conn, args.task_id)
     if ctx.config.autonomy.plan_required and ctx.approved_plan(task) is None:
-        console.print("[red]plan_required is on: approve a plan first[/red]")
+        console.print("plan_required is on: approve a plan first", style="red")
         return 1
 
     from .stream import subscribe
@@ -130,13 +131,13 @@ def cmd_run(ctx, args, console) -> int:
         console.print(result.reason, style=theme["warning"], markup=False)
         return 2
     for e in ctx.log.events(args.task_id, "model.window_short"):
-        console.print(f"[yellow]{e['payload']['warning']}[/yellow]")
+        console.print(e["payload"]["warning"], style="yellow")
 
     if result.status == "paused":
         console.print(
             Panel(
                 f"{result.reason}\napproval id: {result.approval_id}\nread it whole: bucephalus approvals\n"
-                f"decide with: bucephalus approvals --decide {result.approval_id} --yes",
+                f"decide with: bucephalus approvals --decide {result.approval_id} --yes (or --no)",
                 title="parked for you",
                 border_style=theme["warning"],
             )
@@ -164,13 +165,13 @@ def _fmt(value, spec: str) -> str:
 def _print_budget(ctx, console, task_id, theme) -> None:
     m = ctx.telemetry.metrics(task_id)
     console.print(
-        f"[{theme['muted']}]paid {m.paid_tokens:,} tok · free {m.free_tokens:,} tok · "
+        f"paid {m.paid_tokens:,} tok · free {m.free_tokens:,} tok · "
         f"${_fmt(m.cost_usd, '.4f')} · cache hit {_fmt(m.cache_hit_ratio, '.0%')} · "
-        f"{m.wall_ms/1000:.1f}s[/]"
+        f"{m.wall_ms/1000:.1f}s", style=theme["muted"]
     )
     alarm = ctx.telemetry.cache_alarm(task_id)
     if alarm:
-        console.print(f"[{theme['warning']}]cache alarm: {alarm}[/]")
+        console.print(f"cache alarm: {alarm}", style=theme["warning"])
 
 
 def _offer_pr(ctx, console, task_id: str) -> None:
@@ -191,21 +192,26 @@ def cmd_status(ctx, args, console) -> int:
     for tid, status in rows:
         task = load_task(ctx.conn, tid)
         m = ctx.telemetry.metrics(tid)
-        t.add_row(tid[:14], status, task.contract.goal[:48], f"${m.cost_usd:.4f}", str(m.n_calls),
+        t.add_row(tid[:14], status, short(task.contract.goal, 48), f"${m.cost_usd:.4f}", str(m.n_calls),
                   who(ctx, task)["requested_by"])
     console.print(t)
     for name, b in ctx.backends.items():
         if st := b.login():
-            console.print(f"{name}: signed in to {b.account} ({st['plan'] or 'plan unknown'})" if st["logged_in"]
-                          else f"[{theme['warning']}]{name}: not signed in to {b.account} - run `{b.login_command}`[/]")
+            if st["logged_in"]:
+                console.print(f"{name}: signed in to {b.account} ({st['plan'] or 'plan unknown'})")
+            else:
+                console.print(f"{name}: not signed in to {b.account} - run `{b.login_command}`", style=theme["warning"])
     pend = ctx.pending_approvals()
     if pend:
-        console.print(f"[{theme['warning']}]{len(pend)} approval(s) waiting — bucephalus approvals[/]")
+        console.print(f"{len(pend)} approval(s) waiting — bucephalus approvals", style=theme["warning"])
     return 0
 
 
 def cmd_approvals(ctx, args, console) -> int:
     theme = load_theme(ctx)
+    if args.decide and args.yes is None:
+        console.print(f"nothing was decided: add --yes to approve or --no to deny {args.decide}", style="red")
+        return 2
     if args.decide:
         out = ctx.resolve_approval(args.decide, approve=args.yes)
         said = f"already {out['decision']}; your answer was not used" if out["already_decided"] else \
@@ -220,7 +226,8 @@ def cmd_approvals(ctx, args, console) -> int:
     for c in ("id", "task", "tool", "preview", "why"):
         t.add_column(c, overflow="fold")
     for a in pend:
-        t.add_row(a["id"], a["task_id"][:12], a["tool"], a["preview"][:60], a["reason"][:40])
+        a.update({k: visible(a[k]) for k in ("tool", "preview", "reason")})  # hidden characters must be seen to be judged
+        t.add_row(a["id"], a["task_id"][:12], a["tool"], short(a["preview"], 60), short(a["reason"], 40))
     console.print(t)
     for a in pend:
         if len(a["preview"]) > 60 or len(a["reason"]) > 40:  # the table cut it
@@ -267,8 +274,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_status)
 
     a = sub.add_parser("approvals", help="list or decide pending approvals")
-    a.add_argument("--decide")
-    a.add_argument("--yes", action="store_true")
+    a.add_argument("--decide", metavar="ID", help="needs --yes or --no")
+    answer = a.add_mutually_exclusive_group()
+    answer.add_argument("--yes", action="store_true", default=None, help="with --decide: approve")
+    answer.add_argument("--no", dest="yes", action="store_false", default=None, help="with --decide: deny")
     a.set_defaults(fn=cmd_approvals)
 
     for register in (assure_cli.register, control_cli.register, tui_cli.register, memory_cli.register,
@@ -281,14 +290,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    console = Console()
+    console = PlainConsole()
     ctx = AgentContext.open(args.config)
     try:
         if args.cmd in ("status", "new"):
             banner(ctx, console)
         return args.fn(ctx, args, console)
     except Exception as e:  # noqa: BLE001
-        console.print(f"[bold red]{type(e).__name__}[/bold red]: {e}")
+        console.print(Text.assemble((type(e).__name__, "bold red"), f": {e}"))
         return 1
     finally:
         ctx.close()
