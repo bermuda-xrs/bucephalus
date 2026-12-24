@@ -1448,3 +1448,39 @@ def test_a_rewind_list_that_comes_late_does_not_stop_updates(console, ctx, hold)
             r.continue_()
     conversations.add_message(ctx, b, "asked elsewhere", ["work"], None, None)
     console.shows("asked elsewhere")
+
+
+def test_a_damaged_task_says_so_and_the_others_are_still_followed(console, ctx, monkeypatch):
+    from agent.control import conversations, events
+    from agent.kernel.integrity import IntegrityError
+
+    cid, bad = console.conversation("the damaged one", run=False)
+    good = conversations.add_message(ctx, cid, "the good one", ["work"], None, None)["task_id"]
+    for tid in (bad, good):
+        _plan(ctx, tid)
+        ctx.conn.execute("UPDATE plans SET status='approved' WHERE task_id=?", (tid,))
+        console.set(tid, "running")
+    real, say = events._follow, "the record is damaged and cannot be read"
+
+    class Log:
+        def __getattr__(self, name):
+            return getattr(ctx.log, name)
+
+        def events(self, task_id, *a, **k):
+            if task_id == bad:
+                raise IntegrityError(say)
+            return ctx.log.events(task_id, *a, **k)
+
+    class Ctx:
+        conn, log = ctx.conn, Log()
+
+    monkeypatch.setattr(events, "_follow", lambda c, *a: real(Ctx, *a))
+    console.open(conv=cid)
+    page = console.page
+    page.evaluate("S.damaged.size || document.querySelector('.earlier').setAttribute('open', '')")
+    console.until(f"document.querySelector('#t-{bad}').textContent.includes({json.dumps(say)})")
+    assert say not in page.locator(f"#t-{good}").inner_text()
+    ctx.log.append(good, "tool.intent", {"tool": "read_file", "key": "k", "preview": "p"})
+    console.until(f"document.querySelector('#tools-{good}').textContent.includes('read_file')")
+    page.evaluate("refreshThread()")
+    assert not page.evaluate(f"S.streams.has('{bad}')")

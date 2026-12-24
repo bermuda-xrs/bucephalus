@@ -20,7 +20,7 @@ let RETURN_FOCUS = null;           // where focus goes back when a dialog closes
 const S = {conv: null, thread: null, loose: null, archived: false, streams: new Map(), polled: 0, trails: new Map(),
            drafting: new Set(), answers: new Map(), filesTask: null, filesPath: "", pane: "memory",
            lastSide: "", rewind: null, changes: null, callsLoaded: new Set(), toldRetries: new Set(), traceTask: null, trace: null, traceSel: null,
-           run: null, focus: null, unsafe: "unknown", typed: new Map(), nav: 0, sending: false, found: [], foundSig: "[]", ended: null};
+           run: null, focus: null, unsafe: "unknown", typed: new Map(), nav: 0, sending: false, found: [], foundSig: "[]", ended: null, damaged: new Map()};
 
 function toast(msg, bad) {
   const t = $("#toast"); t.textContent = msg; t.className = "show" + (bad ? " bad" : "");
@@ -480,6 +480,7 @@ function renderItem(it) {
       ${S.conv ? `<button class="link" data-action="branchConversation" ${args(S.conv, it.task_id)}
         title="Move what follows into a new conversation that still sees the exchanges up to here">Cut here</button>` : ""}</div>
     ${findingsCard(it.task_id)}
+    ${S.damaged.has(it.task_id) ? `<p class="caveat">This task cannot be followed live: ${esc(S.damaged.get(it.task_id))}</p>` : ""}
     ${stateCard(it)}
     ${(it.approvals || []).map(g => approvalCard(g, it)).join("")}
   </article>`;
@@ -900,7 +901,7 @@ async function openLooseList() {
 
 function closeStreams() { S.streams.clear(); clearTimeout(S.followSoon); if (S.live) S.live.abort(); S.live = null; }
 function openStream(taskId) {
-  if (S.streams.has(taskId)) return;
+  if (S.streams.has(taskId) || S.damaged.has(taskId)) return;
   S.streams.set(taskId, -1);
   S.trails.set(taskId, {tools: [], live: "", waiting: false, step: null});   // the replay rebuilds it
   S.drawn = null;
@@ -984,6 +985,7 @@ function toolCard(t, taskId) {
     <span class="res">${res}</span>${toolDetail(t)}</div>`;
 }
 function onEvent(taskId, name, d) {
+  if (name === "task.damaged") { S.damaged.set(taskId, d.detail); return redraw(); }
   const tr = trail(taskId);
   const live = $("#live-" + taskId), pre = $("#pre-" + taskId), tools = $("#tools-" + taskId);
   const redrawTools = () => { if (tools) tools.innerHTML = tr.tools.map(x => toolCard(x, taskId)).join(""); };

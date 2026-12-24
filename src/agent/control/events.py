@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from typing import Iterator
 
+from ..kernel.integrity import IntegrityError
+
 CLIENT_EVENTS = {
     "plan.drafted": "plan.drafted",
     "plan.approved": "plan.approved",
@@ -60,7 +62,13 @@ def _follow(ctx, since: dict[str, int], live: bool, idle_timeout_s: float) -> It
     last, ended = dict(since), set()
 
     def news(tid: str, replay: bool = False) -> Iterator[tuple[str, dict]]:
-        for e in ctx.log.events(tid, since_seq=last[tid]):
+        try:
+            found = ctx.log.events(tid, since_seq=last[tid])
+        except IntegrityError as e:
+            ended.add(tid)
+            yield tid, {"event": "task.damaged", "seq": None, "data": {"detail": str(e)}}
+            return
+        for e in found:
             last[tid] = e["seq"]
             ce = to_client_event(e)
             if ce and ce["event"] not in ALERT_EVENTS:
@@ -102,6 +110,8 @@ def _follow(ctx, since: dict[str, int], live: bool, idle_timeout_s: float) -> It
                 if tid not in last or tid in ended:
                     continue
                 yield from news(tid)
+                if tid in ended:
+                    continue
                 yield tid, {"event": f"live.{kind}", "seq": None, "data": data}  # not in the record, so there is no number to go on from
             if time.monotonic() - quiet_since >= idle_timeout_s:
                 quiet_since = time.monotonic()

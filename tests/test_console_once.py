@@ -11,6 +11,8 @@ from agent.control.events import stream_events, stream_many
 from agent.control.server import create_app
 from agent.control.server.shared import _runs
 from agent.execute.loop import run_task
+from agent.kernel.events import EventLog
+from agent.kernel.integrity import IntegrityError
 from agent.kernel.tasks import create_task, load_task, set_status, steer
 from agent.kernel.types import Budget, TaskContract, TaskStatus
 from agent.plan.planner import approve_plan
@@ -261,3 +263,59 @@ def test_the_stream_of_many_names_the_task_and_the_place_to_go_on_from(ctx, foll
     _more(ctx, followed)
     again = [_fields(b)["event"] for b in stream_many(ctx, {tid: int(seq)}, idle_timeout_s=0.2) if "event: " in b]
     assert again == ["tool.returned", "task.status", "stream.end"]
+
+
+# ---- D13: one damaged record
+
+SAYS = "the record of {} is damaged and cannot be read; `bucephalus verify` shows where"
+
+
+@pytest.fixture
+def damage(monkeypatch):
+    bad, real = set(), EventLog._read
+
+    def read(self, task_id, *a, **k):
+        if task_id in bad:
+            raise IntegrityError(SAYS.format(task_id))
+        return real(self, task_id, *a, **k)
+
+    monkeypatch.setattr(EventLog, "_read", read)
+    return bad.add
+
+
+def test_the_overview_opens_beside_a_record_that_is_not_json(ctx, api, task):
+    ctx.log.append(task.id, "model.called", {"purpose": "plan"})
+    ctx.log.append(task.id, "model.called", {"purpose": "step"})
+    ctx.conn.execute("INSERT INTO events(task_id, seq, type, payload_json, prev_hash, hash, created_at) "
+                     "VALUES (?, 900, 'model.called', '{broken', 'x', 'y', 0)", (task.id,))
+    r = api.get("/graph/overview")
+    assert r.status_code == 200, r.text
+    assert [(t["id"], t["steps"]) for t in r.json()["tasks"]] == [(task.id, 2)]
+
+
+@pytest.mark.parametrize("path", ["/tasks/{}/trace", "/tasks/{}/calls", "/metrics/{}", "/tasks/{}/diff", "/tasks/{}/call?key=k"])
+def test_a_route_of_a_damaged_task_says_so(ctx, api, followed, damage, path):
+    damage(followed.id)
+    r = api.get(path.format(followed.id))
+    assert (r.status_code, r.json()["detail"]) == (409, SAYS.format(followed.id)), r.text
+    assert "X-Running" not in r.headers and r.headers["X-Frame-Options"] == "DENY"
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_damaged_task_leaves_the_stream_of_the_others_open(ctx, followed, damage, late):
+    other = create_task(ctx.conn, ctx.log, TaskContract(goal="g", artifact_scope=["work"]), Budget(usd=1.0, seconds=60))
+    set_status(ctx.conn, ctx.log, other, TaskStatus.RUNNING)
+    if not late:
+        damage(followed.id)
+    seen, paused = [], False
+    for block in stream_many(ctx, {followed.id: -1, other.id: -1}, idle_timeout_s=0.2):
+        if block.startswith(":"):
+            if not paused:
+                damage(followed.id)
+                _more(ctx, other)
+            paused = True
+            continue
+        b = _fields(block)
+        seen.append((b["id"].split(":")[0], b["event"], json.loads(b["data"])))
+    assert [(e, d) for t, e, d in seen if t == followed.id][-2:] == [("task.damaged", {"detail": SAYS.format(followed.id)}), ("stream.end", {})]
+    assert [e for t, e, _ in seen if t == other.id][-3:] == ["tool.returned", "task.status", "stream.end"]
