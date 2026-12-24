@@ -49,7 +49,13 @@ def test_a_record_removed_from_the_end_is_found_at_the_next_poll(ctx, task, chec
 OLDER = "WHERE task_id=? AND seq=5"
 
 
-@pytest.mark.parametrize("how", ["UPDATE events SET payload_json='{}' " + OLDER, "DELETE FROM events " + OLDER])
+COLUMNS = "task_id, seq, type, payload_json, prev_hash, hash, created_at"
+SWAPPED = "task_id, seq, type, '{}', prev_hash, hash, created_at FROM events "
+
+
+@pytest.mark.parametrize("how", ["UPDATE events SET payload_json='{}' " + OLDER, "DELETE FROM events " + OLDER,
+                                 f"INSERT OR REPLACE INTO events({COLUMNS}) SELECT {SWAPPED}" + OLDER,
+                                 f"REPLACE INTO events(id, {COLUMNS}) SELECT id, {SWAPPED}" + OLDER])
 @pytest.mark.parametrize("own", [True, False])
 def test_a_change_in_an_older_record_is_found_at_the_next_poll(ctx, task, checked, how, own):
     conn = ctx.conn if own else sqlite3.connect(ctx.config.resolve_state(ctx.config.db_path), isolation_level=None)
@@ -63,12 +69,26 @@ def test_a_change_made_after_the_counter_was_taken_away_is_found_too(ctx, task, 
     assert "chain break" in critical(panels.integrity_findings(ctx))[0]["detail"]
 
 
-def test_a_change_that_hides_from_the_counter_is_found_by_the_integrity_page_and_the_next_full_reading(ctx, task, checked, monkeypatch):
+@pytest.mark.parametrize("back", ["DELETE FROM event_edits", "UPDATE event_edits SET n = 0", "UPDATE event_edits SET id = 2",
+                                  "INSERT OR REPLACE INTO event_edits(id, n) VALUES (1, 0)"])
+def test_the_counter_cannot_be_turned_back(ctx, task, checked, back):
     ctx.conn.execute("UPDATE events SET payload_json='{}' " + OLDER, (task.id,))
-    ctx.conn.execute("DELETE FROM event_edits")
-    assert critical(panels.integrity(ctx)["findings"])
-    ctx._integrity_sweep = (*ctx._integrity_sweep[:1], [], 0.0, *ctx._integrity_sweep[3:])
+    try:
+        ctx.conn.execute(back)
+    except sqlite3.DatabaseError:
+        pass
+    assert ctx.conn.execute("SELECT id, n FROM event_edits").fetchall() == [(1, 1)]
+    assert "chain break" in critical(panels.integrity_findings(ctx))[0]["detail"]
+
+
+def test_a_change_that_leaves_no_trace_is_found_by_the_integrity_page_and_the_next_full_reading(ctx, task, checked):
+    was = ctx.conn.execute("PRAGMA schema_version").fetchone()[0]
+    ctx.conn.execute("DROP TRIGGER trg_event_edited")
+    ctx.conn.execute("UPDATE events SET payload_json='{}' " + OLDER, (task.id,))
+    ctx.conn.execute(f"PRAGMA schema_version = {was}")
+    ctx._integrity_sweep = (*ctx._integrity_sweep[:2], 0.0, *ctx._integrity_sweep[3:])
     assert critical(panels.integrity_findings(ctx))
+    assert critical(panels.integrity(ctx)["findings"])
 
 
 def test_a_long_history_is_read_again_less_often(ctx, task, monkeypatch):
@@ -78,4 +98,4 @@ def test_a_long_history_is_read_again_less_often(ctx, task, monkeypatch):
     monkeypatch.setattr(panels, "SWEEP_MAX_AGE_S", 0.0)
     began = time.monotonic()
     panels.integrity_findings(ctx)
-    assert ctx._integrity_sweep[2] - began >= 0.2 / panels.SWEEP_SHARE
+    assert ctx._integrity_sweep[2] - began >= 0.18 / panels.SWEEP_SHARE  # a sleep can end a little early on Windows

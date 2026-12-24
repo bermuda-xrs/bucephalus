@@ -40,19 +40,38 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id, seq);
 CREATE INDEX IF NOT EXISTS idx_events_type ON events(task_id, type);
 
--- Records are only added. This counts every change or removal of one, by any program, so that the console reads all of
--- them again at its next check instead of only the new ones.
+-- Records are only added. This counts every change, removal or replacement of one, by any program, so that the console
+-- reads all of them again at its next check instead of only the new ones. The count only goes up.
 CREATE TABLE IF NOT EXISTS event_edits (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     n  INTEGER NOT NULL
 );
+INSERT OR IGNORE INTO event_edits(id, n) VALUES (1, 0);
 CREATE TRIGGER IF NOT EXISTS trg_event_edited AFTER UPDATE ON events
 BEGIN
-    INSERT INTO event_edits(id, n) VALUES (1, 1) ON CONFLICT(id) DO UPDATE SET n = n + 1;
+    UPDATE event_edits SET n = n + 1;
 END;
 CREATE TRIGGER IF NOT EXISTS trg_event_removed AFTER DELETE ON events
 BEGIN
-    INSERT INTO event_edits(id, n) VALUES (1, 1) ON CONFLICT(id) DO UPDATE SET n = n + 1;
+    UPDATE event_edits SET n = n + 1;
+END;
+-- REPLACE takes the old row away without the trigger for a removal
+CREATE TRIGGER IF NOT EXISTS trg_event_replaced BEFORE INSERT ON events
+WHEN EXISTS (SELECT 1 FROM events WHERE (task_id = NEW.task_id AND seq = NEW.seq) OR id = NEW.id)
+BEGIN
+    UPDATE event_edits SET n = n + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_event_edits_up BEFORE UPDATE ON event_edits WHEN NEW.n <= OLD.n OR NEW.id <> OLD.id
+BEGIN
+    SELECT RAISE(ABORT, 'the count of changed records only goes up');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_event_edits_kept BEFORE DELETE ON event_edits
+BEGIN
+    SELECT RAISE(ABORT, 'the count of changed records is kept');
+END;
+CREATE TRIGGER IF NOT EXISTS trg_event_edits_once BEFORE INSERT ON event_edits WHEN EXISTS (SELECT 1 FROM event_edits)
+BEGIN
+    SELECT RAISE(IGNORE);
 END;
 
 CREATE TABLE IF NOT EXISTS artifacts (
