@@ -21,9 +21,9 @@ def fd_names() -> None:
     return None
 
 
-def _run(*argv: str) -> str:
+def _run(*argv: str, env: dict | None = None) -> str:
     return subprocess.run(list(argv), capture_output=True, text=True,
-                          timeout=10, check=True).stdout
+                          timeout=10, check=True, env=env).stdout
 
 
 def parse_ps_table(text: str) -> list[tuple[int, int, str]]:
@@ -141,7 +141,8 @@ def group_members(pgid: int) -> list[int]:
 
 
 def process_start_time(pid: int) -> int | None:
-    return parse_lstart(_run("ps", "-o", "lstart=", "-p", str(pid)))
+    # ps writes the day and month names in the language of the Mac; unread, kill_tree would leave the children running
+    return parse_lstart(_run("ps", "-o", "lstart=", "-p", str(pid), env={**os.environ, "LC_ALL": "C"}))
 
 
 def process_memory_bytes(pid: int, field: str = "WorkingSetSize") -> int | None:

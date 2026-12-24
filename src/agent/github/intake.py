@@ -55,7 +55,7 @@ def _norm(name: str, lst: str) -> str:
     if lst not in LISTS:
         raise ValueError(f"the list is one of {', '.join(LISTS)}")
     name = name.strip().lower()
-    if not (REPO if lst == "repo" else LOGIN).match(name):
+    if not (REPO if lst == "repo" else LOGIN).fullmatch(name):
         raise ValueError(f"{name!r} is not a GitHub {'owner/repo' if lst == 'repo' else 'login'}")
     return name
 
@@ -281,7 +281,7 @@ def start_kept(ctx, client, hurry: bool = False) -> list[dict]:
 
 
 def handle(ctx, client, event: str, delivery: str, payload: dict, at: float | None = None, kept: bool = False) -> dict:
-    if not DELIVERY.match(delivery or ""):
+    if not DELIVERY.fullmatch(delivery or ""):
         return {"action": "dropped", "why": "bad delivery id"}
     if not kept and _seen(ctx, delivery):
         return {"action": "duplicate"}
@@ -312,7 +312,7 @@ def _handle(ctx, client, event: str, delivery: str, payload: dict, key: str | No
     actor = _login(payload.get("sender"))
     if repo not in listed(ctx.conn, "repo"):
         return _drop(ctx, actor, "repo not allowlisted", payload)
-    if not LOGIN.match(actor):
+    if not LOGIN.fullmatch(actor):
         return _drop(ctx, actor, "no valid actor", payload)
     c = classify(event, payload, cfg)
     bot = {cfg.bot.lower(), f"{cfg.bot.lower()}[bot]"} if cfg.bot else set()

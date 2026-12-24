@@ -383,8 +383,8 @@
       "type": null,
       "choices": null,
       "required": false,
-      "help": null,
-      "metavar": null,
+      "help": "needs --yes or --no",
+      "metavar": "ID",
       "kind": "_StoreAction"
      },
      {
@@ -394,13 +394,28 @@
       "dest": "yes",
       "nargs": 0,
       "const": true,
-      "default": false,
+      "default": null,
       "type": null,
       "choices": null,
       "required": false,
-      "help": null,
+      "help": "with --decide: approve",
       "metavar": null,
       "kind": "_StoreTrueAction"
+     },
+     {
+      "flags": [
+       "--no"
+      ],
+      "dest": "yes",
+      "nargs": 0,
+      "const": false,
+      "default": null,
+      "type": null,
+      "choices": null,
+      "required": false,
+      "help": "with --decide: deny",
+      "metavar": null,
+      "kind": "_StoreFalseAction"
      }
     ],
     "commands": {}

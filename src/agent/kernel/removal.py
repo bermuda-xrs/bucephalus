@@ -39,7 +39,7 @@ def remove_tasks(ctx, ids: list[str]) -> dict:
     ids = with_descendants(conn, ids)
     marks = ",".join("?" * len(ids))
     rows = dict(conn.execute(f"SELECT id, status FROM tasks WHERE id IN ({marks})", ids).fetchall())
-    if len(rows) != len(ids) or not all(TASK_ID.match(i) for i in ids):
+    if len(rows) != len(ids) or not all(TASK_ID.fullmatch(i) for i in ids):
         raise Refused(404, "no such task")
     live = [i for i in ids if rows[i] in LIVE]
     if live:

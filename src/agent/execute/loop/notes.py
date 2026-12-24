@@ -5,6 +5,7 @@ import re
 
 from ...kernel.types import Taint, join_taint
 from ...ledger.entries import LedgerEntry
+from ...shown import cut
 from ..evidence import WRITERS
 from ..tools.spec import say
 from .checks import _named, _unread_pages
@@ -83,7 +84,7 @@ def _update_progress(ctx, task, entries: list, step: int) -> None:
         if bucket is not None and path not in bucket:
             bucket.append(path)
     unread = _unread_pages(ctx, task)
-    lines = [PROGRESS_HEAD, f"- objective: {task.contract.goal[:240]}",
+    lines = [PROGRESS_HEAD, f"- objective: {cut(task.contract.goal, 240)}",
              f"- steps used: {step + 1} of {ctx.config.limits.max_steps}",
              "- files read: " + (", ".join(read) or "none"), "- files written: " + (", ".join(written) or "none")]
     if unread:

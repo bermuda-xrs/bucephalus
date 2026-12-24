@@ -162,6 +162,9 @@ def test_start_time_is_readable_for_our_own_process():
 def test_a_recycled_parent_pid_does_not_shield_an_orphan(monkeypatch):
     import agent.proc as proc
 
+    # these numbers are made up, and a real program can have them
+    monkeypatch.setattr(proc._platform, "adopted", lambda pid, ppid: False)
+
     monkeypatch.setattr(proc, "process_table",
                         lambda: [(4242, 99, "llama-server.exe"),
                                  (99, 1, "unrelated.exe")])
@@ -173,6 +176,9 @@ def test_a_recycled_parent_pid_does_not_shield_an_orphan(monkeypatch):
 
 def test_a_real_parent_shields_its_child(monkeypatch):
     import agent.proc as proc
+
+    # these numbers are made up, and a real program can have them
+    monkeypatch.setattr(proc._platform, "adopted", lambda pid, ppid: False)
 
     monkeypatch.setattr(proc, "process_table",
                         lambda: [(4242, 99, "llama-server.exe"),

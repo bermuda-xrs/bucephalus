@@ -301,7 +301,7 @@ def test_approvals_decide_is_final(cli):
     c.commit()
     c.close()
     cli("approvals", "--decide", "a_twice", "--yes")
-    cli("approvals", "--decide", "a_twice")
+    cli("approvals", "--decide", "a_twice", "--no")
     c = cli.conn()
     status = c.execute("SELECT status FROM approvals WHERE id=?",
                        ("a_twice",)).fetchone()[0]
