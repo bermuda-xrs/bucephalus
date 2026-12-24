@@ -76,7 +76,7 @@ def still_waits(ctx, payload: dict) -> bool:
     from ..kernel.tasks import load_task
     from . import intake
 
-    m = intake.TASK_BRANCH.match(str(intake._facts(payload)["branch"]))
+    m = intake.TASK_BRANCH.fullmatch(str(intake._facts(payload)["branch"]))
     if not m or ctx.conn.execute("SELECT 1 FROM tasks WHERE id=? AND origin=?", (m.group(1), GITHUB)).fetchone() is None:
         return False
     return _waits(ctx, load_task(ctx.conn, m.group(1))) is not None
