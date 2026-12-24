@@ -10,6 +10,7 @@ from typing import Any
 
 from ..assure.schema import refusal
 from ..kernel.db import transaction
+from ..shown import short
 
 DEFAULT_OWNER = "local"
 
@@ -251,11 +252,20 @@ class UserStore:
 
     def import_suite_from_dir(self, name: str, folder: str | Path) -> Suite:
         folder = Path(folder)
-        if not folder.is_dir():
-            raise ValidationError(f"{folder} is not a directory.")
+        try:
+            found = folder.is_dir()
+        except (OSError, ValueError):  # Linux and macOS raise for a name that is too long
+            found = False
+        if not found:
+            raise ValidationError(f"{short(str(folder), 200)} is not a directory.")
         tasks = []
         for p in sorted(folder.glob("*.json")):
-            spec = json.loads(p.read_text(encoding="utf-8"))
+            try:
+                spec = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError, RecursionError) as e:
+                raise ValidationError(f"Nothing was imported. {p.name} could not be read as JSON: {type(e).__name__}.") from None
+            if not isinstance(spec, dict):
+                raise ValidationError(f"Nothing was imported. {p.name} does not hold one task.")
             tasks.append(SuiteTask(
                 task_key=spec.get("key", p.stem),
                 goal=spec.get("goal", ""),

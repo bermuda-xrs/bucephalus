@@ -181,13 +181,14 @@ uvicorn agent.control.asgi:app --host 127.0.0.1 --port 8901
 
 Verified working: `POST /tasks` creates, `GET /tasks/{id}` returns state and
 budget, `/metrics/{id}` returns telemetry, and `/alerts` stays separate from
-`/approvals`. **One worker only** — the hash chain assumes a single writer,
-and the lock protecting it is process-wide.
+`/approvals`. **One worker only** — which tasks are running,
+and the lock that keeps a model switch away from a starting run, are known to one process. The hash chain itself
+takes writers from several processes.
 
 ## The console
 
 `serve` prints a link to a web console on 127.0.0.1. The bearer token lives in your config folder, outside the
-project, and every route needs it (as `Authorization: Bearer`, `X-Bucephalus-Token` or `?token=`) except `/health`,
+project, and every route needs it (as `Authorization: Bearer` or `X-Bucephalus-Token`; never in the address, where it could be logged) except `/health`,
 the page and its scripts and styles when asked from this computer, and the webhook route below. It is black and white: panes of smoked glass over a
 bare black background, or one you set in Settings (PNG, JPEG or WebP, kept on this computer); the background bends under the
 pointer, and holds still if your system asks for reduced motion. The rail on the left puts what needs you first (plans
@@ -195,8 +196,10 @@ to sign, approvals, then runs you haven't looked at since they ended), then ever
 page, and the trace or the files open beside it when you ask. The other pages are in three menus at the foot of the
 rail (Workspace, Settings, System) and in the palette (Ctrl+K).
 
-- **Workspace:** conversations whose follow-ups see the earlier exchanges (delete one for good from Sessions; the
-  integrity record keeps only a note of the removal; Cut here on any exchange starts a branch that still sees
+- **Workspace:** conversations whose follow-ups see the earlier exchanges (delete one for good from Sessions:
+  its tasks go with their steps, answers, plans, approvals, notices, cached summaries, boards and file checkpoints; what
+  stays is a note of the removal in the integrity record, the cost figures, backups you made before, and what the tasks
+  wrote in your workspace, to memory, to the outbox or as skills; Cut here on any exchange starts a branch that still sees
   what came before it, and Merge folds two conversations into one, both also in the Graph), a plan card you sign before anything runs, Pause
   and Resume, approvals that park inline, Markdown answers, export, pinning, bulk archive of idle conversations, and
   a file explorer per task in Files (a folder tree, tabs, line numbers and syntax colour, Open in Cursor; a new

@@ -129,3 +129,37 @@ def test_a_junction_out_of_the_workspace_is_not_followed(world):
     r = _get(client, tid, "work/gj/t1/verify.py")
     assert r.status_code == 403 and SECRET not in r.text
     assert _put(client, tid, "work/gj/t1/new.py").status_code == 403
+
+
+def test_one_broken_link_does_not_hide_the_rest_of_a_folder(world, monkeypatch):
+    client, tid, root, *_ = world
+    try:
+        os.symlink(root / "work" / "gone.txt", root / "work" / "broken")
+    except (OSError, NotImplementedError):  # no symlinks here: a file that disappears while the folder is read fails the same way
+        (root / "work" / "broken").write_text("x", encoding="utf-8")
+        real = Path.stat
+
+        def stat(self, **kw):
+            if self.name == "broken":
+                raise FileNotFoundError(2, "gone", str(self))
+            return real(self, **kw)
+
+        monkeypatch.setattr(Path, "stat", stat)
+    r = _get(client, tid, "work")
+    assert r.status_code == 200, r.text
+    entries = {e["name"]: e for e in r.json()["entries"]}
+    assert {"a.txt", "sub", "broken"} <= set(entries) and entries["broken"]["bytes"] is None
+    assert entries["a.txt"]["bytes"] == 6
+
+
+def test_a_junction_to_a_missing_folder_does_not_hide_the_rest_of_a_folder(world):
+    from conftest import make_dir_link
+
+    client, tid, root, *_ = world
+    (root / "work" / "target").mkdir()
+    if not make_dir_link(root / "work" / "lost", root / "work" / "target"):
+        pytest.skip("no links here")
+    (root / "work" / "target").rmdir()
+    r = _get(client, tid, "work")
+    assert r.status_code == 200, r.text
+    assert {"a.txt", "sub", "lost"} <= {e["name"] for e in r.json()["entries"]}

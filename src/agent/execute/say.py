@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 
-from ..kernel.tasks import load_task
-from ..kernel.types import Taint, TaskStatus
+from ..kernel.tasks import OPEN, load_task
+from ..kernel.types import Taint
 from ..ledger.entries import LedgerEntry
 
 MAX_LEN = 4000
-OPEN = (TaskStatus.PENDING, TaskStatus.RUNNING, TaskStatus.PAUSED)
 
 
 class SayError(RuntimeError):

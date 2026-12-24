@@ -7,23 +7,24 @@ from pathlib import Path
 
 
 def memory(ctx) -> dict:
-    from ..memory.store import MemoryStore, check_fingerprint
+    from ..memory.store import MemoryStore, check_fingerprint, parse_entries
 
     m = ctx.memory
+    texts = m.texts()  # read once: the fingerprint must be the one of the text on the page
     tiers = []
     for tier in sorted(MemoryStore.FILES):
         tiers.append({"tier": tier, "file": MemoryStore.FILES[tier][0],
-                      "chars": len(m.read_raw(tier)), "cap": m.cap(tier),
+                      "chars": len(texts[tier]), "cap": m.cap(tier),
                       "entries": [{"taint": e.taint.value, "text": e.text}
-                                  for e in m.entries(tier)], "other": m.other_lines(tier)})
-    return {"root": str(m.root), "blessing": check_fingerprint(m), "tiers": tiers}
+                                  for e in parse_entries(texts[tier])], "other": m.other_lines(tier, texts[tier])})
+    return {"root": str(m.root), "blessing": check_fingerprint(m, texts), "fingerprint": m.fingerprint(texts), "tiers": tiers}
 
 
-def accept_memory(ctx) -> dict:
+def accept_memory(ctx, shown: str) -> dict:
     from ..memory.store import check_fingerprint, record_fingerprint
 
     before = check_fingerprint(ctx.memory)
-    fp = record_fingerprint(ctx.memory)
+    fp = record_fingerprint(ctx.memory, shown)
     return {"before": before, "blessing": check_fingerprint(ctx.memory), "fingerprint": fp}
 
 
@@ -57,9 +58,10 @@ def channels(ctx) -> dict:
 
 
 SWEEP_MAX_AGE_S = 30.0
+SWEEP_SHARE = 0.01  # reading every record again takes at most this share of the time
 
 
-def integrity_findings(ctx) -> list[dict]:
+def integrity_findings(ctx, again: bool = False) -> list[dict]:
     import hashlib
 
     from ..kernel.integrity import verify_all, verify_memory
@@ -70,11 +72,17 @@ def integrity_findings(ctx) -> list[dict]:
         anchor_id = None
     key = (ctx.conn.execute("PRAGMA data_version").fetchone()[0],
            ctx.conn.total_changes, anchor_id)
+    # a record that was changed or removed, or a trigger that was taken away, calls for a full reading at once
+    edits = (ctx.conn.execute("SELECT n FROM event_edits").fetchone(), ctx.conn.execute("PRAGMA schema_version").fetchone()[0])
     cached = getattr(ctx, "_integrity_sweep", None)
     now = time.monotonic()
-    if cached is None or cached[0] != key or now - cached[2] > SWEEP_MAX_AGE_S:
-        cached = (key, verify_all(ctx.conn, ctx.log, ctx.anchor), now)
-        ctx._integrity_sweep = cached
+    if again or cached is None or now >= cached[2] or edits != cached[4]:
+        seen = {}
+        findings = verify_all(ctx.conn, ctx.log, ctx.anchor, seen=seen)
+        due = time.monotonic() + max(SWEEP_MAX_AGE_S, (time.monotonic() - now) / SWEEP_SHARE)
+        cached = ctx._integrity_sweep = (key, findings, due, seen, edits)
+    elif cached[0] != key:  # between two full readings, only the records that are new
+        cached = ctx._integrity_sweep = (key, verify_all(ctx.conn, ctx.log, ctx.anchor, seen=cached[3]), *cached[2:])
     mem = verify_memory(ctx.memory) if ctx.memory is not None else None
     return ([mem] if mem else []) + list(cached[1])
 
@@ -82,7 +90,7 @@ def integrity_findings(ctx) -> list[dict]:
 def integrity(ctx) -> dict:
     anchor = Path(ctx.anchor.path)
     lines = anchor.read_text(encoding="utf-8").splitlines() if anchor.exists() else []
-    return {"findings": integrity_findings(ctx),
+    return {"findings": integrity_findings(ctx, again=True),
             "anchor": {"path": str(anchor), "entries": len(lines),
                        "last_written": anchor.stat().st_mtime if anchor.exists() else None},
             "tasks": ctx.conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]}

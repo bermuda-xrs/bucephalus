@@ -129,6 +129,27 @@ def test_cache_does_not_launder_taint(ctx):
     assert hit2 is True
 
 
+@pytest.mark.parametrize("other", ["If X:\n    delete A\nkeep b", "if x:\n    delete a\nkeep b", "If X:\n    delete A\n    keep B"])
+def test_texts_that_differ_in_capitals_or_indentation_have_their_own_summary(ctx, other):
+    first = "If X:\n    delete A\nkeep B"
+    cached_op(ctx.conn, "summarize", first, Taint.UNTRUSTED, lambda: "of the first")
+    assert cached_op(ctx.conn, "summarize", other, Taint.UNTRUSTED, lambda: "of the other") == ("of the other", False)
+    assert cached_op(ctx.conn, "summarize", first, Taint.UNTRUSTED, lambda: "again") == ("of the first", True)
+
+
+def test_a_summary_of_another_model_is_not_served(ctx, task, monkeypatch):
+    from agent.execute.loop.observe import condense_observation
+
+    ctx.config.compress_observations_over_tokens = 5
+    local = ctx.backends["local"]
+    monkeypatch.setattr(ctx.router, "choose", lambda *a: local)
+    ask = lambda: condense_observation(ctx, task, "a long output " * 40, Taint.UNTRUSTED, "a1")[0]  # noqa: E731
+    local.queue("by the first model", "by the second model")
+    assert "by the first model" in ask() and "by the first model" in ask()
+    local.cfg.model = "another"
+    assert "by the second model" in ask()
+
+
 def test_the_mock_cache_has_an_opinion_about_the_bytes(ctx):
     b = ctx.backends["cloud"]
     first = b.complete("PREFIX-A", "t1").usage

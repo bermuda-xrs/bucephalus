@@ -6,22 +6,24 @@ import time
 
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 
 from ... import retries
 from ...assure.monitor import flags as monitor_flags
 from ...cost import BudgetStop, spend_view, spent_usd
 from ...execute.loop import not_started, run_task
 from ...github.pr import pr_state
-from ...kernel.tasks import create_task, set_status
+from ...kernel.tasks import create_task, pause
 from ...kernel.types import Budget, TaskContract, TaskStatus
 from ...plan.board import is_board
 from ...plan.planner import approve_plan, draft_plan, load_plan, reject_plan
+from ...runlock import RunLockBusy, task_lock
 from ..events import stream_events, stream_many
 from .shared import _runs, _runs_lock, task_or_404
 
 
 RETRY_NEWS_S = 60
+ELSEWHERE = "This task is already running in another program, so it was not started here."
 
 
 class CreateTask(BaseModel):
@@ -29,7 +31,7 @@ class CreateTask(BaseModel):
     success_criterion: str = "always_pass"
     artifact_scope: list[str] = Field(default_factory=list)
     output_schema: dict = Field(default_factory=dict)
-    budget_usd: float | None = None
+    budget_usd: FiniteFloat | None = None
     budget_seconds: int | None = None
 
 
@@ -167,7 +169,10 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(409, f"This task already used its {again.limit} retries. Raise limits.max_retries to allow more.")
 
         if not background:
-            result = run_task(ctx, task_id)
+            try:
+                result = run_task(ctx, task_id)
+            except RunLockBusy:
+                raise HTTPException(409, ELSEWHERE) from None
             return {
                 "task_id": result.task_id, "status": result.status,
                 "answer": result.answer, "steps": result.steps,
@@ -177,10 +182,16 @@ def register(app: FastAPI, ctx) -> None:
         with _runs_lock:
             if _runs.get(task_id) and _runs[task_id].is_alive():
                 raise HTTPException(409, "this task is already running")
+            try:
+                task_lock(ctx, task_id).acquire().release()
+            except RunLockBusy:
+                raise HTTPException(409, ELSEWHERE) from None
 
             def _work() -> None:
                 try:
                     run_task(ctx, task_id)
+                except RunLockBusy:
+                    pass  # another program took it a moment ago, and its record is the true one
                 except Exception as e:  # noqa: BLE001
                     ctx.log.append(task_id, "task.status_changed",
                                    {"status": "failed", "reason": f"{type(e).__name__}: {e}"})
@@ -210,10 +221,12 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.post("/tasks/{task_id}/pause")
     def post_pause(task_id: str) -> dict:
-        task = task_or_404(ctx, task_id)
-        if task.status == TaskStatus.DONE:
+        task_or_404(ctx, task_id)
+        status = pause(ctx.conn, task_id)
+        if status == TaskStatus.PENDING:
+            raise HTTPException(409, "This task has not started, so there is nothing to pause yet.")
+        if status != TaskStatus.PAUSED:
             raise HTTPException(409, "This task is finished, so there is nothing to pause.")
-        set_status(ctx.conn, ctx.log, task, TaskStatus.PAUSED, "human requested")
         return {"task_id": task_id, "status": "paused"}
 
     @app.post("/tasks/{task_id}/pr")

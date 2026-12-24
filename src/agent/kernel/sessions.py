@@ -5,7 +5,8 @@ import sqlite3
 import time
 import uuid
 
-from .events import sha256_hex
+from .db import transaction
+from .events import EventLog, sha256_hex
 
 _COLS = ("id, task_id, parent_id, status, opened_reason, seed_artifact, "
          "memory_json, created_at, closed_at")
@@ -32,29 +33,29 @@ def open_session(conn: sqlite3.Connection, log, task_id: str, memory: dict,
                  seed_artifact: str | None = None,
                  detail: dict | None = None) -> str:
     sid = "s_" + uuid.uuid4().hex[:16]
-    conn.execute(
-        f"""INSERT INTO sessions({_COLS})
-            VALUES (?,?,?,?,?,?,?,?,NULL)""",
-        (sid, task_id, parent_id, "open", reason, seed_artifact,
-         json.dumps(memory, sort_keys=True), time.time()))
-    conn.commit()
-    log.append(task_id, "session.opened", {
-        "session_id": sid, "parent_id": parent_id, "reason": reason,
-        "seed_artifact": seed_artifact, "memory_sha256": _sha(memory),
-        **(detail or {})})
+    with transaction(conn) as w:
+        w.execute(
+            f"""INSERT INTO sessions({_COLS})
+                VALUES (?,?,?,?,?,?,?,?,NULL)""",
+            (sid, task_id, parent_id, "open", reason, seed_artifact,
+             json.dumps(memory, sort_keys=True), time.time()))
+        EventLog(w).append(task_id, "session.opened", {
+            "session_id": sid, "parent_id": parent_id, "reason": reason,
+            "seed_artifact": seed_artifact, "memory_sha256": _sha(memory),
+            **(detail or {})})
     return sid
 
 
 def close(conn: sqlite3.Connection, log, session_id: str, reason: str) -> None:
-    r = conn.execute("SELECT task_id, status FROM sessions WHERE id=?",
-                     (session_id,)).fetchone()
-    if r is None or r[1] != "open":
-        return
-    conn.execute("UPDATE sessions SET status='closed', closed_at=? WHERE id=?",
-                 (time.time(), session_id))
-    conn.commit()
-    log.append(r[0], "session.closed", {"session_id": session_id,
-                                        "reason": reason})
+    with transaction(conn) as w:
+        r = w.execute("SELECT task_id, status FROM sessions WHERE id=?",
+                      (session_id,)).fetchone()
+        if r is None or r[1] != "open":
+            return
+        w.execute("UPDATE sessions SET status='closed', closed_at=? WHERE id=?",
+                  (time.time(), session_id))
+        EventLog(w).append(r[0], "session.closed", {"session_id": session_id,
+                                                    "reason": reason})
 
 
 def lineage(conn: sqlite3.Connection, session_id: str) -> list[str]:

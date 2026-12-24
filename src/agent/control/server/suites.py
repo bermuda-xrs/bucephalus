@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 
 from ...userdata.store import SuiteTask, ValidationError
 
@@ -21,7 +21,7 @@ class TaskIn(BaseModel):
     output_schema: dict = Field(default_factory=dict)
     artifact_scope: list[str] = Field(default_factory=lambda: ["work"])
     fixtures: dict[str, str] = Field(default_factory=dict)
-    budget_usd: float | None = None
+    budget_usd: FiniteFloat | None = None
     budget_seconds: int | None = None
     catastrophic: bool = False
 

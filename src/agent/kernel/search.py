@@ -6,7 +6,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 
-from .db import transaction
+from .db import immediately, transaction
 from .events import EventLog
 from .types import Taint
 
@@ -36,6 +36,7 @@ SKILL_INDEX_TAINT = (
     "WHEN 'untrusted' THEN 'untrusted' ELSE 'trusted' END")
 
 _WORD = re.compile(r"\w{3,}")
+_SHORT = re.compile(r"\b\w{1,2}\b")
 _STOP = frozenset(
     "the and for with that this from into your you are was were will not but "
     "have has had can should would when what which who how why all any use "
@@ -68,6 +69,12 @@ def _unavailable(e: sqlite3.OperationalError) -> SearchUnavailable | None:
 def any_of(text: str) -> str:
     terms = {w.lower() for w in _WORD.findall(text or "")} - _STOP
     return " OR ".join(f'"{t}"' for t in sorted(terms))
+
+
+def left_out(text: str) -> str:
+    words = [w.lower() for w in _WORD.findall(text or "")]
+    parts = (("too short", _SHORT.findall((text or "").lower())), ("too common", [w for w in words if w in _STOP]))
+    return "; ".join(f"{why} to search for: {', '.join(dict.fromkeys(ws))}" for why, ws in parts if ws)
 
 
 # ponytail: BM25 over FTS5 only; add embeddings when a measured miss rate on real queries justifies them.
@@ -103,18 +110,28 @@ def find(conn: sqlite3.Connection, query: str, layers=None, limit: int = DEFAULT
     return out[offset:offset + limit]
 
 
+MEMORY_ROWS = "rowid < 0"  # the index has no other way to reach one layer without reading every row
+
+
 def sync_memory(conn: sqlite3.Connection, store) -> None:
     from ..memory.store import INTACT, check_fingerprint, parse_entries
 
-    with transaction(conn) as w:  # the files are read inside it, so the last sync to commit saw the newest text
+    def wanted() -> list[tuple]:
         texts = store.texts()
         accepted = check_fingerprint(store, texts) == INTACT
-        w.execute("DELETE FROM search_index WHERE layer = 'memory'")
+        rows = [(e.text, fname, f"{tier}:{i}", (e.taint if accepted else Taint.UNTRUSTED).value)
+                for tier, (fname, _) in store.FILES.items() for i, e in enumerate(parse_entries(texts[tier]))]
+        return [(-n, *row) for n, row in enumerate(rows, 1)]
+
+    if wanted() == conn.execute(
+            f"SELECT rowid, body, source, ref, taint FROM search_index WHERE {MEMORY_ROWS} ORDER BY rowid DESC").fetchall():
+        return
+    with transaction(conn) as w:  # the files are read inside it, so the last sync to commit saw the newest text
+        w.execute(f"DELETE FROM search_index WHERE {MEMORY_ROWS}")
         w.executemany(
-            """INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
-               VALUES (?,?,?,'','memory',?,?,'memory')""",
-            [(e.text, fname, f"{tier}:{i}", time.time(), (e.taint if accepted else Taint.UNTRUSTED).value)
-             for tier, (fname, _) in store.FILES.items() for i, e in enumerate(parse_entries(texts[tier]))])
+            """INSERT INTO search_index(rowid, body, source, ref, taint, created_at, task_id, kind, layer)
+               VALUES (?,?,?,?,?,?,'','memory','memory')""",
+            [(*row, time.time()) for row in wanted()])
 
 
 def _session_of(conn: sqlite3.Connection, task_id: str) -> str:
@@ -126,55 +143,54 @@ def _session_of(conn: sqlite3.Connection, task_id: str) -> str:
 
 
 def rebuild(conn: sqlite3.Connection) -> int:
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        conn.execute("DELETE FROM search_index WHERE layer IS NOT 'memory'")
-        conn.execute(
-            f"""INSERT INTO search_index(body, source, ref, task_id, kind, created_at, layer)
-               SELECT {CONTRACT_INDEX_BODY}, 'contract', id, id, 'contract',
-                      created_at, 'history'
-               FROM tasks ORDER BY created_at, rowid"""
-        )
-        placeholders = ",".join("?" * len(INDEXED_ARTIFACT_KINDS))
-        conn.execute(
-            f"""INSERT INTO search_index(body, source, ref, task_id, kind, created_at, layer)
-                SELECT content, 'artifact', id, task_id, kind, created_at, 'history'
-                FROM artifacts WHERE kind IN ({placeholders})
-                ORDER BY created_at, rowid""",
-            INDEXED_ARTIFACT_KINDS,
-        )
-        conn.execute(
-            f"""INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
-                SELECT content, 'ledger', id, task_id, kind, created_at, taint, 'ledger'
-                FROM artifacts WHERE kind IN ({",".join("?" * len(LEDGER_KINDS))})
-                ORDER BY created_at, rowid""",
-            LEDGER_KINDS,
-        )
-        conn.executemany(
-            "INSERT INTO search_index(body, source, ref, task_id, kind, created_at, layer) "
-            "VALUES (?, 'action', ?, ?, 'action', ?, 'history')",
-            [(body, f"{tid}:action", tid, at) for body, tid, at in EventLog(conn).select(
-                "substr(coalesce(json_extract(payload_json, '$.tool'), '') || ' ' || "
-                "coalesce(json_extract(payload_json, '$.preview'), ''), 1, 400), task_id, created_at",
-                "WHERE type = 'tool.intent' ORDER BY id")],
-        )
-        conn.execute(
-            f"""INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
-                SELECT {SKILL_INDEX_BODY}, 'skill', id, '', 'skill', created_at, {SKILL_INDEX_TAINT}, 'skill'
-                FROM skills WHERE status = 'promoted' ORDER BY created_at, rowid"""
-        )
-        conn.execute(
-            """INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
-               SELECT signature || char(10) || description,
-                      coalesce(json_extract(provenance_json, '$[0].url'), 'task ' || task_id),
-                      id, '', 'arsenal', created_at, taint, 'arsenal'
-               FROM arsenal ORDER BY created_at, rowid"""
-        )
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
+    with immediately(conn):
+        refill(conn)
     return conn.execute("SELECT COUNT(*) FROM search_index").fetchone()[0]
+
+
+def refill(conn: sqlite3.Connection) -> None:
+    conn.execute("DELETE FROM search_index WHERE layer IS NOT 'memory'")
+    conn.execute(
+        f"""INSERT INTO search_index(body, source, ref, task_id, kind, created_at, layer)
+           SELECT {CONTRACT_INDEX_BODY}, 'contract', id, id, 'contract',
+                  created_at, 'history'
+           FROM tasks ORDER BY created_at, rowid"""
+    )
+    placeholders = ",".join("?" * len(INDEXED_ARTIFACT_KINDS))
+    conn.execute(
+        f"""INSERT INTO search_index(body, source, ref, task_id, kind, created_at, layer)
+            SELECT content, 'artifact', id, task_id, kind, created_at, 'history'
+            FROM artifacts WHERE kind IN ({placeholders})
+            ORDER BY created_at, rowid""",
+        INDEXED_ARTIFACT_KINDS,
+    )
+    conn.execute(
+        f"""INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
+            SELECT content, 'ledger', id, task_id, kind, created_at, taint, 'ledger'
+            FROM artifacts WHERE kind IN ({",".join("?" * len(LEDGER_KINDS))})
+            ORDER BY created_at, rowid""",
+        LEDGER_KINDS,
+    )
+    conn.executemany(
+        "INSERT INTO search_index(body, source, ref, task_id, kind, created_at, layer) "
+        "VALUES (?, 'action', ?, ?, 'action', ?, 'history')",
+        [(body, f"{tid}:action", tid, at) for body, tid, at in EventLog(conn).select(
+            "substr(coalesce(json_extract(payload_json, '$.tool'), '') || ' ' || "
+            "coalesce(json_extract(payload_json, '$.preview'), ''), 1, 400), task_id, created_at",
+            "WHERE type = 'tool.intent' ORDER BY id")],
+    )
+    conn.execute(
+        f"""INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
+            SELECT {SKILL_INDEX_BODY}, 'skill', id, '', 'skill', created_at, {SKILL_INDEX_TAINT}, 'skill'
+            FROM skills WHERE status = 'promoted' ORDER BY created_at, rowid"""
+    )
+    conn.execute(
+        """INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
+           SELECT signature || char(10) || description,
+                  coalesce(json_extract(provenance_json, '$[0].url'), 'task ' || task_id),
+                  id, '', 'arsenal', created_at, taint, 'arsenal'
+           FROM arsenal ORDER BY created_at, rowid"""
+    )
 
 
 def verify(conn: sqlite3.Connection) -> dict:

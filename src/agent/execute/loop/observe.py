@@ -53,7 +53,7 @@ def condense_observation(ctx, task, text: str, taint: Taint, aid: str) -> tuple[
     prefix = QUARANTINE_PREFIX if quarantined else COMPRESS_PREFIX
     question = f"What in this output bears on: {task.contract.goal}"
 
-    op = f"condense:{'quarantine' if quarantined else 'compress'}:{question}"
+    op = f"condense:{'quarantine' if quarantined else 'compress'}:{backend.name}:{backend.cfg.model}:{question}"
 
     def _summarize() -> dict:
         resp = ctx.call_model(

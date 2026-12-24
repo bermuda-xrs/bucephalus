@@ -480,17 +480,15 @@ class BucephalusTUI(App):
         t.start()
 
     def on_unmount(self) -> None:
-        from ..kernel.tasks import load_task, set_status
-        from ..kernel.types import TaskStatus
+        from ..kernel.tasks import pause
 
         for timer in self._ticks:
             timer.stop()
         if self._unsubscribe is not None:
             self._unsubscribe()
         for t, tid in self._threads:
-            if tid and t.is_alive() and load_task(self.ctx.conn, tid).status == TaskStatus.RUNNING:
-                set_status(self.ctx.conn, self.ctx.log, load_task(self.ctx.conn, tid), TaskStatus.PAUSED,
-                           "human requested")
+            if tid and t.is_alive():
+                pause(self.ctx.conn, tid)
         for t, _ in self._threads:
             t.join(JOIN_S)  # the caller closes the database next; a write still in flight would crash it
 

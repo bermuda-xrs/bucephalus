@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..assure.schema import refusal
+from ..kernel.db import transaction
+from ..kernel.events import EventLog
 from ..kernel.types import Budget, Taint, TaskContract, TaskStatus
 from ..security.exposure import child_policy
 
@@ -160,21 +162,20 @@ def _open_child(ctx, parent_task, subtask_plan: SubtaskPlan, child_id: str, star
         grader_dir=grader,
         grader_copy=grader_copy,
     )
-    child = create_task(
-        ctx.conn, ctx.log, contract, subtask_plan.budget, parent_id=parent_task.id, task_id=child_id
-    )
-    if worktree is not None:
-        ctx.log.append(child.id, "git.worktree", worktree)
-
     policy = child_policy(ctx.tool_policy(parent_task.id))
+    with transaction(ctx.conn) as w:  # a child that is saved without its tool policy could be run by hand with every tool
+        log = EventLog(w)
+        child = create_task(w, log, contract, subtask_plan.budget, parent_id=parent_task.id, task_id=child_id)
+        if worktree is not None:
+            log.append(child.id, "git.worktree", worktree)
+        log.append(child.id, "tools.restricted", policy.describe())
+        log.append(
+            parent_task.id,
+            "delegation.opened",
+            {"child_task_id": child.id, "goal": subtask_plan.goal[:200],
+             "child_policy": policy.describe()},
+        )
     ctx.restrict_tools(child.id, policy)
-
-    ctx.log.append(
-        parent_task.id,
-        "delegation.opened",
-        {"child_task_id": child.id, "goal": subtask_plan.goal[:200],
-         "child_policy": policy.describe()},
-    )
     return child
 
 

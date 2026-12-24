@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 
+from ...kernel.events import canonical, sha256_hex
 from .shared import _runs, _runs_lock, find_preset
 
 
@@ -27,7 +28,7 @@ class ArchiveOlder(BaseModel):
 class Message(BaseModel):
     text: str
     artifact_scope: list[str] = Field(default_factory=lambda: ["work"])
-    budget_usd: float | None = None
+    budget_usd: FiniteFloat | None = None
     budget_seconds: int | None = None
     preset: str | None = None
 
@@ -70,12 +71,9 @@ def register(app: FastAPI, ctx) -> None:
             if any(_runs.get(t) and _runs[t].is_alive() for t in ids):
                 raise HTTPException(409, "a task in it is running; stop it first")
             try:
-                out = remove_tasks(ctx, ids) if ids else {"removed": [], "events": 0}
+                return remove_tasks(ctx, ids, conversation=cid)
             except Refused as e:
                 raise HTTPException(e.status, str(e)) from None
-            ctx.conn.execute("DELETE FROM conversations WHERE id=?", (cid,))
-            ctx.conn.commit()
-        return out
 
     @app.post("/conversations/{cid}/branch")
     def branch_conversation(cid: str, body: BranchIn) -> dict:
@@ -144,14 +142,9 @@ def register(app: FastAPI, ctx) -> None:
 
         if not body.text.strip():
             raise HTTPException(400, "an empty message asks for nothing")
-        preset = find_preset(ctx, body.preset, 400) if body.preset else None
+        preset = body.preset and {"name": body.preset, "sha256": sha256_hex(canonical(find_preset(ctx, body.preset, 400)))}
         try:
-            out = conv.add_message(ctx, cid, body.text.strip(), body.artifact_scope,
-                                   body.budget_usd, body.budget_seconds)
+            return conv.add_message(ctx, cid, body.text.strip(), body.artifact_scope,
+                                    body.budget_usd, body.budget_seconds, preset=preset)
         except KeyError:
             raise HTTPException(404, "no such conversation") from None
-        if preset:
-            from ...kernel.events import canonical, sha256_hex
-
-            ctx.log.append(out["task_id"], "task.preset", {"name": body.preset, "sha256": sha256_hex(canonical(preset))})
-        return out

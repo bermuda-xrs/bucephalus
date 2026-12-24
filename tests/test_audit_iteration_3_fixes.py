@@ -146,12 +146,12 @@ def _walks(monkeypatch):
     from agent.kernel.events import EventLog
 
     n = [0]
-    real = EventLog.verify
+    real = EventLog.verify_from
 
-    def counting(self, task_id):
+    def counting(self, task_id, known):
         n[0] += 1
-        return real(self, task_id)
-    monkeypatch.setattr(EventLog, "verify", counting)
+        return real(self, task_id, known)
+    monkeypatch.setattr(EventLog, "verify_from", counting)
     return n
 
 

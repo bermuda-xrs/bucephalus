@@ -40,8 +40,15 @@ def evidence_lines(text: str, objective: str) -> list[str]:
 
 def _merge_evidence(old: list[str], new: list[str]) -> list[str]:
     merged = list(dict.fromkeys(old + new))
-    while merged and sum(len(x) + 1 for x in merged) > EVIDENCE_MAX:
-        merged.pop(0)
+    size = sum(len(x) + 1 for x in merged)
+    for with_id in (False, True):
+        kept = []
+        for x in merged:
+            if size > EVIDENCE_MAX and bool(ID_RX.search(x)) is with_id:
+                size -= len(x) + 1
+            else:
+                kept.append(x)
+        merged = kept
     return merged
 
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, FiniteFloat
 
 from ...kernel.types import Budget, TaskContract
 
@@ -12,7 +12,7 @@ class NewSchedule(BaseModel):
     spec: str
     goal: str
     scope: str = "work"
-    budget_usd: float | None = None
+    budget_usd: FiniteFloat | None = None
 
 
 def register(app: FastAPI, ctx) -> None:

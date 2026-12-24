@@ -170,7 +170,8 @@ def tool_find(ctx, task, query: str, layer: str, limit: int = 5, offset: int = 0
     hit = {"ledger": _ledger_hit, "history": _history_hit, "arsenal": _arsenal_hit}[layer]
     results = [r for r in (hit(ctx, h) for h in hits) if r]
     return {"ok": True, "query": query, "layer": layer, "results": results, "count": len(results),
-            "taint": "untrusted", "note": FIND_NOTES[layer]}
+            "taint": "untrusted", "note": FIND_NOTES[layer],
+            **({"left_out": skipped} if (skipped := search_mod.left_out(query)) else {})}
 
 
 FIND = reader(

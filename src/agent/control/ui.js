@@ -342,13 +342,15 @@ function exportConversation(format) {
 }
 async function deleteConversation(id, title, n) {
   const typed = prompt(`Delete "${title}" and its ${n} task${n === 1 ? "" : "s"}, with every step, answer, plan and approval in them? `
-    + "This cannot be undone. The integrity record keeps only a note that they were removed. Backups you made before "
-    + "still hold them. Files the tasks wrote in your workspace stay. Type delete to go on.");
+    + "This cannot be undone. Their summaries, notices, boards and file checkpoints go too. The integrity record keeps only a "
+    + "note that they were removed, and the cost figures stay. Backups you made before still hold them. Files the tasks "
+    + "wrote in your workspace, what they saved to memory and skills made from them stay. Type delete to go on.");
   if (typed === null) return;
   let r;
   try {
     r = await post(`/conversations/${encodeURIComponent(id)}/delete`, {phrase: typed.trim()});
-    toast(`Deleted ${r.removed.length} task${r.removed.length === 1 ? "" : "s"} and ${r.records || "no"} records.`);
+    toast(`Deleted ${r.removed.length} task${r.removed.length === 1 ? "" : "s"} and ${r.records || "no"} records.${
+      r.unfinished ? " Some files on disk are still in use; they are deleted at the next start." : ""}`);
   } catch (e) { return toast(e.message, true); }
   if (S.conv === id) startPage();
   if (r.removed.includes(S.filesTask)) clearFiles();
@@ -2259,7 +2261,7 @@ const PANES = {
           <span class="taint">not a memory line, but the model reads it</span> ${esc(x)}</div>`).join("")}`).join("")}
       <h4>Accept what is here</h4><p class="note">Same as <code>bucephalus memory --accept</code>. Forget removes a
       line. It does not accept the others.</p>
-      <button class="btn" data-action="acceptMemory">Accept this memory</button>`;
+      <button class="btn" data-action="acceptMemory" ${args(m.fingerprint)}>Accept this memory</button>`;
   },
   async schedules() {
     const d = await api("/panels/schedules");
@@ -2725,8 +2727,8 @@ async function setLongFiles(mode) {
   try { await post("/settings/long_files", {mode}); toast(`New tasks read long files: ${LONG_FILES[mode]}.`); }
   catch (err) { toast(err.message, true); openPane("settings"); }
 }
-async function acceptMemory() {
-  try { const r = await post("/memory/accept"); toast(`Accepted (was ${r.before}).`); openPane("memory"); }
+async function acceptMemory(fingerprint) {
+  try { const r = await post("/memory/accept", {fingerprint}); toast(`Accepted (was ${r.before}).`); openPane("memory"); }
   catch (e) { toast(e.message, true); }
 }
 

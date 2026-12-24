@@ -55,7 +55,7 @@ def _appended_types() -> set[str]:
         for n in ast.walk(ast.parse(f.read_text(encoding="utf-8"))):
             if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                     and n.func.attr == "append" and len(n.args) >= 2
-                    and ast.unparse(n.func.value).endswith("log")):
+                    and re.search(r"log$|^EventLog\(\w+\)$", ast.unparse(n.func.value))):
                 for c in ast.walk(n.args[1]):
                     if (isinstance(c, ast.Constant) and isinstance(c.value, str)
                             and re.fullmatch(r"[a-z_]+\.[a-z_]+", c.value)):

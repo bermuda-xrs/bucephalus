@@ -6,9 +6,9 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
-from .shared import _runs, find_preset
+from .shared import _runs, _runs_lock, find_preset, refuse_while_running
 
 
 PRESET_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}$")
@@ -38,7 +38,7 @@ class PresetIn(BaseModel):
     executor_model: str | None = None
     reviewer_model: str | None = None
     scope: str = "work"
-    budget_usd: float | None = None
+    budget_usd: FiniteFloat | None = None
     budget_seconds: int | None = None
     accept_same_model: bool = Field(default=False, exclude=True)
 
@@ -50,6 +50,10 @@ class ModelIn(BaseModel):
 
 class Forget(BaseModel):
     text: str
+
+
+class Accept(BaseModel):
+    fingerprint: str
 
 
 def register(app: FastAPI, ctx) -> None:
@@ -66,11 +70,18 @@ def register(app: FastAPI, ctx) -> None:
         return memory(ctx)
 
     @app.post("/memory/accept")
-    def post_memory_accept() -> dict:
+    def post_memory_accept(body: Accept) -> dict:
         from ...kernel.search import sync_memory
+        from ...memory.store import BUSY, MemoryChangedOutside
+        from ...runlock import RunLockBusy
         from ..panels import accept_memory
 
-        out = accept_memory(ctx)
+        try:
+            out = accept_memory(ctx, body.fingerprint)
+        except MemoryChangedOutside as e:
+            raise HTTPException(409, str(e)) from None
+        except RunLockBusy:
+            raise HTTPException(409, BUSY) from None
         sync_memory(ctx.conn, ctx.memory)
         return out
 
@@ -181,48 +192,53 @@ def register(app: FastAPI, ctx) -> None:
         p = find_preset(ctx, name)
         wanted = [(slot, m) for slot, m in (("cloud", p.get("executor_model")),
                                             (ctx.config.autonomy.auto_review_backend, p.get("reviewer_model"))) if m]
-        if wanted and any(t.is_alive() for t in _runs.values()):
-            raise HTTPException(409, "a task is running; apply the preset when it has finished")
         picked = []
         for slot, m in wanted:
             local, b, endpoint = _local(ModelIn(model=m, slot=slot))
             if m not in local.installed(endpoint):
                 raise HTTPException(400, f"{m} is not installed on {local.bare(endpoint)}")
             picked.append((slot, b, m))
-        for slot, b, m in picked:
-            b.cfg.model = m
-            b.model = m
-            ctx.config.backends[slot].model = m
+        with _runs_lock:
+            if picked:
+                refuse_while_running("apply the preset")
+            for slot, b, m in picked:
+                b.cfg.model = m
+                b.model = m
+                ctx.config.backends[slot].model = m
         return {"name": name, **p, "warning": _same_model()}
 
     @app.post("/models/select")
     def post_model_select(body: ModelIn) -> dict:
         local, b, endpoint = _local(body)
-        if any(t.is_alive() for t in _runs.values()):
-            raise HTTPException(409, "a task is running; switch models when it has finished")
         if body.model not in local.installed(endpoint):
             raise HTTPException(400, f"{body.model} is not installed on {local.bare(endpoint)}")
-        b.cfg.model = body.model
-        b.model = body.model
-        ctx.config.backends[body.slot].model = body.model
+        with _runs_lock:
+            refuse_while_running("switch models")
+            b.cfg.model = body.model
+            b.model = body.model
+            ctx.config.backends[body.slot].model = body.model
         return {"slot": body.slot, "model": body.model, "warning": _same_model()}
 
     @app.post("/settings/long_files")
     def post_long_files(body: LongFilesIn) -> dict:
-        if any(t.is_alive() for t in _runs.values()):
-            raise HTTPException(409, "a task is running; change this when it has finished")
-        ctx.config.long_files = body.mode
-        ctx.config.profile_provenance["long_files"] = body.mode
+        with _runs_lock:
+            refuse_while_running("change this")
+            ctx.config.long_files = body.mode
+            ctx.config.profile_provenance["long_files"] = body.mode
         return {"mode": body.mode}
 
     @app.post("/memory/forget")
     def post_memory_forget(body: Forget) -> dict:
         from ...kernel.search import sync_memory
-        from ...memory.store import check_fingerprint, forget
+        from ...memory.store import BUSY, check_fingerprint, forget
+        from ...runlock import RunLockBusy
 
         if not body.text.strip():
             raise HTTPException(400, "say what to forget")
-        removed = forget(ctx.memory, body.text)
+        try:
+            removed = forget(ctx.memory, body.text)
+        except RunLockBusy:
+            raise HTTPException(409, BUSY) from None
         sync_memory(ctx.conn, ctx.memory)
         return {"removed": removed, "blessing": check_fingerprint(ctx.memory)}
 

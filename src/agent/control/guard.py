@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import secrets
 from pathlib import Path
 
@@ -14,7 +15,7 @@ ALLOW_REMOTE_ENV = "BUCEPHALUS_ALLOW_REMOTE"
 
 OPEN_PATHS = {"/health"}
 
-LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
+LOOPBACK = re.compile(r"(?:127\.0\.0\.1|localhost|::1|\[::1\])(?::\d{1,5})?", re.I)
 
 
 def resolve_token(root: str | Path = ".") -> str:
@@ -53,16 +54,22 @@ def resolve_token(root: str | Path = ".") -> str:
     return token
 
 
-def _host_only(value: str) -> str:
-    if not value:
-        return ""
-    if value.startswith("["):
-        return value.split("]")[0] + "]"
-    return value.split(":")[0]
-
-
 def is_loopback_host(host_header: str) -> bool:
-    return _host_only(host_header).lower() in LOOPBACK_HOSTS
+    return LOOPBACK.fullmatch(host_header) is not None
+
+
+class _NoToken(logging.Filter):
+    def filter(self, record) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(re.sub(r"(?i)([?&]token=)[^&\s\"]*", r"\1[left out]", a) if isinstance(a, str) else a
+                                for a in record.args)
+        return True
+
+
+def keep_tokens_out_of_the_log() -> None:
+    log = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _NoToken) for f in log.filters):
+        log.addFilter(_NoToken())
 
 
 def _peer_is_loopback(request) -> bool:
@@ -93,7 +100,7 @@ class AccessGuard(BaseHTTPMiddleware):
         try:
             response = await self._dispatch(request, call_next)
         except Exception:  # noqa: BLE001
-            logging.getLogger("uvicorn.error").exception("unhandled error in %s", request.url.path)
+            logging.getLogger("uvicorn.error").exception("unhandled error in %s", request.scope["path"])
             response = JSONResponse({"detail": "Internal error; see the server log."},
                                     status_code=500)
         for k, v in SECURITY_HEADERS.items():
@@ -101,7 +108,7 @@ class AccessGuard(BaseHTTPMiddleware):
         return response
 
     async def _dispatch(self, request, call_next):
-        path = request.url.path
+        path = request.scope["path"]  # what the router uses; request.url is made up from the Host header
 
         host = request.headers.get("host", "")
         if not self.allow_remote and not is_loopback_host(host):
@@ -134,7 +141,7 @@ class AccessGuard(BaseHTTPMiddleware):
             return JSONResponse(
                 {"detail": "Missing or invalid token. Open the console at / to "
                            "get an authorised session, or send "
-                           "Authorization: Bearer <token>."},
+                           "Authorization: Bearer <token>. A token in the address is not read."},
                 status_code=401,
             )
         return await call_next(request)
@@ -144,8 +151,7 @@ class AccessGuard(BaseHTTPMiddleware):
         if header.lower().startswith("bearer "):
             if _same(header[7:].strip(), self.token):
                 return True
-        supplied = request.headers.get("x-bucephalus-token") or \
-            request.query_params.get("token", "")
+        supplied = request.headers.get("x-bucephalus-token", "")
         return bool(supplied) and _same(supplied, self.token)
 
 

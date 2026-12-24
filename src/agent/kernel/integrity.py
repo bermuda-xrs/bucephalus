@@ -142,8 +142,9 @@ def verify_memory(store) -> dict | None:
 
 
 def verify_all(conn: sqlite3.Connection, log: EventLog, anchor: Anchor,
-               memory=None) -> list[dict]:
-    findings = []
+               memory=None, seen: dict | None = None) -> list[dict]:
+    # seen holds the last link found good for each task; with it, only what came after is read
+    findings, seen = [], {} if seen is None else seen
     if memory is not None:
         found = verify_memory(memory)
         if found:
@@ -192,8 +193,9 @@ def verify_all(conn: sqlite3.Connection, log: EventLog, anchor: Anchor,
                                        "remove it and add it again if the change is yours"})
     heads = anchor.chain_heads()
     for task_id in sorted(known):
-        ok, bad = log.verify(task_id)
-        if not ok:
+        bad, link = log.verify_from(task_id, seen.get(task_id))
+        seen[task_id] = link
+        if bad is not None:
             findings.append(
                 {"task_id": task_id, "severity": "critical", "detail": f"chain break at seq {bad}"}
             )

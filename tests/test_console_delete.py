@@ -93,6 +93,17 @@ def test_the_text_is_gone_from_the_database_files_too(ctx, api, conv):
             assert SECRET.encode() not in f.read_bytes(), f.name
 
 
+@pytest.mark.parametrize("more", range(0, 60, 6))
+def test_the_text_is_gone_from_the_files_however_the_tables_grew(ctx, api, conv, more):
+    # a table that outgrows its first page leaves a copy of the first rows behind in it
+    other = create_task(ctx.conn, ctx.log, TaskContract(goal="other"), Budget(usd=1, seconds=60))
+    for n in range(more):
+        ctx.log.append(other.id, "model.called", {"n": n})
+    delete(api, conv[0])
+    db = Path(ctx.config.resolve_state(ctx.config.db_path))
+    assert not [f.name for f in (db, db.with_name(db.name + "-wal")) if f.exists() and SECRET.encode() in f.read_bytes()]
+
+
 def test_spend_and_trial_counts_stay(ctx, api, conv):
     before = ctx.conn.execute("SELECT COUNT(*), SUM(input_tokens) FROM calls").fetchone()
     delete(api, conv[0])
@@ -254,3 +265,92 @@ def test_a_write_from_another_thread_is_not_lost_when_a_removal_fails(ctx, api, 
     assert delete(api, conv[0]).status_code == 500
     writer.join(10)
     assert ctx.conn.execute("SELECT title FROM conversations WHERE id=?", (other,)).fetchone()[0] == "renamed"
+
+
+def _everywhere(ctx) -> str:
+    root = Path(ctx.config.root)
+    files = [p for p in root.rglob("*") if p.is_file() and "work" not in p.relative_to(root).parts[:1]]
+    return _dump(ctx.conn) + "\n".join(p.read_bytes().decode("utf-8", "replace") for p in files)
+
+
+def test_nothing_a_task_wrote_outside_the_workspace_outlives_it(ctx, api, conv):
+    from agent.ledger.semantic_cache import cached_op
+    from agent.plan.board import write_board
+    from agent.plan.types import Plan, PlanStep
+    from agent.schedule import notify_parked
+
+    cid, ids = conv
+    other = create_task(ctx.conn, ctx.log, TaskContract(goal="other", artifact_scope=["work"]), Budget(usd=1, seconds=60))
+    for tid, text in ((ids[0], f"output with {SECRET}"), (other.id, "another output")):
+        write_artifact(ctx.conn, tid, "tool_output", text, Taint.UNTRUSTED, {"tool": "read_file"})
+        cached_op(ctx.conn, "condense", text, Taint.UNTRUSTED, lambda text=text: {"text": "summary: " + text})
+        write_board(ctx, load_task(ctx.conn, tid), Plan(objective=text, steps=[PlanStep(id="1", intent=text)]))
+    ctx.conn.execute("UPDATE approvals SET status='pending' WHERE id=?", (f"a-{ids[0]}",))
+    notify_parked(ctx, ids[0], f"a-{ids[0]}")
+    ctx.conn.execute("UPDATE approvals SET status='denied' WHERE id=?", (f"a-{ids[0]}",))
+    checkpoint(ctx.log, ctx.anchor, ids[0])
+    assert SECRET in _everywhere(ctx)
+    assert delete(api, cid).status_code == 200
+    assert SECRET not in _everywhere(ctx)
+    left = _everywhere(ctx)
+    assert "summary: another output" in left and "# another output" in left, "another task lost its own"
+
+
+def _checkpoint_files(ctx, tid):
+    folder = Path(ctx.config.resolve_state("shadow")) / tid / "objects"
+    folder.mkdir(parents=True)
+    (folder / "blob").write_text(SECRET, encoding="utf-8")
+    (folder / "blob").chmod(0o444)  # git writes its objects read-only
+    return folder.parent
+
+
+def test_read_only_checkpoint_files_go_too(ctx, api, conv):
+    folder = _checkpoint_files(ctx, conv[1][0])
+    assert delete(api, conv[0]).status_code == 200
+    assert not folder.exists()
+
+
+def test_a_link_among_the_checkpoint_files_is_not_followed(ctx, api, conv, tmp_path):
+    from conftest import make_dir_link
+
+    folder, outside = _checkpoint_files(ctx, conv[1][0]), tmp_path / "outside"
+    outside.mkdir()
+    (outside / "mine.txt").write_text("mine", encoding="utf-8")
+    (outside / "mine.txt").chmod(0o444)
+    if not make_dir_link(folder / "link", outside):
+        pytest.skip("no links here")
+    before = (outside / "mine.txt").stat().st_mode
+    assert delete(api, conv[0]).status_code == 200
+    assert not folder.exists() and (outside / "mine.txt").stat().st_mode == before
+
+
+def test_a_cleanup_that_failed_is_finished_at_the_next_start(ctx, api, conv, monkeypatch):
+    import shutil
+
+    from agent.context import AgentContext
+
+    cid, ids = conv
+    folder, keep = _checkpoint_files(ctx, ids[0]), _checkpoint_files(ctx, "t_not_deleted")
+    with monkeypatch.context() as m:
+        m.setattr(shutil, "rmtree", lambda *a, **k: None)
+        r = delete(api, cid)
+    assert r.status_code == 200 and folder.exists()
+    assert r.json()["unfinished"] == [ids[0]]
+    AgentContext(ctx.config, backends=ctx.backends).close()
+    assert not folder.exists() and keep.exists()
+
+
+def test_the_conversation_goes_in_the_same_step_as_its_tasks(ctx, api, conv, monkeypatch):
+    import agent.kernel.removal as removal
+
+    monkeypatch.setattr(removal, "_erase", lambda *a: (_ for _ in ()).throw(SystemExit("the program stops here")))
+    with pytest.raises(BaseException):
+        delete(api, conv[0])
+    assert ctx.conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 0
+    assert ctx.conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0] == 0
+
+
+def test_an_empty_conversation_can_be_deleted(ctx, api):
+    cid = conversations.create(ctx.conn, "empty")["id"]
+    assert delete(api, cid).json()["removed"] == []
+    assert ctx.conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0] == 0

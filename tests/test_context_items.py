@@ -43,6 +43,13 @@ def test_c1_the_evidence_is_bounded_and_merged_across_compactions():
     assert len(ev) == 1 and "ZZ-9999" in ev[0].content and len(ev[0].content) <= EVIDENCE_MAX + 200
 
 
+def test_lines_with_ids_outlive_the_weaker_lines_when_the_evidence_is_cut():
+    text = "The shelf mark is QX-4471.\n" + "\n".join(f"The amber river shelf, remark {w}." for w in "abcdefghijklmnopqrstuvwxyz" * 3)
+    text = "\n".join(f"{line} {n * '.'}" for n, line in enumerate(text.splitlines()))
+    [ev] = [e for e in compact([_obs(text)], target_tokens=20, objective=GOAL) if e.label == "evidence"]
+    assert "QX-4471" in ev.content and "remark" in ev.content and len(ev.content) <= EVIDENCE_MAX + 200
+
+
 @pytest.fixture
 def sm(small):
     b = small.backends["cloud"].cfg
