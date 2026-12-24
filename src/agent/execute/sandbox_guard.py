@@ -16,10 +16,14 @@ class _Busy(_thread._local):
     # while the hook looks at a path itself, its own calls are not checked:
     # in this thread only, or another one would go unchecked meanwhile
     on = False
+    pair = ()  # the network events that making an event loop's own pair may raise
 
 
 _BUSY = _Busy()
 _PROTECTED = [_os.path.realpath(p) for p in {protected!r}]
+# The task's own folders, where some names are protected at any depth, as for the file tools.
+_TASK = [_os.path.realpath(p) for p in {task!r}]
+_SHUT_DIRS, _SHUT_FILES = {shut_dirs!r}, {shut_files!r}
 _DENY_SPAWN = {deny_spawn!r}
 _STREAMS = {streams!r}
 _READ_FENCE = {read_fence!r}
@@ -68,10 +72,34 @@ _SPAWN = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn",
 _NET = ("socket.__new__", "socket.connect", "socket.bind", "socket.sendto",
         "socket.sendmsg", "socket.getaddrinfo", "socket.gethostbyname",
         "socket.gethostbyaddr", "socket.getnameinfo")
+# A signal or an open process of another program can end it, and a limit can too.
+_SIGNALS = ("os.kill", "os.killpg", "_winapi.OpenProcess", "resource.prlimit")
 
 
 def _under(path, root):
     return path == root or path.startswith(root + _os.sep)
+
+
+def _fold(path):
+    # One file answers to many spellings: other letters' case and, on Windows, dots and spaces behind a name.
+    if _STREAMS:
+        path = _os.sep.join([x.rstrip(". ") for x in path.split(_os.sep)])
+    return path.casefold()
+
+
+_SHUT = [_fold(p) for p in _PROTECTED]
+_TASK = [_fold(p) for p in _TASK]
+
+
+def _shut(real, entry=False):
+    low = _fold(real)
+    if any(_under(low, p) or (entry and _under(p, low)) for p in _SHUT):
+        return True
+    for r in _TASK:
+        parts = low[len(r):].split(_os.sep)[1:] if _under(low, r) else []
+        if parts and (parts[-1] in _SHUT_FILES or any(x in _SHUT_DIRS for x in parts)):
+            return True
+    return False
 
 
 def _plain(x):
@@ -96,6 +124,24 @@ def _real_entry(path):
     if tail in ("", ".", ".."):
         return _real(path)
     return _os.path.join(_real(head or "."), tail)
+
+
+def _is_link(path):
+    try:
+        st = _os.lstat(path)
+    except OSError:
+        return False
+    return (st.st_mode & 0o170000) == 0o120000 or getattr(st, "st_reparse_tag", 0) == 0xA0000003
+
+
+def _takes_out_protected(src, dst):
+    # Outside the task's folders a name is free, so a folder must not carry a protected one there.
+    try:
+        if not _TASK or _is_link(src) or any(_under(_fold(_real_entry(dst)), r) for r in _TASK):
+            return False
+        return any(_shut(_os.path.join(d, n)) for d, dirs, files in _os.walk(_real(src)) for n in dirs + files)
+    except Exception:
+        return True
 
 
 def _fd_path(fd):
@@ -127,9 +173,10 @@ def _allowed(path, entry=False):
     # link of that name points to, so only the folder it lies in is resolved.
     try:
         real = _real_entry(path) if entry else _real(path)
+        # a short name of Windows shows what it stands for only when it is resolved
+        if _shut(real, entry) or (entry and not _is_link(path) and _shut(_real(path), entry)):
+            return False
     except Exception:
-        return False
-    if any(_under(real, p) or (entry and _under(p, real)) for p in _PROTECTED):
         return False
     return any(_under(real, r) for r in [_WORKDIR] + _ROOTS)
 
@@ -148,7 +195,7 @@ def _is_protected(path):
     # (AUDIT-ITERATION-3 S1, swept into the sandbox).
     if _STREAMS and ":" in real[2:]:
         return True
-    if any(_under(real, p) for p in _PROTECTED):
+    if _shut(real):
         return True
     # D70: a hard link in the workspace is the protected file under another
     # name. Agent code has no need of a file with several names; refused.
@@ -164,7 +211,7 @@ def _is_protected(path):
 
 
 def _check_protected(path):
-    if not _PROTECTED or path is None or isinstance(path, int):
+    if not (_PROTECTED or _TASK) or path is None or isinstance(path, int):
         return
     _BUSY.on = True
     try:
@@ -315,6 +362,9 @@ _FS_EVENTS = (
     "_winapi.CreateJunction", "_winapi.CopyFile2",
 )
 
+# These only read their first argument.
+_COPIES = ("shutil.copyfile", "_winapi.CopyFile2")
+
 # The events whose arguments name files.
 _PATHS = {{"open", "sqlite3.connect", "os.listdir", "os.scandir", "_winapi.CreateFile", *_FS_EVENTS}}
 
@@ -358,15 +408,35 @@ _REGISTRY = ("winreg.CreateKey", "winreg.DeleteKey", "winreg.DeleteValue",
              "winreg.ConnectRegistry")
 
 
+def _mine(event, args):
+    pid, me = args[0], _os.getpid()
+    if event == "_winapi.OpenProcess":
+        return pid == me
+    if _STREAMS:  # on Windows signals 0 and 1 are key presses, and every program of the console gets them
+        return pid == me and args[1] not in (0, 1)
+    if event == "resource.prlimit":
+        return pid in (0, me)
+    if args[1] == 0:  # this only asks whether the program is there
+        return True
+    return pid in ((0, _os.getpgrp()) if event == "os.killpg" else (0, me, -_os.getpgrp()))
+
+
 def _audit(event, args):
     if _BUSY.on:
         return
+    if event == "import":
+        if not _PAIRED and str(args[0]).partition(".")[0] == "asyncio":
+            _supply_pair()
+        return
+    if _DENY_SPAWN and event in _SIGNALS and not _mine(event, args):
+        _touch("signal", event, True, raw=True)
+        raise PermissionError("sandbox: ending or signalling another program is denied (%s)" % (event,))
     if event in _REGISTRY:
         _touch("registry", event, True, raw=True)
         raise PermissionError("sandbox: changing the registry is denied (%s)" % (event,))
     if event in _PATHS:
         args = tuple(_plain(a) if isinstance(a, (str, bytes)) else a for a in args)
-    if event in _NET:
+    if event in _NET and event not in _BUSY.pair:
         _touch("network", event, True, raw=True)
         raise PermissionError("sandbox: network access is denied (%s) - "
                               "loopback included, where the control plane "
@@ -464,6 +534,15 @@ def _audit(event, args):
         for i, a in enumerate(args):
             if not isinstance(a, (str, bytes, _os.PathLike)):
                 continue
+            if i == 0 and event in _COPIES:
+                try:
+                    _check_protected(a)
+                    _check_read(a)
+                except PermissionError:
+                    _touch("read", a, True)
+                    raise
+                _touch("read", a)
+                continue
             _BUSY.on = True
             try:
                 ok = _allowed(a, i in _ENTRY_ARGS.get(event, ()))
@@ -475,6 +554,15 @@ def _audit(event, args):
                     "sandbox: filesystem change denied outside scope: %s" % (a,)
                 )
             _touch(op, a)
+        if event in ("os.rename", "shutil.move"):
+            _BUSY.on = True
+            try:
+                hit = _takes_out_protected(args[0], args[1])
+            finally:
+                _BUSY.on = False
+            if hit:
+                _touch(op, args[0], True)
+                raise PermissionError("sandbox: protected path inside: %s" % (args[0],))
 
 
 # ATTACH and VACUUM INTO open files from inside SQL, with no audit event at
@@ -513,6 +601,65 @@ if _DENY_SPAWN and {forks_unseen!r}:
         _audit("os.posix_spawn", ())
 
     _ps.fork_exec = _no_fork_exec
+
+# Linux can also send a signal through an open process, without any event.
+if _DENY_SPAWN:
+    import _signal
+
+    def _no_signal(*a, **k):
+        _audit("os.kill", (None, None))
+
+    for _m in (_signal, _sys.modules.get("signal")):
+        if hasattr(_m, "pidfd_send_signal"):
+            _m.pidfd_send_signal = _no_signal
+
+# An event loop wakes itself through a pair of sockets that are joined only to each other. The guard makes that pair, so
+# nothing the program can change takes part in it. Every other socket stays refused.
+_PAIRED = []
+
+
+def _supply_pair():
+    _PAIRED.append(True)
+    import _socket, socket
+    refused, whole, raw = socket.socketpair, socket.socket, _socket.socket
+
+    def joined():
+        if hasattr(_socket, "socketpair"):
+            return _socket.socketpair(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        door = raw(_socket.AF_INET, _socket.SOCK_STREAM)
+        try:
+            door.bind(("127.0.0.1", 0))
+            door.listen(1)
+            a = raw(_socket.AF_INET, _socket.SOCK_STREAM)
+            a.connect(door.getsockname())
+            fd, peer = door._accept()
+            b = raw(fileno=fd)
+        finally:
+            door.close()
+        if peer != a.getsockname():
+            a.close()
+            b.close()
+            raise ConnectionError("another program answered")
+        return a, b
+
+    def socketpair(*args, **kw):
+        asks = _sys._getframe(1)
+        if asks.f_code.co_name != "_make_self_pipe" or asks.f_globals.get("__name__") not in (
+                "asyncio.selector_events", "asyncio.proactor_events"):
+            return refused(*args, **kw)
+        try:
+            _BUSY.pair = ("socket.__new__", "socket.bind", "socket.connect")
+            ends = joined()
+            _BUSY.pair = ("socket.__new__",)
+            return tuple([whole(s.family, s.type, s.proto, s.detach()) for s in ends])
+        finally:
+            _BUSY.pair = ()
+
+    socket.socketpair = socketpair
+
+
+if "asyncio" in _sys.modules:
+    _supply_pair()
 
 # The event of os.open does not say which open folder a name counts from, so
 # such a name is made whole first, and the hook sees the real place.

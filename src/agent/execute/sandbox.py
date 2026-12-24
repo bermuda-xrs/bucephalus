@@ -3,10 +3,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from collections import deque
 from pathlib import Path
 from typing import Callable
@@ -14,6 +16,7 @@ from typing import Callable
 from ..frozen import CHILD_ENV, interpreter_argv
 from ..platform import LimitsRefused
 from ..platform import current as _platform
+from ..security.capabilities import PROTECTED_DIRS, PROTECTED_FILES, _protected_at
 from .sandbox_guard import _GUARD_TEMPLATE, _LAUNCH_TEMPLATE
 from .shadow import _is_link
 
@@ -21,7 +24,7 @@ MEM_LIMIT_BYTES = 512 * 1024 * 1024
 FSIZE_LIMIT_BYTES = 64 * 1024 * 1024
 MAX_PROCESSES = 32
 OUTPUT_CAP = 16000
-TOOLCALL_MARKER = "\x01TOOLCALL"
+TOOLCALL_MARKER = "\x01TOOLCALL"  # in the preamble it stands for this run's own mark, which no file can know
 TOOLCALL_CAP = 64 * 1024 * 1024
 
 ToolHandler = Callable[[str, dict], dict]
@@ -71,15 +74,26 @@ def _mirror_sidecars(sandbox_main: Path, original_main: Path,
             changed.append(str(b))
 
 
+def _off_limits(src: Path, protected, by_name: bool) -> Callable[[Path], bool]:
+    hidden = [str(Path(p).resolve()).casefold() for p in protected]
+
+    def off(p: Path) -> bool:
+        low = str(p).casefold()
+        return (any(low == h or low.startswith(h + os.sep) for h in hidden)
+                or (by_name and p != src and _protected_at(p.relative_to(src), ())))
+    return off
+
+
 def link_into(workdir: str, path: str, rel: str | None = None,
               skip_multilinked: bool = False, protected=(), left_out: list[str] | None = None,
-              copy: bool = False, unread: list[str] | None = None) -> dict | None:
+              copy: bool = False, unread: list[str] | None = None, by_name: bool = False) -> dict | None:
     src = Path(path).resolve()
+    off = _off_limits(src, protected, by_name)
     dest = Path(workdir) / (rel or src.name)
     dest.parent.mkdir(parents=True, exist_ok=True)
     if not src.exists():
         if src.suffix:  # it may be meant as a file; whatever the program makes there is copied back
-            return {"mode": "copy", "src": str(src), "dest": str(dest), "before": {}, "dirs": []}
+            return {"mode": "copy", "src": str(src), "dest": str(dest), "before": {}, "dirs": [], "off": off}
         src.mkdir(parents=True)
     try:
         if copy or not src.is_dir():  # saving over a link would change the link, not the file it points to
@@ -89,7 +103,6 @@ def link_into(workdir: str, path: str, rel: str | None = None,
     except (OSError, NotImplementedError, AttributeError):
         if dest.exists() and dest.samefile(src):  # already there, through a linked folder: a copy would empty it
             return {"mode": "symlink", "src": str(src), "dest": str(dest)}
-        hidden = {os.path.normcase(Path(p).resolve()) for p in protected}
 
         def skipped(d, names):
             out = []
@@ -100,7 +113,7 @@ def link_into(workdir: str, path: str, rel: str | None = None,
                     out.append(n)
                     if left_out is not None:
                         left_out.append(f)
-                elif os.path.normcase(f) in hidden:
+                elif off(Path(f)):
                     out.append(n)
             return out
 
@@ -129,7 +142,7 @@ def link_into(workdir: str, path: str, rel: str | None = None,
         if dest.is_dir():
             dirs.append(dest)
         return {"mode": "copy", "src": str(src), "dest": str(dest),
-                "before": {str(f): _digest(f) for f in files}, "dirs": [str(d) for d in dirs]}
+                "before": {str(f): _digest(f) for f in files}, "dirs": [str(d) for d in dirs], "off": off}
 
 
 def _files(dest: Path, skip=frozenset()) -> tuple[list[Path], list[Path], list[Path]]:
@@ -163,6 +176,12 @@ def _through_link(src: Path, out: Path) -> bool:
     return any(_is_link(str(p)) for p in (out, *out.parents) if p != src and p.is_relative_to(src))
 
 
+def _other_cases(before: dict, files: list[Path]) -> dict[str, str]:
+    now = {str(f) for f in files}
+    old = {k.casefold(): k for k in before if k not in now}
+    return {n: k for n in now if n not in before and (k := old.get(n.casefold())) and os.path.exists(k) and os.path.samefile(k, n)}
+
+
 def _copy_back(entries: list[dict], kept: list[str] | None = None, notes: list[str] | None = None,
                stopped: bool = False, box: str | None = None) -> list[str]:
     changed: list[str] = []
@@ -174,11 +193,13 @@ def _copy_back(entries: list[dict], kept: list[str] | None = None, notes: list[s
     lost = False
     for e in copies:
         src, dest, before = Path(e["src"]), Path(e["dest"]), e["before"]
+        off = e.get("off") or (lambda p: False)
         if not dest.exists() and str(dest) not in before:
             if before:
                 notes.append(f"the program removed or renamed the folder {src} itself; its files outside were kept")
             continue
         files, dirs, links = _files(dest, dests - {str(dest)})
+        was_named = _other_cases(before, files)
         for f in links:
             notes.append(f"{src / f.relative_to(dest)} is a link the program made; links are not copied back")
         for f in files:
@@ -186,9 +207,15 @@ def _copy_back(entries: list[dict], kept: list[str] | None = None, notes: list[s
                 continue
             out = src / f.relative_to(dest) if dest.is_dir() else src
             try:
-                now, was = _digest(f), before.get(str(f))
+                name = was_named.get(str(f), str(f))
+                now, was = _digest(f), before.get(name)
                 sides = [f.with_name(f.name + s) for s in CARRIED_SIDECARS]
-                if now == was and all(_digest(s) == before.get(str(s)) for s in sides):
+                renamed = os.path.basename(name) != f.name
+                if now == was and not renamed and all(_digest(s) == before.get(str(s)) for s in sides):
+                    continue
+                if off(out):
+                    lost = True
+                    notes.append(f"{out} is a protected name, so the program's file was not written back")
                     continue
                 if _through_link(src, out):
                     raise OSError("it lies behind a link")
@@ -201,13 +228,16 @@ def _copy_back(entries: list[dict], kept: list[str] | None = None, notes: list[s
                     out.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(f, out)
                     changed.append(str(out))
+                if renamed:
+                    os.rename(out.with_name(os.path.basename(name)), out)
+                    changed += [] if str(out) in changed else [str(out)]
                 _mirror_sidecars(f, out, changed)
             except OSError as err:
                 lost = True
                 notes.append(f"{out} could not be written back ({err.strerror or err}), so the program's version is lost")
         for d in [dest, *dirs] if dest.is_dir() else []:
             out = src / d.relative_to(dest)
-            if str(d) in e["dirs"] or any(x.startswith("pytest-of-") for x in d.relative_to(dest).parts) or out.is_dir():
+            if str(d) in e["dirs"] or any(x.startswith("pytest-of-") for x in d.relative_to(dest).parts) or out.is_dir() or off(out):
                 continue
             try:
                 if _through_link(src, out):
@@ -294,10 +324,13 @@ def _build_env(workdir: str) -> dict:
     return {
         "PATH": os.environ.get("PATH", ""),
         "HOME": workdir,
+        "USERPROFILE": workdir,
+        "USERNAME": "sandbox",
         "TEMP": workdir,
         "TMP": workdir,
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONIOENCODING": "utf-8",
+        "PYTHONUTF8": "1",  # for a program that the program starts; the program itself runs with -I, which ignores these
         "PYTHONUNBUFFERED": "1",
         "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
         CHILD_ENV: "1",
@@ -333,6 +366,7 @@ def run_sandboxed(
     readable_paths=(),
     programs_hint: str = "",
     copy: bool = False,
+    protected_names: bool = False,
 ) -> dict:
     scopes = [p if isinstance(p, (tuple, list)) else (p, None) for p in allowed_paths or []]
     notes: list[str] = []
@@ -354,7 +388,7 @@ def run_sandboxed(
         links, left_out, unread = [], [], []
         for src, rel in _outermost(scopes, workdir):
             entry = link_into(workdir, src, rel, skip_multilinked=bool(protected_paths), protected=protected_paths,
-                              left_out=left_out, copy=copy, unread=unread)
+                              left_out=left_out, copy=copy, unread=unread, by_name=protected_names)
             if entry:
                 links.append(entry)
 
@@ -365,7 +399,7 @@ def run_sandboxed(
         script = Path(workdir) / "_run.py"
         while script.exists():  # a scope of "." is this folder, and the task may have a file of that name
             script = script.with_name(f"_run_{os.urandom(4).hex()}.py")
-        script.write_text(code, encoding="utf-8")
+        script.write_text(code, encoding="utf-8", newline="")
         launcher, guard, tools = (base / n for n in ("launch.py", "guard.py", "tools.py"))
         guard.write_text(_GUARD_TEMPLATE.format(
             roots=[str(Path(p).resolve()) for p, _ in scopes],
@@ -373,6 +407,9 @@ def run_sandboxed(
             protected=[str(p) for p in protected_paths] + [
                 str(Path(e["dest"]) / Path(p).resolve().relative_to(e["src"])) for e in links if e["mode"] == "copy"
                 for p in protected_paths if Path(p).resolve().is_relative_to(e["src"])],
+            task=[p for e in links for p in (e["src"], e["dest"])] if protected_names else [],
+            shut_dirs=PROTECTED_DIRS,
+            shut_files=PROTECTED_FILES,
             deny_spawn=not allow_programs,
             spawn_hint=programs_hint,
             streams=_platform.has_data_streams(),
@@ -384,17 +421,18 @@ def run_sandboxed(
             readable=[str(p) for p in readable_paths],
             touch_path=touch_path,
         ), encoding="utf-8")
-        tools.write_text(preamble, encoding="utf-8")
+        mark = TOOLCALL_MARKER + secrets.token_hex(16)
+        tools.write_text(preamble.replace(repr(TOOLCALL_MARKER), repr(mark), 1), encoding="utf-8", newline="")
         launcher.write_text(_LAUNCH_TEMPLATE.format(program=str(script), guard=str(guard), preamble=str(tools)),
                             encoding="utf-8")
 
         env = _build_env(workdir)
-        argv = [*interpreter_argv(), str(launcher)]
+        argv = [*interpreter_argv(), "-X", "utf8", str(launcher)]
 
         if tool_handler is None:
             result = _run_streaming(argv, workdir, env, timeout_s, on_output, limits)
         else:
-            result = _run_with_bridge(argv, workdir, env, timeout_s, tool_handler, limits)
+            result = _run_with_bridge(argv, workdir, env, timeout_s, tool_handler, limits, mark)
 
         script.unlink(missing_ok=True)
         for why, names in ((LEFT_OUT, left_out), (UNREAD, unread)):
@@ -421,6 +459,7 @@ def run_sandboxed(
 
 
 LIVE_CAP = 20_000
+DRAIN_S = 10
 
 
 def _run_streaming(argv: list[str], workdir: str, env: dict, timeout_s: int, on_output, limits: dict = _LIMITS) -> dict:
@@ -465,8 +504,10 @@ def _run_streaming(argv: list[str], workdir: str, env: dict, timeout_s: int, on_
             for r in readers:
                 r.join(5)
             return {"stdout": "", "stderr": "TIMEOUT", "returncode": -1}
+        close()  # a program left running would keep the pipes open
+        end = time.monotonic() + DRAIN_S
         for r in readers:
-            r.join(30)
+            r.join(max(0, end - time.monotonic()))
     finally:
         close()
     note = _platform.exit_note(proc, timeout_s)
@@ -477,7 +518,7 @@ def _run_streaming(argv: list[str], workdir: str, env: dict, timeout_s: int, on_
 
 def _run_with_bridge(
     argv: list[str], workdir: str, env: dict, timeout_s: int, handler: ToolHandler,
-    limits: dict = _LIMITS,
+    limits: dict = _LIMITS, mark: str = TOOLCALL_MARKER,
 ) -> dict:
     popen = dict(cwd=workdir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                  stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
@@ -519,7 +560,7 @@ def _run_with_bridge(
         assert proc.stdout is not None and proc.stdin is not None
         fresh = True
         for line in iter(lambda: proc.stdout.readline(65536), ""):
-            call, fresh = fresh and line.startswith(TOOLCALL_MARKER), line.endswith("\n")
+            call, fresh = fresh and line.startswith(mark), line.endswith("\n")
             if call:
                 n_tool_calls += 1
                 parts, size = [line], len(line)
@@ -530,7 +571,7 @@ def _run_with_bridge(
                 try:
                     if size > TOOLCALL_CAP:
                         raise ValueError(f"the call is too long: at most {TOOLCALL_CAP} characters")
-                    req = json.loads("".join(parts)[len(TOOLCALL_MARKER):])
+                    req = json.loads("".join(parts)[len(mark):])
                     result = handler(req["tool"], req.get("args", {}) or {})
                     reply = {"ok": True, "result": result}
                 except Exception as e:  # noqa: BLE001
@@ -538,8 +579,8 @@ def _run_with_bridge(
                 try:
                     proc.stdin.write(json.dumps(reply, default=str) + "\n")
                     proc.stdin.flush()
-                except (BrokenPipeError, ValueError):
-                    break
+                except (OSError, ValueError):
+                    pass  # the program has ended; what it printed is still read
             else:
                 out.add(line)
         proc.wait(timeout=5)
