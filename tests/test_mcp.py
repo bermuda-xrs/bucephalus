@@ -326,3 +326,9 @@ def test_a_program_that_does_not_exist_is_told_too(ctx, task, mcp):
 
     mcp(FINAL, argv=["no-such-program-here"])
     assert ["could not start" in r["text"] for r in retries.recent(ctx, 0) if r["kind"] == "mcp.trouble"] == [True]
+
+
+def test_a_required_argument_with_a_hyphen_is_shown_as_required(ctx, mcp):
+    mcp(FINAL)
+    assert ctx.tools.get("mcp__fake__hyphen").schema["required"] == ["repo_path"]
+    assert ctx.tools.get("mcp__fake__add").schema["required"] == ["a", "b"]
