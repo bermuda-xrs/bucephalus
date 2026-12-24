@@ -40,11 +40,13 @@ def _verified_state(ctx, task_id: str) -> dict:
     return {"head": head[:16] if head else None, "anchor": state}
 
 
-def run_task(ctx, task_id: str) -> TaskResult:
+def run_task(ctx, task_id: str, due=None) -> TaskResult:
     from ...plan.board import is_board, run_board
     from ...runlock import task_lock
 
     with task_lock(ctx, task_id):
+        if due is not None and not due():
+            return TaskResult(task_id, "not_due")
         task, board = load_task(ctx.conn, task_id), is_board(ctx, task_id)
         if (refused := not_started(ctx, task)) is not None:
             return refused

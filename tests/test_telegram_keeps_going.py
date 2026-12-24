@@ -229,3 +229,13 @@ def test_the_notifications_command_shows_a_telegram_trouble(bot):
     out = Console(file=StringIO(), width=200)
     cmd_notifications(bot.ctx, SimpleNamespace(all=False, seen=False), out)
     assert "Telegram is not read: no route" in out.file.getvalue()
+
+
+def test_a_parked_run_names_the_question_of_its_child(bot):
+    from agent.schedule import notifications, notify_parked
+
+    parent = bot.handle_update(message(uid=1))["task_id"]
+    _, aid = _child_asks(bot.ctx, parent)
+    notify_parked(bot.ctx, parent, aid)
+    d = next(n["detail"] for n in notifications(bot.ctx.conn) if n["kind"] == "parked")
+    assert d["tool"] == "write_file" and "work/c.txt" in d["preview"]

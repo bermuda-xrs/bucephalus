@@ -380,3 +380,31 @@ def test_a_tier_is_priced_as_the_model_the_program_served(fake):
     assert b.price.input == 4.0
     b.complete("P", "t")
     assert b.price.input == 5.0
+
+
+def test_a_program_that_never_reads_the_prompt_is_a_stall(fake):
+    b = fake(OK, read_idle_s=1.0)
+    (fake.dir / "deaf").touch()
+    with pytest.raises(stall.ModelStall):
+        b.complete("P", "x" * 5_000_000)
+
+
+def test_the_child_gets_only_what_it_needs_to_run_and_sign_in(fake, monkeypatch):
+    others = ("OPENAI_API_KEY", "XAI_API_KEY", "GH_TOKEN", "GITHUB_PAT", "SOME_SERVICE_KEY", "DB_PASSWORD",
+              "AWS_ACCESS_KEY_ID", "AWS_PROFILE", "GOOGLE_APPLICATION_CREDENTIALS", "AZURE_CLIENT_ID",
+              "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
+    needed = ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_GIT_BASH_PATH", "HTTPS_PROXY", "NODE_EXTRA_CA_CERTS",
+              "CLAUDE_CONFIG_DIR", "HOME", "USERPROFILE")
+    for k in (*others, *needed):
+        monkeypatch.setenv(k, f"v-{k}")
+    b = fake(OK)
+    env = claude_cli.child_env(b.cfg)
+    assert [k for k in others if k in env] == []
+    assert [k for k in needed if env.get(k) != f"v-{k}"] == [] and "PATH" in {k.upper() for k in env}
+
+
+def test_a_plan_without_the_long_window_is_not_a_spent_plan(fake):
+    text = "API Error: Extra usage is required for 1M context"
+    with pytest.raises(BackendError, match="1M context") as e:
+        fake([assistant({"type": "text", "text": text}, error="rate_limit"), result(is_error=True, result=text)]).complete("P", "t")
+    assert not isinstance(e.value, PlanLimit)

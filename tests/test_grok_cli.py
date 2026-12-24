@@ -317,3 +317,11 @@ def test_the_backend_reaches_grok_only_through_the_program():
 def test_a_fake_backend_call_reaches_no_network(fake):
     fake(OK).complete("P", "t")
     assert not sandbox.drain()
+
+
+@pytest.mark.parametrize("msg", ["Context length limit exceeded", "context window limit reached: 300000 tokens",
+                                 "Input tokens limit exceeded", "The prompt is too long: limit exceeded"])
+def test_a_prompt_that_is_too_long_is_not_a_spent_plan(fake, msg):
+    with pytest.raises(BackendError, match="too long") as e:
+        fake([error(msg)]).complete("P", "t")
+    assert not isinstance(e.value, PlanLimit)
