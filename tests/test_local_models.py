@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -328,3 +329,51 @@ def test_is_up_and_unload_never_touch_the_users_port(call, monkeypatch):
     monkeypatch.setattr(local.httpx, "post", lambda *a, **k: pytest.fail("asked the user's Ollama"))
     with pytest.raises(local.Refused, match="user's own"):
         call("http://localhost:11434")
+
+
+class SlowServer:
+    def __init__(self, monkeypatch):
+        self.started, self.up, self.pid = 0, False, 4242
+        monkeypatch.setattr(local.shutil, "which", lambda n: "ollama")
+        monkeypatch.setattr(local, "is_up", lambda e: self.up)
+        monkeypatch.setattr(local.subprocess, "Popen", self)
+        monkeypatch.setattr(local, "_owned", {})
+
+    def __call__(self, *a, **kw):
+        self.started += 1
+        return self
+
+    def poll(self):
+        return None
+
+
+def test_a_slow_server_is_waited_for_not_started_again(monkeypatch, tmp_path):
+    s = SlowServer(monkeypatch)
+    with pytest.raises(local.Refused, match="did not start"):
+        local.start_server("http://127.0.0.1:11999", tmp_path, wait_s=0.1)
+    with pytest.raises(local.Refused, match="did not start"):
+        local.start_server("http://127.0.0.1:11999", tmp_path, wait_s=0.1)
+    s.up = True
+    local.start_server("http://127.0.0.1:11999", tmp_path, wait_s=0.1)
+    assert s.started == 1
+
+
+def test_two_starts_at_once_start_one_server(monkeypatch, tmp_path):
+    s = SlowServer(monkeypatch)
+    runs = [threading.Thread(target=local.start_server, args=("http://127.0.0.1:11999", tmp_path)) for _ in range(4)]
+    for t in runs:
+        t.start()
+    time.sleep(0.5)
+    s.up = True
+    for t in runs:
+        t.join(10)
+    assert s.started == 1
+
+
+def test_a_server_that_died_is_started_again(monkeypatch, tmp_path):
+    s = SlowServer(monkeypatch)
+    s.poll = lambda: 1
+    for _ in range(2):
+        with pytest.raises(local.Refused):
+            local.start_server("http://127.0.0.1:11999", tmp_path, wait_s=0.1)
+    assert s.started == 2

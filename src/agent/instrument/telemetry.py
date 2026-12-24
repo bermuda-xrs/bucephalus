@@ -40,9 +40,12 @@ def complete_call(conn: sqlite3.Connection, call_id: int, usage: TokenUsage,
     conn.commit()
 
 
-def abort_call(conn: sqlite3.Connection, call_id: int, wall_ms: int, outcome: str) -> None:
-    conn.execute("UPDATE calls SET wall_ms=?, outcome=? WHERE id=?",
-                 (wall_ms, outcome, call_id))
+def abort_call(conn: sqlite3.Connection, call_id: int, wall_ms: int, outcome: str, usage: TokenUsage | None = None,
+               cost: float | None = None, price_flag: str | None = None) -> None:
+    tokens = (usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cache_write_tokens) if usage else (None,) * 4
+    conn.execute("UPDATE calls SET wall_ms=?, outcome=?, input_tokens=?, output_tokens=?, cache_read_tokens=?, "
+                 "cache_write_tokens=?, cost_usd=?, price_flag=? WHERE id=?",
+                 (wall_ms, outcome, *tokens, cost, price_flag, call_id))
     conn.commit()
 
 
@@ -92,7 +95,7 @@ class Telemetry:
         m = TaskMetrics(task_id=task_id)
         rows = self.conn.execute(
             f"""SELECT backend, input_tokens, output_tokens, cache_read_tokens,
-                       cache_write_tokens, {API_USD}, wall_ms, escalated
+                       cache_write_tokens, {API_USD}, wall_ms, escalated, outcome
                 FROM calls WHERE task_id=?""",
             (task_id,),
         ).fetchall()
@@ -100,8 +103,8 @@ class Telemetry:
         uncached = 0
         escalated = 0
         measurable = False
-        for backend, ti, to, cr, cw, cost, wall, esc in rows:
-            if ti is None:
+        for backend, ti, to, cr, cw, cost, wall, esc, outcome in rows:
+            if outcome != "returned":
                 m.n_unreturned += 1
             total = (ti or 0) + (to or 0) + (cr or 0) + (cw or 0)
             if backend in self.cloud_backends:
@@ -111,7 +114,7 @@ class Telemetry:
             m.cost_usd += cost or 0.0
             m.wall_ms += wall or 0
             escalated += esc
-            if backend in self.cache_reporting and ti is not None:
+            if backend in self.cache_reporting and outcome == "returned":
                 measurable = True
                 cache_read += cr or 0
                 uncached += ti + (cw or 0)
@@ -144,9 +147,9 @@ class Telemetry:
         # the upper median, read off the index: routing asks this on every decision, the table only grows
         row = self.conn.execute(
             """SELECT output_tokens FROM calls
-               WHERE backend=? AND purpose=? AND output_tokens IS NOT NULL
+               WHERE backend=? AND purpose=? AND outcome='returned'
                ORDER BY output_tokens LIMIT 1 OFFSET
-               (SELECT COUNT(*) / 2 FROM calls WHERE backend=? AND purpose=? AND output_tokens IS NOT NULL)""",
+               (SELECT COUNT(*) / 2 FROM calls WHERE backend=? AND purpose=? AND outcome='returned')""",
             (backend, purpose, backend, purpose),
         ).fetchone()
         return float(row[0]) if row else None
@@ -158,7 +161,7 @@ class Telemetry:
         ):
             row = self.conn.execute(
                 f"SELECT COALESCE(SUM(output_tokens),0), COALESCE(SUM(wall_ms),0) "  # noqa: S608
-                f"FROM calls WHERE backend=? AND output_tokens IS NOT NULL {where}",
+                f"FROM calls WHERE backend=? AND outcome='returned' {where}",
                 args,
             ).fetchone()
             tokens, wall_ms = row[0] or 0, row[1] or 0

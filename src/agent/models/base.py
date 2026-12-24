@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import logging
 import os
 import re
 import time
+from email.utils import parsedate_to_datetime
 from typing import Callable, Protocol, runtime_checkable
 from urllib.parse import urlparse
 
@@ -10,6 +12,33 @@ from .. import keystore
 from ..config import BackendConfig
 from ..cost import Price, price
 from ..kernel.types import ModelResponse, TokenUsage
+
+log = logging.getLogger(__name__)
+
+OTHERS = re.compile(r"^(ANTHROPIC|OPENAI|XAI|GH|GITHUB|COPILOT|CLAUDE_CODE|AWS|AZURE|GOOGLE|GCLOUD|CLOUDSDK|CLOUD_ML|VERTEX)_"
+                    r"|_KEY$|_TOKEN$|_PAT$|SECRET|PASSWORD|PASSPHRASE|CREDENTIAL", re.I)
+TOO_LONG = re.compile(r"context[ _-]?(length|window|size|limit)|maximum context|(long|\b\d+[km]) context|\btoo (long|large)\b"
+                      r"|(prompt|input|output)[ _-]tokens?[ _-](count|limit)", re.I)
+
+
+def child_env(who: str, hide: re.Pattern | None = None, keep: frozenset[str] = frozenset()) -> dict[str, str]:
+    env = {k: v for k, v in keystore.scrubbed(dict(os.environ)).items()
+           if k.upper() in keep or not (OTHERS.search(k) or (hide and hide.search(k)))}
+    if gone := sorted(set(os.environ) - set(env)):
+        log.info("%s: not passed to the child: %s", who, ", ".join(gone))
+    return env
+
+
+def retry_after(headers) -> float:
+    raw = str(headers.get("retry-after") or "").strip()
+    try:
+        return max(float(raw), 0.0)
+    except ValueError:
+        pass
+    try:
+        return max(parsedate_to_datetime(raw).timestamp() - time.time(), 0.0)
+    except (ValueError, OverflowError, OSError):
+        return 0.0
 
 
 @runtime_checkable

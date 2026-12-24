@@ -20,6 +20,9 @@ def main() -> int:
     if sys.argv[1:3] == ["auth", "status"]:
         out((d / "auth.json").read_text(encoding="utf-8") if (d / "auth.json").exists() else {"loggedIn": False})
         return 0
+    if (d / "deaf").exists():
+        time.sleep(15)
+        return 0
     n = len(list(d.glob("call-*.json"))) + 1
     cwd = Path.cwd()
     files = {p.name: p.read_text(encoding="utf-8") for p in cwd.iterdir() if p.is_file()}

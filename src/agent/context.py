@@ -114,6 +114,7 @@ class AgentContext:
         from . import plan_limit, retries
         from .instrument.telemetry import abort_call, begin_call, complete_call
         from .models.base import PlanLimit, Retryable
+        from .models.stall import used_by_failed
         from .tokens import count_tokens
 
         b = plan_limit.route(self, self.backends[backend] if isinstance(backend, str) else backend)
@@ -127,7 +128,12 @@ class AgentContext:
             resp = b.complete(**kwargs)
         except BaseException as e:
             stopped = "interrupted" if isinstance(e, (KeyboardInterrupt, SystemExit)) else "error"
-            abort_call(self.conn, cid, int((time.time() - t0) * 1000), getattr(e, "outcome", stopped))
+            usage, exact = used_by_failed(e, est) or (None, True)
+            cost = b.price.of(usage) if usage else None
+            abort_call(self.conn, cid, int((time.time() - t0) * 1000), getattr(e, "outcome", stopped), usage, cost,
+                       price_flag="tier_max" if usage and b.price.estimated else None if exact else "tokens_estimated")
+            if usage:
+                self._charge(task, b, cost)
             if isinstance(e, Retryable) and (limit := self.config.limits.max_retries):
                 stopped = retry >= limit
                 retries.tell(self, task_id, f"A {purpose} call to {b.name}", retry + (not stopped), str(e), stopped=stopped)
@@ -147,11 +153,17 @@ class AgentContext:
         if getattr(b, "tier", None) and (b.name, served) not in self._announced:
             self._announced.add((b.name, served))
             self.log.append(task_id, "model.resolved", {"backend": b.name, "tier": b.tier, "model": served})
-        if b.cfg.billing == "api":
-            if not isinstance(task, str):
-                self.log.append(task_id, "task.budget_spent", {"usd": round(cost, 8)})
-            ledger.check_after(self, task_id)
+        self._charge(task, b, cost)
         return resp
+
+    def _charge(self, task, b, cost: float) -> None:
+        from . import cost as ledger
+
+        if b.cfg.billing != "api":
+            return
+        if not isinstance(task, str):
+            self.log.append(task.id, "task.budget_spent", {"usd": round(cost, 8)})
+        ledger.check_after(self, task if isinstance(task, str) else task.id)
 
     def freeze_project_notes(self, task) -> str:
         if task.id not in self._notes_frozen:

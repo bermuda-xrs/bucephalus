@@ -130,7 +130,7 @@ def check_before(ctx, task_id: str, b=None) -> None:
 
 
 def _tell_estimated(ctx, task_id: str) -> None:
-    row = ctx.conn.execute("SELECT backend, model FROM calls WHERE task_id=? AND price_flag IS NOT NULL ORDER BY id DESC LIMIT 1",
+    row = ctx.conn.execute("SELECT backend, model FROM calls WHERE task_id=? AND price_flag='tier_max' ORDER BY id DESC LIMIT 1",
                            (task_id,)).fetchone()
     if row is None or any(e["payload"].get("estimated") == row[0] for e in ctx.log.events(task_id, "budget.warning")):
         return
