@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from browser_console import PATIENCE_S
+
 from agent.execute.loop import run_task
 from agent.kernel.types import Budget, Taint, TaskContract
 
@@ -259,7 +261,7 @@ def test_a_signed_plan_that_did_not_start_can_be_run(console, ctx):
     page.route("**/run", lambda route: route.fulfill(status=503, json={"detail": "the server is busy"}))
     page.evaluate("([t, p]) => sign(t, p)", [tid, plan.id])
     run = page.get_by_role("button", name="Run", exact=True)
-    run.wait_for(timeout=5000)
+    run.wait_for()
     page.unroute("**/run")
     ctx.backends["cloud"].queue('<final>{"answer": "all done"}</final>')
     run.click()
@@ -486,7 +488,7 @@ def test_a_conversation_deleted_elsewhere_leaves_the_screen(console, ctx):
     console.expect_failure(f"/conversations/{cid}")
     console.page.evaluate("id => fetch(`/conversations/${id}/delete`, {method: 'POST', body: '{\"phrase\": \"delete\"}', "
                           "headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN}})", cid)
-    console.shows("Plan once, walk away", timeout=10)
+    console.shows("Plan once, walk away")
 
 
 def test_deleting_an_empty_conversation_says_no_records(console, ctx):
@@ -647,11 +649,11 @@ def test_nothing_can_be_allowed_while_the_record_cannot_be_checked(console, how,
     console.until("!document.querySelector('.approval .hold').disabled")
     console.expect_failure("/")
     page.route(re.compile(r"/alerts$" if "odd" in how or "list" in how else r"/(alerts|conversations|tasks|approvals)"), UNREADABLE[how])
-    console.until("document.querySelector('.approval .hold').disabled", timeout=10)
+    console.until("document.querySelector('.approval .hold').disabled")
     console.shows("could not be checked")
     assert page.get_by_role("button", name="Refuse").is_enabled()
     page.unroute_all()
-    console.until("!document.querySelector('.approval .hold').disabled", timeout=10)
+    console.until("!document.querySelector('.approval .hold').disabled")
 
 
 def test_a_plan_cannot_be_signed_before_the_record_was_checked(console, ctx):
@@ -668,7 +670,7 @@ def test_a_plan_cannot_be_signed_before_the_record_was_checked(console, ctx):
     page.evaluate("([t, p]) => sign(t, p)", [tid, plan.id])
     assert ctx.conn.execute("SELECT status FROM plans WHERE task_id=?", (tid,)).fetchone()[0] == "drafted"
     page.unroute("**/alerts")
-    console.until("!document.querySelector('.plan .btn.primary').disabled", timeout=10)
+    console.until("!document.querySelector('.plan .btn.primary').disabled")
 
 
 # ---- Z11
@@ -867,7 +869,7 @@ def test_a_skill_file_can_be_chosen_by_keyboard(console):
     page.keyboard.press("Tab")
     assert page.evaluate("document.activeElement.id") == "kFile"
     page.keyboard.press("Enter")
-    end = time.monotonic() + 8
+    end = time.monotonic() + PATIENCE_S
     while not chosen and time.monotonic() < end:
         page.wait_for_timeout(50)
     assert chosen
