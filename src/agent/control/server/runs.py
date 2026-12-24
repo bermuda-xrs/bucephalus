@@ -21,6 +21,7 @@ TRACE_EVENTS = ("model.called", "model.returned", "model.thought", "tool.intent"
 
 class Rewind(BaseModel):
     step: int | None = None
+    event: int | None = None
     what: str = "both"
 
 
@@ -45,7 +46,7 @@ def register(app: FastAPI, ctx) -> None:
         from ...execute.rewind import list_checkpoints
 
         task_or_404(ctx, task_id)
-        return [{"step": c["step"], "sha": c["sha"], "entries": c["entries"]} for c in list_checkpoints(ctx, task_id)]
+        return [{k: c[k] for k in ("event", "at", "step", "sha", "entries")} for c in list_checkpoints(ctx, task_id)]
 
     @app.get("/tasks/{task_id}/calls")
     def get_calls(task_id: str) -> list:
@@ -105,7 +106,7 @@ def register(app: FastAPI, ctx) -> None:
             if _runs.get(task_id) and _runs[task_id].is_alive():
                 raise HTTPException(409, "the task is running; pause it first")
         try:
-            return undo(ctx, task_id) if body.what == "undo" else rewind(ctx, task_id, body.step, body.what)
+            return undo(ctx, task_id) if body.what == "undo" else rewind(ctx, task_id, body.step, body.what, body.event)
         except RewindError as e:
             raise HTTPException(409, str(e)) from e
 
