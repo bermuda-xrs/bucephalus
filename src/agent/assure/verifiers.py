@@ -7,12 +7,15 @@ import re
 import secrets
 import shutil
 import subprocess
+import tempfile
 import tomllib
 from pathlib import Path
 from typing import Protocol
 
 from ..kernel.events import canonical
 from ..kernel.types import TaskContract, VerifyResult
+from .schema import refusal
+from .schema import validate as _validate
 
 
 class Verifier(Protocol):
@@ -47,25 +50,69 @@ class AlwaysPass:
         )
 
 
+PROGRAMS_HINT = ("; to let this project's own tests start programs, set sandbox.tests_may_start_programs: true in its "
+                 "config file")
+
+
+def _fences(ctx) -> dict:
+    cfg = getattr(ctx, "config", None)
+    return {"allow_programs": bool(cfg and cfg.sandbox.tests_may_start_programs),
+            "programs_hint": PROGRAMS_HINT}
+
+
+def _protected(ctx, task) -> list[str]:
+    from ..security.capabilities import task_state_paths
+
+    return [str(p) for p in task_state_paths(ctx, task)] if ctx is not None and task is not None else []
+
+
+def _left_out(r: dict) -> str:
+    from ..execute.sandbox import LEFT_OUT
+
+    return "".join(f"\n{n}" for n in r.get("notes") or [] if n.startswith(LEFT_OUT))
+
+
+PYTEST_SETTINGS = ("pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg")
+
+
+def _pytest_settings(workdir: Path) -> list[str]:
+    # pytest looks for its settings in every folder above the tests, and stops with an error when it may not read them
+    temp = Path(tempfile.gettempdir()).resolve()
+    out = []
+    for above in (workdir.resolve().parents, [temp, *temp.parents]):
+        for i, d in enumerate(above):
+            found = [d / n for n in (*PYTEST_SETTINGS, "conftest.py", "setup.py") if (d / n).is_file()]
+            if found:  # then pytest starts there, and lists the folders on the way down
+                out += [*found, *above[:i + 1]]
+    return [str(p) for p in out]
+
+
 class PytestVerifier:
     kind = "pytest"
     inspects = "workspace"
 
+    def __init__(self, ctx=None):
+        self.ctx = ctx
+
     def check(self, artifact: str, contract: TaskContract,
-              root: str | None = None) -> VerifyResult:
+              root: str | None = None, task=None) -> VerifyResult:
         from ..execute.sandbox import run_sandboxed
 
         workdir = _workdir(contract, root)
         if not workdir.is_dir():
             return _refuse(self.kind, f"no workspace at {workdir}")
+        protected, here = _protected(self.ctx, task), workdir.resolve()
+        hidden = [f"--ignore={p.relative_to(here)}" for p in map(Path, protected) if p != here and p.is_relative_to(here)]
         harness = (
-            f"import os, sys\nos.chdir({workdir.name!r})\n"
+            f"import os, sys\nos.chdir(os.path.realpath({workdir.name!r}))\n"
+            "os.environ['PYTEST_XDIST_AUTO_NUM_WORKERS'] = '0'\n"
             "sys.dont_write_bytecode = True\nsys.path.insert(0, os.getcwd())\n"
             "import pytest\nsys.exit(pytest.main(['-q', '--no-header', "
             "'-p', 'no:cacheprovider', '-p', 'no:logging', "
-            "'-p', 'no:faulthandler', '.']))\n")
-        r = run_sandboxed(harness, allowed_paths=[str(workdir)], timeout_s=120)
-        out = (r["stdout"] + r["stderr"])[-6000:]
+            f"'-p', 'no:faulthandler', *{hidden!r}, '.']))\n")
+        r = run_sandboxed(harness, allowed_paths=[str(workdir)], timeout_s=120, protected_paths=protected,
+                          readable_paths=_pytest_settings(workdir), **_fences(self.ctx))
+        out = (r["stdout"] + r["stderr"])[-6000:] + _left_out(r)
         passed = r["returncode"] == 0
         return VerifyResult(
             passed=passed, score=1.0 if passed else _pytest_score(out),
@@ -146,6 +193,8 @@ class JsonSchemaVerifier:
     def check(self, artifact: str, contract: TaskContract,
               root: str | None = None) -> VerifyResult:
         schema = contract.output_schema or {}
+        if why := refusal(self.kind, schema):
+            return _refuse(self.kind, why)
         if not _validate({}, schema):
             return _refuse(self.kind, "this output_schema accepts the empty "
                                       "object {}, so it cannot tell an answer "
@@ -164,49 +213,6 @@ class JsonSchemaVerifier:
             observation="; ".join(errors) or "schema satisfied",
             verifier_id=self.kind,
         )
-
-
-TYPES = {
-    "object": dict, "array": list, "string": str, "null": type(None),
-    "integer": int, "number": (int, float), "boolean": bool,
-}
-
-
-def _is_type(data, t: str) -> bool:
-    return isinstance(data, TYPES[t]) and (t == "boolean" or not isinstance(data, bool))
-
-
-def _same(a, b) -> bool:
-    if isinstance(a, dict) and isinstance(b, dict):
-        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
-    if isinstance(a, list) and isinstance(b, list):
-        return len(a) == len(b) and all(map(_same, a, b))
-    return isinstance(a, bool) == isinstance(b, bool) and a == b
-
-
-def _validate(data, schema: dict, path: str = "$") -> list[str]:
-    errs: list[str] = []
-    if isinstance(data, float) and not math.isfinite(data):
-        return [f"{path}: {data} is not a finite number"]
-    if not schema:
-        return errs
-    t = schema.get("type")
-    wanted = t if isinstance(t, list) else [t]
-    if wanted and all(w in TYPES for w in wanted) and not any(_is_type(data, w) for w in wanted):
-        return [f"{path}: expected {' or '.join(wanted)}, got {type(data).__name__}"]
-    if "object" in wanted and isinstance(data, dict):
-        for key in schema.get("required", []):
-            if key not in data:
-                errs.append(f"{path}: missing required key {key!r}")
-        for key, sub in (schema.get("properties") or {}).items():
-            if key in data:
-                errs.extend(_validate(data[key], sub, f"{path}.{key}"))
-    if "array" in wanted and isinstance(data, list) and "items" in schema:
-        for i, item in enumerate(data):
-            errs.extend(_validate(item, schema["items"], f"{path}[{i}]"))
-    if "enum" in schema and not any(_same(data, v) for v in schema["enum"]):
-        errs.append(f"{path}: {data!r} not in enum")
-    return errs
 
 
 DEFAULT_AGREEMENT = 2 / 3
@@ -259,6 +265,8 @@ class ExpectedValueVerifier:
     def check(self, artifact: str, contract: TaskContract,
               root: str | None = None) -> VerifyResult:
         schema = contract.output_schema or {}
+        if why := refusal(self.kind, schema):
+            return _refuse(self.kind, why)
         expected = schema.get("x-expected")
         if expected is None or not _checks_something(expected):
             return VerifyResult(
@@ -365,8 +373,11 @@ class VerifyProgramVerifier:
     inspects = "workspace"
     SCRIPT = "verify.py"
 
+    def __init__(self, ctx=None):
+        self.ctx = ctx
+
     def check(self, artifact: str, contract: TaskContract,
-              root: str | None = None) -> VerifyResult:
+              root: str | None = None, task=None) -> VerifyResult:
         from ..execute.sandbox import run_sandboxed
 
         base = Path(root) if root else Path.cwd()
@@ -378,6 +389,14 @@ class VerifyProgramVerifier:
             cand = base / contract.grader_dir / self.SCRIPT
             if cand.exists():
                 script = cand
+        # grader_dir is the user's own, and protected from the task; a verify.py in the task's folders may be the model's
+        # it may import the task's code, so the agent's own state stays out of reach; its own folder does not
+        fences = {"allow_programs": True, "allow_reads": True}
+        if script is not None:
+            own = script.resolve()
+            fences["protected_paths"] = [p for p in _protected(self.ctx, task) if not own.is_relative_to(p)]
+        else:
+            fences = {"protected_paths": _protected(self.ctx, task), **_fences(self.ctx)}
         if script is None:
             for s_ in scope:
                 cand = base / s_ / self.SCRIPT
@@ -392,13 +411,17 @@ class VerifyProgramVerifier:
                 verifier_id=self.kind,
             )
 
+        if not workdir.is_dir():
+            return _refuse(self.kind, f"no workspace at {workdir}")
+
         nonce = secrets.token_hex(16)
-        harness = (
+        before = (
             "import os as _o\n"
             "from json.encoder import encode_basestring_ascii as _q\n"
             "try:\n    _o.remove(__file__)\nexcept OSError:\n    pass\n"
-            f"_o.chdir({workdir.name!r})\n\n"
-            + script.read_text(encoding="utf-8")
+            f"_o.chdir({workdir.name!r})\n")
+        harness = (
+            script.read_text(encoding="utf-8")
             + "\n\ndef _verdict(_w=_o.write, _x=_o._exit, _f=float, _q=_q, _s=str):\n"
             "    try:\n"
             "        _p, _sc = check()\n"
@@ -412,7 +435,7 @@ class VerifyProgramVerifier:
             "    _x(0)\n\n\n"
             "_verdict()\n"
         )
-        r = run_sandboxed(harness, allowed_paths=[str(workdir)], timeout_s=60)
+        r = run_sandboxed(harness, allowed_paths=[str(workdir)], timeout_s=60, preamble=before, **fences)
         return self._read_verdict(r, nonce)
 
     @classmethod
@@ -448,12 +471,12 @@ class VerifyProgramVerifier:
 def default_verifiers(ctx=None) -> dict[str, Verifier]:
     reg: dict[str, Verifier] = {
         "always_pass": AlwaysPass(),
-        "pytest": PytestVerifier(),
+        "pytest": PytestVerifier(ctx),
         "ruff": RuffVerifier(),
         "json_schema": JsonSchemaVerifier(),
         "expected_value": ExpectedValueVerifier(),
         "contains_all": ContainsAllVerifier(),
-        "verify_program": VerifyProgramVerifier(),
+        "verify_program": VerifyProgramVerifier(ctx),
     }
     if ctx is not None:
         reg["self_consistency"] = SelfConsistencyVerifier(ctx)

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import logging
 import subprocess
+import threading
 import time
+from concurrent.futures import Future, wait
 from email.utils import parsedate_to_datetime
 
 from ..gitmode import GitModeError
@@ -67,6 +69,7 @@ class Poller:
         self.etag: dict[str, str] = {}
         self.modified: dict[str, str] = {}
         self.waits = Waits()
+        self.due = 0.0
 
     def once(self) -> float:
         delay, blocked = float(self.ctx.config.github.poll_interval_s), []
@@ -145,14 +148,36 @@ class Poller:
         if first:
             notice(self.ctx, None, "github.trouble", {"text": text})
 
+    def poll(self) -> float:
+        left = self.due - time.time()
+        if left <= 0:
+            left = self.once()
+            self.due = time.time() + left
+        return left
+
+    def _isolated(self, where, argv, *, timeout_s: int):
+        # only the isolated run leaves this thread; the database and the polling stay on it
+        iso, job = repair.isolator(self.ctx), Future()
+
+        def work() -> None:
+            try:
+                job.set_result(iso(where, argv, timeout_s=timeout_s))
+            except BaseException as e:  # noqa: BLE001
+                job.set_exception(e)
+
+        threading.Thread(target=work, daemon=True).start()
+        while not wait([job], timeout=self.poll()).done:
+            pass
+        return job.result()
+
     def step(self) -> float:
         if self.waits.left("tasks") <= 0:
             try:
-                run_pending(self.ctx, self.client)
+                run_pending(self.ctx, self.client, self._isolated if repair.isolator(self.ctx) else None)
                 self.waits.ok("tasks")
             except Exception as e:  # noqa: BLE001
                 self._trouble("tasks", "The waiting GitHub tasks stopped", e)
-        return self.once()
+        return self.poll()
 
     def run(self, sleep=time.sleep) -> None:
         while True:

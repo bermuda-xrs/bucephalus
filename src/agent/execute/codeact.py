@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections import Counter
 
 from ..kernel.receipts import execute_once, idempotency_key, run_epoch
 from ..kernel.types import Taint
@@ -34,6 +35,8 @@ class ToolCallDenied(RuntimeError):
 
 def make_tool_handler(ctx, task, step: int = 0):
     from .loop.dispatch import _render_result
+
+    asked: Counter[str] = Counter()
 
     def seen(spec, args, result) -> dict:
         taint = Taint.UNTRUSTED if "removed" in result else spec.output_taint
@@ -68,6 +71,9 @@ def make_tool_handler(ctx, task, step: int = 0):
 
         if spec.side_effecting:
             key = idempotency_key(task.id, step + run_epoch(ctx.conn, task.id), name, args)
+            asked[key] += 1
+            if asked[key] > 1:  # the same call later in the program is a new call, not a retry of the first
+                key = idempotency_key(task.id, f"{key}#{asked[key]}", name, args)
             ctx.log.append(
                 task.id,
                 "tool.intent",

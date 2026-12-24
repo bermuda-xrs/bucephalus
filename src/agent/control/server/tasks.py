@@ -68,7 +68,10 @@ def register(app: FastAPI, ctx) -> None:
             usd=body.budget_usd or ctx.config.limits.default_task_budget_usd,
             seconds=body.budget_seconds or ctx.config.limits.default_task_budget_seconds,
         )
-        task = create_task(ctx.conn, ctx.log, contract, budget)
+        try:
+            task = create_task(ctx.conn, ctx.log, contract, budget)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
         out = {"task_id": task.id, "status": task.status.value}
         if not contract.artifact_scope:
             out["warning"] = ("no artifact_scope: this task may read or write no "

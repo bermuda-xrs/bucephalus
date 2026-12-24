@@ -39,6 +39,10 @@ def create_task(
     origin: str = "local",
     status: TaskStatus = TaskStatus.PENDING,
 ) -> Task:
+    from ..assure.schema import refusal
+
+    if why := refusal(contract.success_criterion, contract.output_schema):
+        raise ValueError(why)
     task_id = task_id or new_task_id()
     now = time.time()
     if parent_id:

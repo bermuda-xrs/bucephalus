@@ -95,6 +95,19 @@ def has_data_streams() -> bool:
     return False
 
 
+def null_names() -> list[str]:
+    return ["/dev/null"]
+
+
+def stdlib_data() -> list[str]:
+    return ["/usr/share/zoneinfo", "/usr/lib/zoneinfo", "/usr/share/lib/zoneinfo", "/etc/zoneinfo",
+            "/etc/mime.types", "/etc/apache2/mime.types"]
+
+
+def forks_unseen() -> bool:
+    return True
+
+
 def _stat_fields(pid: int) -> list[str] | None:
     try:
         with open(f"/proc/{pid}/stat", encoding="utf-8") as fh:

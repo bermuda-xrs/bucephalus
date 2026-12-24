@@ -23,6 +23,9 @@ INTERFACE = {
                               "where the limit cannot be exact",
     "has_data_streams": "whether a path component may name an alternate data "
                         "stream (`name:stream`) - NTFS; refused wherever seen",
+    "null_names": "the names of the null device, as os.path.normcase gives them",
+    "stdlib_data": "files and folders outside Python that its standard library reads",
+    "forks_unseen": "whether multiprocessing starts children without raising an audit event",
     "link_names": "every name (hard link) of an existing file, as absolute "
                   "paths, or None where the platform cannot list them",
     "lock_file": "exclusive, non-blocking lock on an open file; raises OSError if held",

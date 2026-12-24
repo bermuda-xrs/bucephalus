@@ -114,3 +114,15 @@ def test_without_node_javascript_says_it_was_not_checked(tmp_path, monkeypatch):
 
 def test_other_text_files_are_still_left_alone(writes):
     assert "diagnostics" not in writes(_write("work/a.md", "# {broken"))
+
+
+@pytest.mark.parametrize("name,text", [("ruff.toml", 'lint.ignore = ["F401"]\n'), (".ruff.toml", 'exclude = ["*.py"]\nforce-exclude = true\n'),
+                                       ("pyproject.toml", '[tool.ruff.lint]\nignore = ["F401"]\n')])
+def test_the_lint_note_takes_no_settings_from_the_tasks_own_folder(writes, workspace, name, text):
+    (workspace / name).write_text(text, encoding="utf-8")
+    assert "F401" in writes(_write("work/bad.py", "import os\n"))
+
+
+def test_the_lint_note_uses_the_projects_settings_like_the_lint_check(writes, workspace):
+    (workspace.parent / "ruff.toml").write_text('lint.ignore = ["F401"]\n', encoding="utf-8")
+    assert "ruff: clean" in writes(_write("work/bad.py", "import os\n"))

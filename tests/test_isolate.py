@@ -21,8 +21,8 @@ ADDRS = {"github.com": [GITHUB], "api.model.example": [MODEL, "127.0.0.1", "10.0
 
 
 class FakeWsl:
-    def __init__(self, run=(0, b"ran\n"), listing=b"", import_code=0):
-        self.run, self.listing, self.import_code = run, listing, import_code
+    def __init__(self, run=(0, b"ran\n"), listing=b"", import_code=0, started=True):
+        self.run, self.listing, self.import_code, self.started = run, listing, import_code, started
         self.calls: list[list[str]] = []
         self.bundles: list[bytes] = []
 
@@ -35,10 +35,16 @@ class FakeWsl:
             return 0, self.listing
         if stdin is not None:
             self.bundles.append(Path(stdin).read_bytes())
+            begun = self.mark() + b"started\n" if self.started else b""
+            if isinstance(self.run, subprocess.TimeoutExpired):
+                self.run.output = begun
             if isinstance(self.run, BaseException):
                 raise self.run
-            return self.run
+            return self.run[0], begun + self.run[1].replace(b"@MARK@", self.mark())
         return 0, b""
+
+    def mark(self) -> bytes:
+        return re.search(rb'refuse\(\) \{ echo "(\S+) ', self.members()["iso/run.sh"])[1]
 
     def unregistered(self) -> list[str]:
         return [c[1] for c in self.calls if c[0] == "--unregister"]
@@ -136,11 +142,61 @@ def test_a_failed_import_is_unavailable_and_cleaned_up(tree, image):
 
 
 def test_a_refused_setup_is_unavailable_and_cleaned_up(tree, image):
-    wsl = FakeWsl(run=(isolate.REFUSED, f"chown: noise\n{isolate.MARK} a Windows drive is mounted\n".encode()))
+    wsl = FakeWsl(run=(isolate.REFUSED, b"chown: noise\n@MARK@ a Windows drive is mounted\n"), started=False)
     with pytest.raises(IsolationUnavailable, match="Windows drive is mounted"):
         go(tree, image, wsl)
     [name] = wsl.imported()
     assert wsl.unregistered() == [name]
+
+
+def test_a_program_cannot_pass_its_failing_check_off_as_not_run(tree, image):
+    fixed = FakeWsl(run=(199, b"bucephalus-isolation-refused: no\n"))
+    assert go(tree, image, fixed).exit_code == 199
+    leaked = FakeWsl(run=(199, b"@MARK@ no\n"))
+    assert go(tree, image, leaked).exit_code == 199, "once the command has begun, nothing it prints is a refusal"
+
+
+def test_the_marker_is_new_for_each_run_and_only_root_can_read_it(tree, image):
+    wsl = FakeWsl()
+    go(tree, image, wsl)
+    first = wsl.mark()
+    go(tree, image, wsl)
+    assert first != wsl.mark() and len(wsl.mark()) > 40
+    with tarfile.open(fileobj=io.BytesIO(wsl.bundles[-1])) as t:
+        holders = [m for m in t.getmembers() if m.isfile() and wsl.mark() in t.extractfile(m).read()]
+    assert [(m.name, m.mode, m.uid) for m in holders] == [("iso/run.sh", 0o600, 0)]
+
+
+def test_the_start_is_told_before_the_command_may_begin(tree, image):
+    wsl = FakeWsl()
+    go(tree, image, wsl)
+    script = wsl.members()["iso/run.sh"].decode()
+    assert script.index("started") < script.index("touch /iso/ready") < script.index("wait $P")
+    assert script.rindex("|| fail") < script.index("touch /iso/ready")
+
+
+@pytest.mark.parametrize("run", [(1, b"tar: broken\n"), (0xFFFFFFFF, "The service cannot be started".encode("utf-16-le")),
+                                 subprocess.TimeoutExpired(["wsl"], 5)], ids=["script", "wsl", "slow"])
+def test_a_run_that_never_began_could_not_start_and_is_no_failed_check(tree, image, run):
+    wsl = FakeWsl(run=run, started=False)
+    with pytest.raises(IsolationUnavailable, match="could not start"):
+        go(tree, image, wsl)
+    [name] = wsl.imported()
+    assert wsl.unregistered() == [name]
+
+
+def test_an_import_that_hangs_could_not_start(tree, image):
+    class Hangs(FakeWsl):
+        def __call__(self, args, stdin=None, timeout=None):
+            if args[0] == "--import":
+                self.calls.append(list(args))
+                raise subprocess.TimeoutExpired(["wsl"], timeout)
+            return super().__call__(args, stdin, timeout)
+
+    wsl = Hangs()
+    with pytest.raises(IsolationUnavailable, match="could not start"):
+        go(tree, image, wsl)
+    assert wsl.unregistered() == wsl.imported()
 
 
 def test_a_missing_base_image_is_unavailable_before_any_wsl_call(tree, tmp_path):
@@ -217,6 +273,42 @@ def test_the_copied_tree_holds_no_secrets(tree, image):
     assert not any(b"SECRET-VALUE" in v for v in members.values())
     leaked = [n for n in work if re.search(r"(^|/)(\.git|\.ssh|\.claude|\.codex|\.aws|gh)(/|$)|\.env$|\.env\.local$", n)]
     assert leaked == []
+
+
+@pytest.mark.parametrize("name", [
+    "prod.env", ".envrc", ".env-prod", "prod.env.local", "secrets.yaml", "secret.json", ".pgpass", ".htpasswd", "server.jks",
+    "vault.kdbx", "release.keystore", "service-account-prod.json", "prod.tfvars", "terraform.tfstate", ".dockercfg",
+    ".SSH/config", "ID_RSA", ".vault-token", "AuthKey.p8", "putty.ppk"])
+def test_every_secret_looking_file_is_left_out(tree, image, name):
+    (tree / name).parent.mkdir(exist_ok=True)
+    (tree / name).write_text("SECRET-VALUE")
+    wsl = FakeWsl()
+    go(tree, image, wsl)
+    assert not any(b"SECRET-VALUE" in v for v in wsl.members().values())
+
+
+@pytest.mark.parametrize("name", ["environment.py", "secrets.py", "keyboard.py", "prod.env.example", ".env.template",
+                                  "tests/test_env.py", "package.json", "credentials.py"])
+def test_ordinary_project_files_are_still_copied(tree, image, name):
+    (tree / name).parent.mkdir(exist_ok=True)
+    (tree / name).write_text("ORDINARY")
+    wsl = FakeWsl()
+    go(tree, image, wsl)
+    assert wsl.members()[f"iso/work/{name}"] == b"ORDINARY"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows junctions")
+def test_files_behind_a_junction_are_left_out(tree, image, tmp_path):
+    import _winapi
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "notes.txt").write_text("SECRET-VALUE")
+    _winapi.CreateJunction(str(outside), str(tree / "gate"))
+    wsl = FakeWsl()
+    go(tree, image, wsl)
+    assert not any(b"SECRET-VALUE" in v for v in wsl.members().values())
+    assert not any("gate" in n for n in wsl.members())
 
 
 def test_the_copy_drops_set_id_bits_and_keeps_script_bits(tree, image):
