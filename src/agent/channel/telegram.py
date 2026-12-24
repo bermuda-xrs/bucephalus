@@ -13,8 +13,8 @@ from typing import Protocol
 from .. import keystore, retries
 from ..execute.loop import run_task
 from ..kernel.asks import answers
-from ..kernel.db import transaction
-from ..kernel.events import sha256_hex
+from ..kernel.db import chain_lock, transaction
+from ..kernel.events import EventLog, sha256_hex
 from ..kernel.tasks import create_task, load_task, set_status
 from ..kernel.types import Budget, TaskContract, TaskStatus
 from ..security.origin import GITHUB, TELEGRAM, clamp_budget
@@ -233,13 +233,14 @@ class TelegramBot:
         self.ctx.conn.commit()
         return claimed
 
-    def _bind(self, task_id: str, chat_id) -> None:
-        self.ctx.conn.execute(
+    def _bind(self, task_id: str, chat_id, conn=None) -> None:
+        (conn or self.ctx.conn).execute(
             """INSERT OR REPLACE INTO channel_routes(task_id, channel, chat_id,
                                                      created_at)
                VALUES (?,?,?,?)""",
             (task_id, TELEGRAM, str(chat_id), time.time()))
-        self.ctx.conn.commit()
+        if conn is None:
+            self.ctx.conn.commit()
 
     def _chat(self, task_id: str | None):
         while task_id:
@@ -329,9 +330,11 @@ class TelegramBot:
                    seconds=limits.default_task_budget_seconds),
             limits, TELEGRAM,
         )
-        task = create_task(self.ctx.conn, self.ctx.log, contract, budget,
-                           origin=TELEGRAM)
-        self._bind(task.id, chat)
+        # in one step: the worker can take a task the moment it is there, and needs its chat for the answer
+        with chain_lock(), transaction(self.ctx.conn) as w:
+            log = EventLog(w)
+            task = create_task(w, log, contract, budget, origin=TELEGRAM)
+            self._bind(task.id, chat, w)
         waiting = self._waiting()
         ahead = waiting.index(task.id) if task.id in waiting else 0
         self._send(

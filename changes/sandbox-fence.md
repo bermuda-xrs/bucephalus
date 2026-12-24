@@ -8,3 +8,5 @@
   of other programs are refused.
 - The fence stops mistakes and simple tricks. For code you do not trust, use an isolated run: a program in the same process
   as its guard can still find ways around it.
+- Telegram: a task that started the very moment it was saved could finish without its answer being sent. The task and its
+  chat are now saved in one step.
