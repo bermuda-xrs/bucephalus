@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 _GUARD_TEMPLATE = '''\
-import sys as _sys, os as _os
+import sys as _sys, os as _os, _thread
 
 # The child runs with -I, which ignores _build_env's PYTHONDONTWRITEBYTECODE.
 # Without this, importing a stdlib module whose .pyc is missing (a fresh CI
@@ -10,7 +10,15 @@ import sys as _sys, os as _os
 _sys.dont_write_bytecode = True
 _ROOTS =[_os.path.realpath(p) for p in {roots!r}]
 _WORKDIR = _os.path.realpath({workdir!r})
-_BUSY = [False]
+
+
+class _Busy(_thread._local):
+    # while the hook looks at a path itself, its own calls are not checked:
+    # in this thread only, or another one would go unchecked meanwhile
+    on = False
+
+
+_BUSY = _Busy()
 _PROTECTED = [_os.path.realpath(p) for p in {protected!r}]
 _DENY_SPAWN = {deny_spawn!r}
 _STREAMS = {streams!r}
@@ -66,6 +74,30 @@ def _under(path, root):
     return path == root or path.startswith(root + _os.sep)
 
 
+def _plain(x):
+    # The very text, not an object that can answer differently each time.
+    if isinstance(x, _os.PathLike):
+        x = _os.fspath(x)
+    if isinstance(x, str):
+        return str.__str__(x)
+    return bytes.__getitem__(x, slice(None)) if isinstance(x, bytes) else x
+
+
+def _real(path):
+    # realpath takes the steps in order. Tidying the text first would make
+    # `link/../x` a name beside the link, not beside what it points to.
+    return _os.path.realpath(_os.fsdecode(path))
+
+
+def _real_entry(path):
+    # The place of the name itself: only the folder it lies in is resolved.
+    path = _os.fsdecode(path)
+    head, tail = _os.path.split(path.rstrip(_os.sep + (_os.altsep or "")) or path)
+    if tail in ("", ".", ".."):
+        return _real(path)
+    return _os.path.join(_real(head or "."), tail)
+
+
 def _fd_path(fd):
     if {fd_names!r}:
         return _os.readlink({fd_names!r} % fd)
@@ -86,8 +118,7 @@ def _named(path, dir_fd):
 
 def _beside(path):
     # Where the name itself lies: a call may act on a link, not on its target.
-    head, tail = _os.path.split(_os.path.abspath(path))
-    real = _os.path.join(_os.path.realpath(head), tail)
+    real = _real_entry(path)
     return any(_under(real, r) for r in [_WORKDIR] + _ROOTS)
 
 
@@ -95,12 +126,7 @@ def _allowed(path, entry=False):
     # entry: the call acts on the name itself (delete, rename), not on what a
     # link of that name points to, so only the folder it lies in is resolved.
     try:
-        raw = _os.path.abspath(_os.fsdecode(path))
-        if entry:
-            head, tail = _os.path.split(raw)
-            real = _os.path.join(_os.path.realpath(head), tail)
-        else:
-            real = _os.path.realpath(raw)
+        real = _real_entry(path) if entry else _real(path)
     except Exception:
         return False
     if any(_under(real, p) or (entry and _under(p, real)) for p in _PROTECTED):
@@ -114,11 +140,9 @@ def _null(path):
 
 def _is_protected(path):
     try:
-        real = _os.path.realpath(_os.path.abspath(_os.fspath(path)))
+        real = _real(path)
     except Exception:
         return False
-    if isinstance(real, bytes):
-        real = _os.fsdecode(real)
     # An NTFS data stream (`.env::$DATA` writes `.env`) is invisible to
     # realpath while the file does not exist; no program here needs one
     # (AUDIT-ITERATION-3 S1, swept into the sandbox).
@@ -142,11 +166,11 @@ def _is_protected(path):
 def _check_protected(path):
     if not _PROTECTED or path is None or isinstance(path, int):
         return
-    _BUSY[0] = True
+    _BUSY.on = True
     try:
         hit = _is_protected(path)
     finally:
-        _BUSY[0] = False
+        _BUSY.on = False
     if hit:
         raise PermissionError("sandbox: protected path: %s" % (path,))
 
@@ -156,18 +180,16 @@ def _check_read(path):
         return
     if _null(path):
         return
-    _BUSY[0] = True
+    _BUSY.on = True
     try:
         try:
-            real = _os.path.realpath(_os.path.abspath(_os.fspath(path)))
-            if isinstance(real, bytes):
-                real = _os.fsdecode(real)
+            real = _real(path)
         except Exception:
             real = None
         ok = real is not None and (real in _READ_EXACT
                                    or any(_under(real, r) for r in _READ_ROOTS))
     finally:
-        _BUSY[0] = False
+        _BUSY.on = False
     if not ok:
         raise PermissionError("sandbox: read outside scope: %s" % (path,))
 
@@ -176,15 +198,13 @@ def _touch(op, path, denied=False, raw=False):
     f = _TOUCH[0]
     if f is None or path is None or isinstance(path, int):
         return
-    _BUSY[0] = True
+    _BUSY.on = True
     try:
         if raw:
             real = _os.fsdecode(path) if isinstance(path, bytes) else str(path)
         else:
             try:
-                real = _os.path.realpath(_os.path.abspath(_os.fspath(path)))
-                if isinstance(real, bytes):
-                    real = _os.fsdecode(real)
+                real = _real(path)
             except Exception:
                 real = repr(path)
         if denied or not any(_under(real, r) for r in _INTERP_ROOTS):
@@ -192,7 +212,7 @@ def _touch(op, path, denied=False, raw=False):
     except Exception:
         pass
     finally:
-        _BUSY[0] = False
+        _BUSY.on = False
 
 
 def _unpct(s):
@@ -221,14 +241,15 @@ def _sqlite_targets(db):
     checked only as a plain name - a path under the work directory - and
     opened the project database.
     """
-    s = _os.fsdecode(db) if isinstance(db, bytes) else str(db)
+    s = _os.fsdecode(db)
     if s in ("", ":memory:"):
         return []
     if s[:5].lower() != "file:":
         return [s]
-    body, _, query = s[5:].partition("?")
-    body = body.partition("#")[0]
-    if "mode=memory" in query.lower() or body in ("", ":memory:"):
+    body = s[5:].partition("?")[0].partition("#")[0]
+    # What the query asks for is left to SQLite: a database in memory has a
+    # name too, and that name is in the work directory.
+    if body in ("", ":memory:"):
         return []
     if body.startswith("//"):
         body = "/" + body[2:].partition("/")[2]     # file://host/p -> /p
@@ -246,11 +267,11 @@ def _check_sqlite(db):
         return
     for t in _sqlite_targets(db):
         _check_protected(t)
-        _BUSY[0] = True
+        _BUSY.on = True
         try:
             ok = _allowed(t)
         finally:
-            _BUSY[0] = False
+            _BUSY.on = False
         if not ok:
             raise PermissionError("sandbox: database outside scope: %s" % (t,))
 
@@ -291,12 +312,16 @@ _FS_EVENTS = (
     "shutil.rmtree",
     # A directory junction is a link that needs no privilege on Windows; both
     # ends must be in scope, as for os.symlink (tests/test_junction_escape.py).
-    "_winapi.CreateJunction",
+    "_winapi.CreateJunction", "_winapi.CopyFile2",
 )
+
+# The events whose arguments name files.
+_PATHS = {{"open", "sqlite3.connect", "os.listdir", "os.scandir", "_winapi.CreateFile", *_FS_EVENTS}}
 
 # These change a file without opening it, so they follow the rule for a write.
 _META = ("os.chmod", "os.chown", "os.utime", "os.chflags", "os.setxattr",
          "os.removexattr")
+_PATHS.update(_META)
 
 # Which argument holds the open folder that a relative name counts from.
 _DIR_FD = {{"os.remove": {{0: 1}}, "os.rmdir": {{0: 1}}, "os.mkdir": {{0: 2}},
@@ -306,7 +331,7 @@ _DIR_FD = {{"os.remove": {{0: 1}}, "os.rmdir": {{0: 1}}, "os.mkdir": {{0: 2}},
 
 
 def _check_meta(op, path, dir_fd):
-    _BUSY[0] = True
+    _BUSY.on = True
     try:
         try:
             name = _named(path, dir_fd)
@@ -314,7 +339,7 @@ def _check_meta(op, path, dir_fd):
         except Exception:
             name, ok = path, False
     finally:
-        _BUSY[0] = False
+        _BUSY.on = False
     try:
         if not ok:
             raise PermissionError("sandbox: filesystem change denied outside scope: %s" % (name,))
@@ -325,9 +350,22 @@ def _check_meta(op, path, dir_fd):
     _touch(op, name)
 
 
+# How Windows itself opens a file: the rights that only read, and pipes.
+_READS = 0x80000000 | 0x20000 | 0x100000 | 0x80 | 0x8 | 0x1
+_PIPE = chr(92) * 2 + "." + chr(92) + "pipe" + chr(92)
+_REGISTRY = ("winreg.CreateKey", "winreg.DeleteKey", "winreg.DeleteValue",
+             "winreg.SetValue", "winreg.SaveKey", "winreg.LoadKey",
+             "winreg.ConnectRegistry")
+
+
 def _audit(event, args):
-    if _BUSY[0]:
+    if _BUSY.on:
         return
+    if event in _REGISTRY:
+        _touch("registry", event, True, raw=True)
+        raise PermissionError("sandbox: changing the registry is denied (%s)" % (event,))
+    if event in _PATHS:
+        args = tuple(_plain(a) if isinstance(a, (str, bytes)) else a for a in args)
     if event in _NET:
         _touch("network", event, True, raw=True)
         raise PermissionError("sandbox: network access is denied (%s) - "
@@ -346,6 +384,8 @@ def _audit(event, args):
     if event == "sqlite3.connect":
         p = args[0] if args else ""
         try:
+            if not isinstance(p, (str, bytes)):
+                raise PermissionError("sandbox: a database is named by its path")
             _check_sqlite(p)
         except PermissionError:
             _touch("sqlite", p, True, raw=True)
@@ -362,6 +402,16 @@ def _audit(event, args):
             raise
         _touch("list", p)
         return
+    if event == "_winapi.CreateFile":
+        name, access, _, how, flags = args[:5]
+        if name.startswith(_PIPE):
+            # multiprocessing talks to itself through these
+            if _DENY_SPAWN and not name.startswith(_PIPE + "pyc-%d-" % _os.getpid()):
+                _touch("pipe", name, True, raw=True)
+                raise PermissionError("sandbox: a pipe of another program is denied: %s" % (name,))
+            return
+        # anything but reading a file that exists, and that stays, is a write
+        event, args = "open", (name, "r" if how == 3 and not access & ~_READS and not flags & 0x04000000 else "w", 0)
     if event == "open":
         path, mode, flags = (list(args) + [None, None, None])[:3]
         writing = False
@@ -370,6 +420,7 @@ def _audit(event, args):
         if isinstance(flags, int) and flags & (
             getattr(_os, "O_WRONLY", 1) | getattr(_os, "O_RDWR", 2)
             | getattr(_os, "O_APPEND", 8) | getattr(_os, "O_CREAT", 64)
+            | getattr(_os, "O_TRUNC", 512) | getattr(_os, "O_TEMPORARY", 0)
         ):
             writing = True
         op = "write" if writing else "read"
@@ -381,11 +432,11 @@ def _audit(event, args):
                 _check_read(path)
             # a number is a file already open, and this hook saw it opened
             if writing and path is not None and not isinstance(path, int) and not _null(path):
-                _BUSY[0] = True
+                _BUSY.on = True
                 try:
                     ok = _allowed(path)
                 finally:
-                    _BUSY[0] = False
+                    _BUSY.on = False
                 if not ok:
                     raise PermissionError(
                         "sandbox: write denied outside scope: %s" % (path,))
@@ -401,23 +452,23 @@ def _audit(event, args):
         args = list(args)
         for i, at in _DIR_FD.get(event, {{}}).items():
             if isinstance(args[i], (str, bytes, _os.PathLike)):
-                _BUSY[0] = True
+                _BUSY.on = True
                 try:
                     args[i] = _named(args[i], args[at])
                 except Exception:
                     raise PermissionError("sandbox: filesystem change denied outside scope: %s" % (args[i],)) from None
                 finally:
-                    _BUSY[0] = False
+                    _BUSY.on = False
         if event == "os.symlink":  # a relative target counts from the folder the link is in
-            args = (_os.path.join(_os.path.dirname(_os.path.abspath(_os.fsdecode(args[1]))), _os.fsdecode(args[0])), *args[1:])
+            args = (_os.path.join(_os.path.dirname(_os.fsdecode(args[1])), _os.fsdecode(args[0])), *args[1:])
         for i, a in enumerate(args):
             if not isinstance(a, (str, bytes, _os.PathLike)):
                 continue
-            _BUSY[0] = True
+            _BUSY.on = True
             try:
                 ok = _allowed(a, i in _ENTRY_ARGS.get(event, ()))
             finally:
-                _BUSY[0] = False
+                _BUSY.on = False
             if not ok:
                 _touch(op, a, True)
                 raise PermissionError(
@@ -438,6 +489,10 @@ if _DENY_SPAWN or _READ_FENCE:
     _SQ_CONNECT = _sq.connect
 
     def _fenced_connect(*a, **k):
+        if a:
+            a = (_plain(a[0]), *a[1:])
+        elif "database" in k:
+            k["database"] = _plain(k["database"])
         c = _SQ_CONNECT(*a, **k)
         try:
             c.set_authorizer(_sqlite_auth)
