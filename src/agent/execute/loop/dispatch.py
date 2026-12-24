@@ -30,8 +30,29 @@ def _changes_something(ctx, parsed) -> bool:
 HARNESS = {"plan_limit": plan_limit.answered}
 
 
+def _refused(ctx, question: str, args: dict) -> LedgerEntry:
+    tool = ctx.tools.get(question)
+    preview = render_preview(tool, args) if tool else question
+    return LedgerEntry.observation(
+        f"A human DENIED {preview}. Do not attempt the same outcome "
+        "by another route.",
+        taint=Taint.TRUSTED, label="human")
+
+
+def _refused_before(ctx, task) -> list[LedgerEntry]:
+    # a run that parks saves what the model was told; one that ends in any other way leaves only the record
+    saved = ctx.log.last(task.id, "task.park_seed")
+    out = []
+    for e in ctx.log.events(task.id, "approval.consumed", since_seq=saved["seq"] if saved else -1, match={"outcome": "denied"}):
+        row = ctx.conn.execute("SELECT tool, args_json FROM approvals WHERE id=? AND asker='model'",
+                               (e["payload"]["approval_id"],)).fetchone()
+        if row is not None:
+            out.append(_refused(ctx, row[0], json.loads(row[1])))
+    return out
+
+
 def _release_decided(ctx, task) -> list[LedgerEntry]:
-    out: list[LedgerEntry] = []
+    out = _refused_before(ctx, task)
     for a in answers(ctx.conn, task.id):
         entry = None
         if a.asker == "harness" and a.question not in HARNESS:
@@ -47,13 +68,7 @@ def _release_decided(ctx, task) -> list[LedgerEntry]:
         if a.asker == "harness":
             outcome = HARNESS[a.question](ctx, task, a)
         elif not a.approved:
-            tool = ctx.tools.get(a.question)
-            preview = render_preview(tool, a.args) if tool else a.question
-            entry = LedgerEntry.observation(
-                f"A human DENIED {preview}. Do not attempt the same outcome "
-                "by another route.",
-                taint=Taint.TRUSTED, label="human")
-            outcome = "denied"
+            entry, outcome = _refused(ctx, a.question, a.args), "denied"
         else:
             entry, outcome = _perform_approved(ctx, task, a)
         if consume(ctx.conn, a, outcome) and entry is not None:
@@ -207,6 +222,11 @@ def _perform(ctx, task, tool, tool_name: str, args: dict, step: int, approval: s
         if found:
             result["diagnostics"] = found
     touched = result.pop("touched", None) if isinstance(result, dict) else None
+    try:
+        text = _render_result(result)
+    except (TypeError, ValueError, RecursionError) as e:
+        result = {"ok": False, "error": f"the call ended, but its result cannot be written out: {e}"}
+        text = _render_result(result)
     receipt = {"tool": tool_name, "key": key, "ok": bool(result.get("ok", True)),
                "wall_ms": int((time.time() - t0) * 1000)}
     if isinstance(result, dict):
@@ -219,7 +239,6 @@ def _perform(ctx, task, tool, tool_name: str, args: dict, step: int, approval: s
     if tool_name == "run_code":
         receipt.update(_touched_record(touched))
         receipt["limits"] = list(result.get("notes") or []) if isinstance(result, dict) else []
-    text = _render_result(result)
     taint = tool.output_taint
     if isinstance(result, dict) and "removed" in result:  # write_diff quotes the old file
         taint = Taint.UNTRUSTED
