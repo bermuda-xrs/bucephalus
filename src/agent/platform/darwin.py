@@ -17,6 +17,10 @@ FOOTPRINT_OFFSET = 16 + 7 * 8
 _RUSAGE_BYTES = 16 + 64 * 8
 
 
+def fd_names() -> None:
+    return None
+
+
 def _run(*argv: str) -> str:
     return subprocess.run(list(argv), capture_output=True, text=True,
                           timeout=10, check=True).stdout

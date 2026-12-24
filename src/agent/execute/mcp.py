@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import json
+import math
 import queue
 import re
 import subprocess
 import threading
 import time
 
+from ..github.notify import plain
 from ..kernel.types import Taint
-from ..proc import kill_tree
+from ..platform import current as _platform
+from ..retries import notice
 from .hooks import _env
 from .tools.spec import ToolSpec
 
@@ -20,32 +23,48 @@ _NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _TYPES = {"string", "number", "integer", "boolean", "array", "object", "null"}
 MAX_PAGES = 20
 MAX_TOOLS = 200
-MAX_LINE = 1_000_000
+MAX_ARGS = 100
+MAX_LINE = 32_000_000
+MAX_FLOOD = 128_000_000
+MAX_WAITING = 1000
 
 
 class McpError(RuntimeError):
     pass
 
 
+def words(s, n: int) -> str:
+    return plain(s, n).encode("utf-8", "replace").decode("utf-8")
+
+
 class McpServer:
     def __init__(self, name: str, cfg, cwd: str):
         self.name, self.cfg, self.cwd = name, cfg, cwd
         self.proc: subprocess.Popen | None = None
-        self._lines: queue.Queue = queue.Queue()
+        self._end = None
+        self._ending = threading.Lock()
+        self._threads: list[threading.Thread] = []
+        self._replies: queue.Queue = queue.Queue()
+        self._out: queue.Queue = queue.Queue(MAX_WAITING)
         self._lock = threading.Lock()
         self._next_id = 0
+        self._wanted: int | None = None
+        self._received = 0
+        self._why = ""
         self.stderr_tail = ""
 
     def start(self) -> None:
         env = {**_env(), **self.cfg.env}
         try:
-            self.proc = subprocess.Popen(  # noqa: S603
+            self.proc, self._end = _platform.spawn_tree(
                 self.cfg.argv, cwd=self.cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace", bufsize=1)
         except OSError as e:
             raise McpError(f"could not start: {e}") from e
-        threading.Thread(target=self._read, daemon=True, name=f"mcp-{self.name}").start()
-        threading.Thread(target=self._drain, daemon=True, name=f"mcp-err-{self.name}").start()
+        for work in (self._read, self._write, self._drain):
+            t = threading.Thread(target=work, daemon=True, name=f"mcp{work.__name__}-{self.name}")
+            self._threads.append(t)
+            t.start()
         try:
             self.request("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
                                         "clientInfo": {"name": "bucephalus", "version": "1"}},
@@ -59,65 +78,106 @@ class McpServer:
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
+    # each pipe is closed by the thread that uses it: from another thread a close waits on a blocked read or write
     def _read(self) -> None:
-        while True:
-            line = self.proc.stdout.readline(MAX_LINE)
-            if not line:
-                break
-            try:
-                msg = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(msg, dict):
-                self._lines.put(msg)
-        self._lines.put(None)
+        try:
+            with self.proc.stdout as pipe:
+                while (line := pipe.readline(MAX_LINE)) and self._take(line, pipe):
+                    pass
+        except (OSError, ValueError):
+            pass
+        self._replies.put(None)
+
+    def _write(self) -> None:
+        try:
+            with self.proc.stdin as pipe:
+                while (text := self._out.get()) is not None:
+                    pipe.write(text)
+                    pipe.flush()
+        except (OSError, ValueError):
+            self._replies.put(None)
 
     def _drain(self) -> None:
-        for line in self.proc.stderr:
-            self.stderr_tail = (self.stderr_tail + line)[-2000:]
-
-    def _send(self, obj: dict) -> None:
         try:
-            self.proc.stdin.write(json.dumps(obj) + chr(10))
-            self.proc.stdin.flush()
-        except (OSError, ValueError) as e:
-            raise McpError(f"the server is not running: {e}") from e
+            with self.proc.stderr as pipe:
+                while text := pipe.readline(65536):
+                    self.stderr_tail = (self.stderr_tail + text)[-2000:]
+        except (OSError, ValueError):
+            pass
+
+    def _take(self, line: str, pipe) -> bool:
+        self._received += len(line)
+        too_long = part = len(line) >= MAX_LINE and not line.endswith(chr(10))
+        while part and self._received <= MAX_FLOOD:
+            rest = pipe.readline(65536)
+            self._received += len(rest)
+            part = rest != "" and not rest.endswith(chr(10))
+        if self._received > MAX_FLOOD:
+            return self._flooded(f"it sent over {MAX_FLOOD} characters without an answer")
+        if too_long:
+            self._reply({"error": f"the reply was over {MAX_LINE} characters, so none of it was kept; ask for a smaller part"})
+            return True
+        try:
+            msg = json.loads(line)
+        except (ValueError, RecursionError):
+            return True
+        if isinstance(msg, dict):
+            if "method" not in msg:
+                if self._wanted is not None and msg.get("id") == self._wanted:
+                    self._reply(msg)
+            elif isinstance(msg.get("id"), (int, float, str)) and len(str(msg["id"])) <= 200:
+                try:
+                    self._answer(msg)
+                except queue.Full:
+                    return self._flooded(f"it sent over {MAX_WAITING} requests without an answer to ours")
+        return True
+
+    def _reply(self, msg: dict) -> None:
+        if self._wanted is not None:
+            self._wanted = None
+            self._replies.put(msg)
+
+    def _flooded(self, why: str) -> bool:
+        self._why = f"the server was stopped: {why}"
+        self._stop()
+        return False
+
+    def _send(self, obj: dict, timeout_s: float = 0.0) -> None:
+        self._out.put(json.dumps(obj) + chr(10), timeout=timeout_s)
 
     def request(self, method: str, params: dict, timeout_s: float):
-        if not self.running:
-            raise McpError("the server is not running")
         with self._lock:
-            self._next_id += 1
-            rid = self._next_id
-            self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+            if not self.running:
+                self.close()
+                raise McpError("the server is not running" + (f": {self._why}" if self._why else ""))
             deadline = time.monotonic() + timeout_s
-            while True:
-                try:
-                    msg = self._lines.get(timeout=max(0.0, deadline - time.monotonic()))
-                except queue.Empty:
-                    self.close()
-                    raise McpError(f"timed out after {timeout_s}s; the server was stopped") from None
-                if msg is None:
-                    raise McpError("the server exited" + (f": {self.stderr_tail.strip()[-300:]}" if self.stderr_tail else ""))
-                if "method" in msg:
-                    self._answer(msg)
-                elif msg.get("id") == rid:
-                    if "error" in msg:
-                        err = msg["error"]
-                        raise McpError(str(err.get("message", err) if isinstance(err, dict) else err)[:300])
-                    result = msg.get("result") or {}
-                    if not isinstance(result, dict):
-                        raise McpError(f"{method}: the server's result is not an object")
-                    return result
+            self._next_id += 1
+            self._received = 0
+            self._wanted = self._next_id
+            try:
+                self._send({"jsonrpc": "2.0", "id": self._next_id, "method": method, "params": params}, timeout_s)
+                msg = self._replies.get(timeout=max(0.0, deadline - time.monotonic()))
+            except (queue.Full, queue.Empty):
+                self.close()
+                raise McpError(f"timed out after {timeout_s}s; the server was stopped") from None
+            if msg is None:
+                self.close()
+                said = words(self.stderr_tail, 2000)[-300:]
+                raise McpError(self._why or "the server exited" + (f": {said}" if said else ""))
+            if "error" in msg:
+                err = msg["error"]
+                raise McpError(words(err.get("message", err) if isinstance(err, dict) else err, 300))
+            result = msg.get("result") or {}
+            if not isinstance(result, dict):
+                raise McpError(f"{method}: the server's result is not an object")
+            return result
 
     def _answer(self, msg: dict) -> None:
-        if "id" not in msg:
-            return
         if msg["method"] == "ping":
             self._send({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
         else:
             self._send({"jsonrpc": "2.0", "id": msg["id"],
-                        "error": {"code": -32601, "message": "this client offers no " + str(msg["method"])}})
+                        "error": {"code": -32601, "message": "this client offers no " + str(msg["method"])[:100]}})
 
     def list_tools(self) -> list[dict]:
         out, cursor = [], None
@@ -144,26 +204,40 @@ class McpServer:
         content = res.get("content", [])
         if not isinstance(content, list):
             return {"ok": False, "error": "the server's content is not a list"}
-        parts = [str(c.get("text", "")) if c.get("type") == "text" else f"[{str(c.get('type', 'content'))[:20]} omitted]"
-                 for c in content if isinstance(c, dict)]
-        text = chr(10).join(parts)[:MAX_RESULT_CHARS]
+        parts = [str(c.get("text", "")) if c.get("type") == "text" else _omitted(c) for c in content if isinstance(c, dict)]
+        text = chr(10).join(parts).encode("utf-8", "replace").decode("utf-8")
+        if len(text) > MAX_RESULT_CHARS:
+            text = (f"{text[:MAX_RESULT_CHARS]}\n[{len(text) - MAX_RESULT_CHARS} more characters were left out; "
+                    "ask the tool for a smaller part]")
         if res.get("isError"):
             return {"ok": False, "error": text or "the tool reported an error"}
         return {"ok": True, "content": text}
 
+    def _stop(self) -> None:
+        with self._ending:
+            end, self._end = self._end, None
+        if end is not None:
+            end()
+
     def close(self) -> None:
-        if self.proc is not None and self.proc.poll() is None:
-            kill_tree(self.proc.pid)
-            try:
-                self.proc.wait(5)
-            except subprocess.TimeoutExpired:
-                pass
-        if self.proc is not None:
-            for f in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
-                try:
-                    f.close()
-                except (OSError, ValueError):
-                    pass
+        self._stop()
+        if self.proc is None:
+            return
+        try:
+            self.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            self._out.put_nowait(None)
+        except queue.Full:
+            pass
+        for t in self._threads:
+            t.join(2)
+
+
+def _omitted(c: dict) -> str:
+    size = f": {len(c['data'])} characters" if isinstance(c.get("data"), str) else ""
+    return f"[{words(c.get('type', 'content'), 20)} omitted{size}]"
 
 
 def _props(raw) -> dict:
@@ -172,7 +246,9 @@ def _props(raw) -> dict:
 
 
 def _plain(v) -> bool:
-    return isinstance(v, (int, float, bool)) or (isinstance(v, str) and len(v) <= 64 and v.isprintable())
+    if isinstance(v, str):
+        return len(v) <= 64 and v.isprintable()
+    return isinstance(v, int) or (isinstance(v, float) and math.isfinite(v))
 
 
 def _schema(raw: dict) -> dict:
@@ -180,7 +256,7 @@ def _schema(raw: dict) -> dict:
     for k, v in _props(raw).items():
         t = v.get("type") if isinstance(v, dict) else None
         spec = {"type": t if isinstance(t, str) and t in _TYPES else "string"}
-        if isinstance(v, dict) and isinstance(v.get("enum"), list) and all(_plain(e) for e in v["enum"]):
+        if isinstance(v, dict) and isinstance(v.get("enum"), list) and v["enum"] and all(_plain(e) for e in v["enum"]):
             spec["enum"] = v["enum"][:50]
         props[_SAFE.sub("_", str(k))] = spec
     req = raw.get("required") if isinstance(raw, dict) else None
@@ -190,6 +266,30 @@ def _schema(raw: dict) -> dict:
 
 def _originals(raw: dict) -> dict[str, str]:
     return {_SAFE.sub("_", str(k)): str(k) for k in _props(raw)}
+
+
+def _odd(server: str, tool, schema) -> str:
+    if not isinstance(tool, str) or not _NAME.fullmatch(tool) or len(f"mcp__{server}__{tool}") > 64:
+        return f"tool name refused: {words(tool, 80)}"
+    props = schema.get("properties") or {} if isinstance(schema, dict) else None
+    if not isinstance(props, dict):
+        return f"{tool}: its arguments are not described as an object"
+    if len(props) > MAX_ARGS:
+        return f"{tool}: more than {MAX_ARGS} arguments"
+    if not all(1 <= len(k) <= 64 for k in props):
+        return f"{tool}: an argument name is empty or over 64 characters"
+    if len({_SAFE.sub("_", k) for k in props}) < len(props):
+        return f"{tool}: argument names collide once made safe"
+    if isinstance(schema.get("required"), list) and not all(isinstance(r, str) for r in schema["required"]):
+        return f"{tool}: its list of required arguments holds something other than names"
+    return ""
+
+
+def _tell(ctx, task, server: str, odd: list[str]) -> None:
+    more = f"; and {len(odd) - 5} more" if len(odd) > 5 else ""
+    notice(ctx, task.id, "mcp.trouble", {"server": server, "text": (
+        f"The MCP server {server} describes {len(odd)} tool(s) in a way that cannot be used, so they are off: "
+        f"{'; '.join(odd[:5])}{more}")})
 
 
 def attach(ctx, task) -> None:
@@ -210,21 +310,18 @@ def attach(ctx, task) -> None:
             ctx.log.append(task.id, "mcp.failed", {"server": name, "why": f"{type(e).__name__}: {e}"[:300]})
             continue
         ctx.mcp_servers.append(server)
-        added = 0
+        added, odd = 0, []
         for t in tools:
-            tool = str(t.get("name", ""))
-            if not _NAME.fullmatch(tool) or len(f"mcp__{name}__{tool}") > 64:
-                ctx.log.append(task.id, "mcp.skipped", {"server": name, "why": f"tool name refused: {tool[:80]!r}"})
-                continue
-            props = list(_props(t.get("inputSchema") or {}))
-            if len({_SAFE.sub("_", str(k)) for k in props}) < len(props):
-                ctx.log.append(task.id, "mcp.skipped", {"server": name, "why": f"{tool}: argument names collide once made safe"})
+            tool, schema = t.get("name"), t.get("inputSchema") or {}
+            if why := _odd(name, tool, schema):
+                odd.append(why)
+                ctx.log.append(task.id, "mcp.skipped", {"server": name, "why": why})
                 continue
             full = f"mcp__{_SAFE.sub('_', name)}__{_SAFE.sub('_', tool)}"
-            if not tool or ctx.tools.get(full) is not None:
+            if ctx.tools.get(full) is not None:
                 continue
             writes = tool not in cfg.read_only
-            originals = _originals(t.get("inputSchema") or {})
+            originals = _originals(schema)
             declared = cfg.path_args.get(tool)
             if declared is not None:
                 names = {n for d in declared for n in (_SAFE.sub("_", d), d)}
@@ -235,7 +332,7 @@ def attach(ctx, task) -> None:
                 ask = (f"{full} writes, and which of its arguments are paths is not declared "
                        f"(mcp_servers.{name}.path_args)") if writes else ""
             ctx.tools.register(ToolSpec(
-                full, _caller(server, tool, originals), _schema(t.get("inputSchema") or {}),
+                full, _caller(server, tool, originals), _schema(schema),
                 side_effecting=writes,
                 max_arg_taint=Taint.USER if writes else Taint.UNTRUSTED,
                 output_taint=Taint.UNTRUSTED,
@@ -243,10 +340,12 @@ def attach(ctx, task) -> None:
                 path_args=tuple(names), path_values=values, always_ask=ask))
             added += 1
         ctx.log.append(task.id, "mcp.started", {"server": name, "tools": added})
+        if odd:
+            _tell(ctx, task, name, odd)
 
 
 def _caller(server: McpServer, tool: str, originals: dict[str, str]):
-    def call(ctx, task, **args) -> dict:
+    def call(ctx, task, /, **args) -> dict:
         unknown = sorted(k for k in args if k not in originals)
         if unknown:
             return {"ok": False, "error": f"{tool} takes no argument named {', '.join(unknown)}; it takes {', '.join(sorted(originals))}"}

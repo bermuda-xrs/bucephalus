@@ -4,6 +4,7 @@ import atexit
 import os
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlparse
@@ -18,6 +19,7 @@ USER_PORT = 11434
 KEEP_ALIVE = "30m"
 CONTEXT_LENGTH = "16384"
 _owned: dict[str, subprocess.Popen] = {}
+_starting = threading.Lock()
 
 
 class Refused(Exception):
@@ -94,8 +96,28 @@ def start_server(endpoint: str, root: Path, wait_s: float = 30.0) -> None:
     u = urlparse(mine(endpoint))
     if is_up(endpoint):
         return
+    with _starting:
+        if not is_up(endpoint):
+            _start(endpoint, u, root, wait_s)
+
+
+def _start(endpoint: str, u, root: Path, wait_s: float) -> None:
     if u.hostname not in ("127.0.0.1", "localhost"):
         raise Refused(f"{endpoint} is not on this machine; start it there")
+    p = _owned.get(endpoint)
+    if p is None or p.poll() is not None:
+        p = _owned[endpoint] = _launch(u, root)
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        if is_up(endpoint):
+            return
+        if p.poll() is not None:
+            break
+        time.sleep(0.3)
+    raise Refused(f"the model server on {endpoint} did not start")
+
+
+def _launch(u, root: Path) -> subprocess.Popen:
     exe = shutil.which("ollama")
     if not exe:
         raise Refused("ollama is not installed (https://ollama.com)")
@@ -104,17 +126,9 @@ def start_server(endpoint: str, root: Path, wait_s: float = 30.0) -> None:
     models = os.environ.get("BUCEPHALUS_OLLAMA_MODELS") or Path(root).parent / "ollama-models"
     if Path(models).is_dir():
         env["OLLAMA_MODELS"] = str(models)
-    _owned[endpoint] = subprocess.Popen(  # noqa: S603
+    return subprocess.Popen(  # noqa: S603
         [exe, "serve"], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, **current.background_popen_flags())
-    deadline = time.monotonic() + wait_s
-    while time.monotonic() < deadline:
-        if is_up(endpoint):
-            return
-        if _owned[endpoint].poll() is not None:
-            break
-        time.sleep(0.3)
-    raise Refused(f"the model server on {endpoint} did not start")
 
 
 def run(endpoint: str, model: str, root: Path, num_ctx: int | None = None) -> dict:

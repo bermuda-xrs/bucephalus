@@ -128,7 +128,7 @@ async function loadAlerts() {
   if (was !== S.unsafe) redraw();
   if (!crit) return;
   try {
-    for (const r of a.retries || []) if (!S.toldRetries.has(r.id)) { S.toldRetries.add(r.id); toast(r.text); notify(({price: "Cost is an estimate", approval: "An approval was not used"})[r.kind] || "Trying again", r.text); }
+    for (const r of a.retries || []) if (!S.toldRetries.has(r.id)) { S.toldRetries.add(r.id); toast(r.text); notify(({price: "Cost is an estimate", budget: "Most of the budget is spent", schedule: "A schedule is paused", approval: "An approval was not used", "web.wait": "A page was skipped", "mcp.trouble": "Some MCP tools are off"})[r.kind] || "Trying again", r.text); }
     const box = $("#integrity");
     box.hidden = !crit.length;
     box.innerHTML = crit.length ? `<strong>The record does not verify.</strong>
@@ -2220,7 +2220,7 @@ const PANES = {
       <p class="note">The console only lists them; <code>bucephalus supervise</code> fires them, including Run now.</p>
       <table><tr><th>When</th><th>Goal</th><th>Next</th><th class="r">Missed</th><th></th></tr>
       ${d.schedules.map(s => `<tr${s.sealed ? "" : ' class="integrity-row"'}><td><code>${esc(s.spec)}</code></td>
-        <td>${esc(firstLine(s.goal))}${s.sealed ? "" : ' <strong class="st-needs">Changed since it was added; it will not fire.</strong>'}</td>
+        <td>${esc(firstLine(s.goal))}${s.sealed ? "" : ' <strong class="st-needs">Changed since it was added, or never sealed; it will not fire. If it is yours, remove it and add it again.</strong>'}</td>
         <td>${s.paused ? '<span class="st-needs">Paused</span>' : s.next_fire === null ? "Never" : new Date(s.next_fire * 1000).toLocaleString()}</td><td class="r">${s.missed}</td>
         <td class="r acts"><button class="quiet" data-action="${s.paused ? "resumeSchedule" : "pauseSchedule"}" ${args(s.id)}>${s.paused ? "Resume" : "Pause"}</button>
           <button class="quiet" data-action="runSchedule" ${args(s.id)}>Run now</button>
@@ -2233,7 +2233,7 @@ const PANES = {
       <label class="field">Goal<textarea id="schGoal" placeholder="Summarise what changed in work/ this week."></textarea></label>
       <div class="row"><button class="btn primary" data-action="addSchedule" id="schSave">Add schedule</button>
         <button class="btn" data-action="cancelScheduleEdit" id="schCancel" hidden>Cancel</button></div>
-      <h4>Parked runs</h4>${d.parked.map(n => `<div class="entry"><code>${esc(n.task_id)}</code> ${esc(n.kind)}, ${ago(n.created_at)}</div>`).join("")
+      <h4>Parked runs</h4>${d.parked.map(n => `<div class="entry"><code>${esc(n.task_id || n.detail.schedule_id)}</code> ${esc(n.kind)}, ${ago(n.created_at)}</div>`).join("")
         || '<div class="empty">None.</div>'}`;
   },
   async channels() {
@@ -2242,7 +2242,7 @@ const PANES = {
       means nobody, not everybody.</p>
       <h4>Allowed senders</h4><table><tr><th>Sender</th><th>Added in</th><th></th></tr>
       ${d.allowed.map(a => `<tr><td><code>${esc(a.sender)}</code></td><td>${a.source === "config" ? "Your config" : "This console"}</td>
-        <td class="r">${a.source === "console" ? `<button class="quiet" data-action="revokeSender" ${args(a.sender)}>Revoke</button>` : "Edit your config to remove"}</td></tr>`).join("")
+        <td class="r"><button class="quiet" data-action="revokeSender" ${args(a.sender)}>Revoke</button></td></tr>`).join("")
         || '<tr><td colspan="3" class="empty">Nobody.</td></tr>'}</table>
       <h4>Allow a sender</h4><p class="note">Someone you allow can send this agent tasks over Telegram. Their tasks stay limited
         as channel tasks are: smaller budget, fewer tools. When one parks, the bot sends approve and deny buttons, and a press

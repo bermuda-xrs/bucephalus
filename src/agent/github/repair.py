@@ -11,6 +11,7 @@ from pathlib import Path
 from ..channel.telegram import send_to_allowed
 from ..execute.isolate import IsolatedResult, IsolationUnavailable, run_isolated
 from ..kernel.types import Budget, Taint, TaskStatus, VerifyResult
+from ..runlock import RunLockBusy, task_lock
 from ..security.origin import GITHUB, clamp_budget
 from .checks import FAILED, check_runs
 from .notify import insert, plain
@@ -41,6 +42,15 @@ def notify_owner(ctx, task_id: str, repo: str, kind: str, branch: str, url: str,
     detail = {"repo": repo, "event": kind, "branch": branch, "result": result, "url": plain(url, 300)}
     insert(ctx, "n_" + uuid.uuid4().hex[:12], "github.repair", detail, time.time(), task_id)
     send_to_allowed(ctx, f"{repo} {branch}: {result}\n(link in bucephalus notifications)")
+
+
+def awaiting_retry(log, task_id: str) -> dict | None:
+    last = log.last(task_id, "github.retry", "retry.stopped", "task.status_changed")
+    return last if last and last["type"] == "github.retry" else None
+
+
+def _joinable(ctx, task) -> bool:
+    return round_open(ctx.log, task.id) and (task.status == TaskStatus.PENDING or awaiting_retry(ctx.log, task.id) is not None)
 
 
 def _capped_before(ctx, task_id: str) -> bool:
@@ -94,10 +104,7 @@ def _failing_checks(ctx, client, repo: str, payload: dict) -> list[dict]:
 
 
 def reenter(ctx, client, event: str, delivery: str, payload: dict, repo: str, actor: str, kind: str, key: str) -> dict:
-    from ..control import files
-    from ..kernel.asks import withdraw
-    from ..kernel.tasks import load_task, reopen
-    from ..ledger.artifacts import write_artifact
+    from ..kernel.tasks import load_task
     from . import intake
 
     f = intake._facts(payload)
@@ -109,7 +116,7 @@ def reenter(ctx, client, event: str, delivery: str, payload: dict, repo: str, ac
     if why := _not_ours(ctx, task.id, repo, kind, payload):
         return intake._drop(ctx, actor, why, payload)
     n, cap = rounds(ctx.log, task.id), ctx.config.github.repair_rounds
-    joining = task.status == TaskStatus.PENDING and round_open(ctx.log, task.id)
+    joining = _joinable(ctx, task)
     refused = None
     if not joining and task.status != TaskStatus.DONE:
         refused = f"not repaired: the task is {task.status.value}"
@@ -125,6 +132,27 @@ def reenter(ctx, client, event: str, delivery: str, payload: dict, repo: str, ac
     body = {**payload, "failing_checks": _failing_checks(ctx, client, repo, payload)} if kind == "check_failed" \
         else payload
     raw = json.dumps(body, indent=1, sort_keys=True)
+    if not joining:
+        intake.room(ctx)
+        return _take(ctx, task, event, delivery, raw, repo, actor, kind, key, f, branch, n + 1, joining)
+    try:
+        with task_lock(ctx, task.id):  # a run that starts now has read its goal already
+            task = load_task(ctx.conn, task.id)
+            if _joinable(ctx, task):
+                return _take(ctx, task, event, delivery, raw, repo, actor, kind, key, f, branch, n, joining)
+    except RunLockBusy:
+        pass
+    raise intake.Later(f"The repair round of {branch} is just starting")
+
+
+def _take(ctx, task, event: str, delivery: str, raw: str, repo: str, actor: str, kind: str, key: str, f: dict, branch: str,
+          n: int, joining: bool) -> dict:
+    from ..control import files
+    from ..kernel.asks import withdraw
+    from ..kernel.tasks import reopen
+    from ..ledger.artifacts import write_artifact
+    from . import intake
+
     rel = intake.inbox_path(ctx, task.contract.artifact_scope[0], delivery)
     files.drop(ctx, task, rel, base64.b64encode(raw.encode()).decode())
     aid = write_artifact(ctx.conn, task.id, "github.event", raw, Taint.UNTRUSTED, {"source": "github"})
@@ -133,19 +161,20 @@ def reenter(ctx, client, event: str, delivery: str, payload: dict, repo: str, ac
     number = f["number"] if isinstance(f["number"], int) and not isinstance(f["number"], bool) else "?"
     ctx.log.append(task.id, "github.event", {"actor": actor, "kind": kind, "repo": repo, "event": event,
                                              "number": number, "branch": branch, "delivery": delivery})
+    note = f"[repair round {n}] " + intake.GOALS[kind].format(repo=repo, number=number, branch=branch) \
+        + intake.SUFFIX.format(path=rel)
     if joining:
+        reopen(ctx.conn, ctx.log, task, note, task.budget)
         intake.link(ctx, key, task.id)
         return {"action": "joined", "task_id": task.id, "round": n}
-    note = f"[repair round {n + 1}] " + intake.GOALS[kind].format(repo=repo, number=number, branch=branch) \
-        + intake.SUFFIX.format(path=rel)
     lim = ctx.config.limits
     withdraw(ctx.conn, task.id, "pr_merge", ("pending", "approved"))
-    ctx.log.append(task.id, "github.repair", {"round": n + 1, "kind": kind, "delivery": delivery, "actor": actor,
+    ctx.log.append(task.id, "github.repair", {"round": n, "kind": kind, "delivery": delivery, "actor": actor,
                                               "branch": branch})
     reopen(ctx.conn, ctx.log, task, note, clamp_budget(
         Budget(usd=lim.default_task_budget_usd, seconds=lim.default_task_budget_seconds), lim, GITHUB))
     intake.link(ctx, key, task.id)
-    return {"action": "reopened", "task_id": task.id, "round": n + 1}
+    return {"action": "reopened", "task_id": task.id, "round": n}
 
 
 def _checks(ctx, task, where: Path, run_isolated: RunIsolated | None) -> tuple[VerifyResult, str]:

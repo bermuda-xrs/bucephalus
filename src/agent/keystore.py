@@ -121,13 +121,26 @@ def _write(p: Path, d: dict) -> None:
 
 
 def put(name: str, value: str, limit: int = MAX_LEN) -> None:
-    value = value.strip()
-    if not value or len(value) > limit or "\n" in value or "\r" in value:
+    put_all({name: value}, limit)
+
+
+def put_all(new: dict[str, str], limit: int = MAX_LEN, only_if: tuple[str, str] | None = None) -> bool:
+    new = {k: v.strip() for k, v in new.items()}
+    if any(not v or len(v) > limit or "\n" in v or "\r" in v for v in new.values()):
         raise ValueError(f"a key is one line of 1 to {limit} characters")
     with _changing() as d:
-        d[name] = value.strip()
+        if only_if and d.get(only_if[0]) != only_if[1]:
+            return False
+        d.update(new)
+    return True
+
+
+def take(*names: str, only_if: tuple[str, str] | None = None) -> dict[str, str]:
+    with _changing() as d:
+        if only_if and d.get(only_if[0]) != only_if[1]:
+            return {}
+        return {k: d.pop(k) for k in names if k in d}
 
 
 def remove(name: str) -> None:
-    with _changing() as d:
-        d.pop(name, None)
+    take(name)

@@ -105,7 +105,8 @@ def make_tool_handler(ctx, task, step: int = 0):
 
 
 def run_code_action(
-    ctx, task, code: str, timeout_s: int = 30, step: int = 0, live_tools: bool = True, on_output=None
+    ctx, task, code: str, timeout_s: int = 30, step: int = 0, live_tools: bool = True, on_output=None,
+    starts_ruff: bool = False,
 ) -> dict:
     scope = [(str(ctx.config.resolve(s)), s.replace("\\", "/").strip("/"))
              for s in task.contract.artifact_scope]
@@ -148,6 +149,8 @@ def run_code_action(
         tool_handler=handler,
         protected_paths=[str(p) for p in task_state_paths(ctx, task)],
         on_output=on_output,
+        allow_programs=starts_ruff,
+        copy=starts_ruff,
     )
     result["ok"] = result["returncode"] == 0
     if used:

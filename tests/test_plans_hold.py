@@ -247,6 +247,19 @@ def test_storing_an_identical_plan_keeps_the_approval(ctx, task):
     assert verify_plan_pin(ctx, task).id == plan.id
 
 
+def test_the_plan_stored_last_is_the_newest_also_within_one_tick_of_the_clock(ctx, task, monkeypatch):
+    from types import SimpleNamespace
+
+    from agent.plan import planner
+
+    monkeypatch.setattr(planner, "time", SimpleNamespace(time=lambda: 1_790_000_000.0))
+    first = store_plan(ctx, task, _plan(*THREE))
+    second = store_plan(ctx, task, _plan(*THREE[:2]))
+    assert load_plan(ctx, task.id).id == second.id
+    store_plan(ctx, task, _plan(*THREE))
+    assert load_plan(ctx, task.id).id == first.id
+
+
 def test_drafting_an_identical_board_again_keeps_what_is_done(ctx, task, monkeypatch):
     text = json.dumps({"objective": "x", "steps": [{"id": "1", "intent": "a", "artifact_scope": ["work/a"]}]})
     ctx.backends["cloud"].queue(text)

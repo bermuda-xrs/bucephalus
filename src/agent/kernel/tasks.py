@@ -66,7 +66,8 @@ def create_task(
             now,
         ),
     )
-    conn.commit()
+    if conn.isolation_level is not None:
+        conn.commit()
     log.append(
         task_id,
         "task.created",

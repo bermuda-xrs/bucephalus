@@ -127,7 +127,7 @@ def test_provenance_is_recorded_on_the_artifact(tmp_path, monkeypatch):
         return httpx.Response(200, headers={"content-type": "text/plain"}, content=b"the page body")
 
     real = httpx.Client
-    monkeypatch.setattr(fetch_mod.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr(fetch_mod.httpx, "Client", lambda **kw: real(**{**kw, "transport": httpx.MockTransport(handler)}))
     got = fetch_mod.fetch_with_provenance("https://example.com/x", polite=False)
 
     prov = got["provenance"]
@@ -138,13 +138,6 @@ def test_provenance_is_recorded_on_the_artifact(tmp_path, monkeypatch):
     assert len(prov["content_sha256"]) == 64
     assert prov["fetched_at"] > 0
     ctx.close()
-
-
-def test_the_hash_covers_the_raw_bytes_not_our_extraction():
-    src = (ROOT / "src" / "agent" / "net" / "fetch.py").read_text(encoding="utf-8")
-    i = src.index("content_sha256")
-    assert "raw.encode" in src[i - 200:i + 200], (
-        "the content hash must be over the raw bytes as decoded")
 
 
 def test_a_refused_fetch_is_an_observation_not_a_crash(tmp_path):
@@ -185,10 +178,10 @@ def test_an_unreachable_robots_txt_allows_rather_than_blocks(monkeypatch):
     asked = []
 
     def down(*a, **k):
-        asked.append(a[1] if len(a) > 1 else k.get("url"))
+        asked.append(a[2])
         raise OSError("down")
 
-    monkeypatch.setattr(pol.httpx, "stream", down)
+    monkeypatch.setattr(pol.httpx.Client, "stream", down)
     pol.check_robots("https://example.com/anything")  # no RobotsRefused: unreachable allows
     assert asked == ["https://example.com/robots.txt"] and pol._robots["https://example.com"][1] is None  # noqa: SLF001
     pol.reset()

@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 from .. import keystore
 from ..config import BackendConfig
 from ..kernel.types import ModelResponse, TokenUsage
-from .base import BackendBase, BackendError, Billing, Retryable
+from .base import BackendBase, BackendError, Billing, Retryable, retry_after
 from .ollama import DROPPED
 from .stall import (
     ModelStall,
@@ -47,10 +47,15 @@ def to_responses_tools(tools: list[dict] | None) -> list[dict] | None:
     return [{"type": "function", **t["function"]} for t in to_openai_tools(tools) or []] or None
 
 
-def _usage(total, cached, out: int) -> TokenUsage:
+def _usage(total, details, out) -> TokenUsage:
     # the server's input count includes the cached tokens; ours are priced apart
-    cached = int(cached or 0)
-    return TokenUsage(input_tokens=max(int(total or 0) - cached, 0), output_tokens=out, cache_read_tokens=cached)
+    cached = int((details or {}).get("cached_tokens") or 0)
+    return TokenUsage(input_tokens=max(int(total or 0) - cached, 0), output_tokens=int(out or 0), cache_read_tokens=cached)
+
+
+def _with_output(watch: StallWatch) -> TokenUsage:
+    u = watch.usage or TokenUsage()
+    return u if u.output_tokens else u.model_copy(update={"output_tokens": watch.n})
 
 
 TRANSIENT = re.compile(r"server_error|rate_limit_exceeded|overloaded(_error)?|408|429|5\d\d")
@@ -96,8 +101,11 @@ class OpenAICompatibleBackend(BackendBase):
     ) -> ModelResponse:
         self._not_the_users(self.base_url)
         t0 = time.time()
-        if self.cfg.api_mode == "responses":
-            return self._responses(prefix, tail, tools, max_tokens, temperature, schema, on_chunk, t0)
+        call = self._responses if self.cfg.api_mode == "responses" else self._chat
+        with StallWatch(f"{self.base_url}|{self.model}") as watch:
+            return call(prefix, tail, tools, max_tokens, temperature, schema, on_chunk, t0, watch)
+
+    def _chat(self, prefix, tail, tools, max_tokens, temperature, schema, on_chunk, t0, watch) -> ModelResponse:
         body: dict = {
             "model": self.model,
             "messages": [
@@ -120,24 +128,22 @@ class OpenAICompatibleBackend(BackendBase):
         if converted:
             body["tools"] = converted
 
-        read = _ChatStream(self)
-        text, watch = self._stream("/chat/completions", body, read, on_chunk, t0)
+        read = _ChatStream(self, watch)
+        text = self._stream("/chat/completions", body, read, on_chunk, t0, watch)
         if read.calls:
             first = read.calls[min(read.calls)]
             text = json.dumps({"kind": "action", "tool": first["name"], "args": _args(first["arguments"])})
         else:
             self._refuse_no_answer(text, tools, read.finish_reason == "length")
-        u = read.usage
-        out_tokens = int(u.get("completion_tokens") or 0) or watch.n
         watch.finish()
         return self._response(
             text,
-            _usage(u.get("prompt_tokens"), (u.get("prompt_tokens_details") or {}).get("cached_tokens"), out_tokens),
+            _with_output(watch),
             t0,
-            {"finish_reason": read.finish_reason, "usage_reported": bool(u)},
+            {"finish_reason": read.finish_reason, "usage_reported": watch.exact},
         )
 
-    def _responses(self, prefix, tail, tools, max_tokens, temperature, schema, on_chunk, t0) -> ModelResponse:
+    def _responses(self, prefix, tail, tools, max_tokens, temperature, schema, on_chunk, t0, watch) -> ModelResponse:
         body: dict = {"model": self.model, "instructions": prefix, "input": [{"role": "user", "content": tail}],
                       "stream": True, "store": False,
                       "max_output_tokens": self._output_room(max_tokens)}
@@ -148,8 +154,8 @@ class OpenAICompatibleBackend(BackendBase):
                                        "strict": False}}
         if converted := to_responses_tools(tools):
             body["tools"] = converted
-        read = _ResponsesStream(self)
-        said, watch = self._stream("/responses", body, read, on_chunk, t0)
+        read = _ResponsesStream(self, watch)
+        said = self._stream("/responses", body, read, on_chunk, t0, watch)
         final = read.final or {}
         said = said or "".join(
             str(c.get("text", "")) for o in final.get("output") or [] if o.get("type") == "message"
@@ -162,19 +168,16 @@ class OpenAICompatibleBackend(BackendBase):
         stop = "tool_use" if blocks else "max_tokens" if reason == "max_output_tokens" else "end_turn"
         if not blocks:
             self._refuse_no_answer(said, tools, stop == "max_tokens")
-        u = final.get("usage") or {}
-        out_tokens = int(u.get("output_tokens") or 0) or watch.n
         watch.finish()
         return self._response(
             text,
-            _usage(u.get("input_tokens"), (u.get("input_tokens_details") or {}).get("cached_tokens"), out_tokens),
+            _with_output(watch),
             t0,
-            {"stop_reason": stop, "model": self.model, "usage_reported": bool(u),
+            {"stop_reason": stop, "model": self.model, "usage_reported": watch.exact,
              "content": [*([{"type": "text", "text": said}] if said else []), *blocks]},
         )
 
-    def _stream(self, path: str, body: dict, read, on_chunk, t0: float) -> tuple[str, StallWatch]:
-        watch = StallWatch(f"{self.base_url}|{self.model}")
+    def _stream(self, path: str, body: dict, read, on_chunk, t0: float, watch: StallWatch) -> str:
         n = next_call_index()
         injected = injected_stall(n, watch.baseline)
         if injected is not None:
@@ -187,6 +190,7 @@ class OpenAICompatibleBackend(BackendBase):
         try:
             if injecting_timeout(n):
                 raise httpx.ReadTimeout("INJECTED transport timeout (BUCEPHALUS_INJECT_STALL)")
+            watch.sent = True
             with client.stream("POST", self.base_url + path,
                                timeout=httpx.Timeout(connect=15.0, read=900.0, write=30.0, pool=15.0),
                                headers=self._headers(), json=body) as r:
@@ -201,6 +205,7 @@ class OpenAICompatibleBackend(BackendBase):
                     except ValueError:
                         continue
                     piece = read.feed(event)
+                    watch.count(piece)
                     if read.over:
                         break
                     if piece is None:
@@ -209,7 +214,6 @@ class OpenAICompatibleBackend(BackendBase):
                         parts.append(piece)
                         if on_chunk is not None:
                             on_chunk(piece)
-                    watch.count(piece)
                     if not read.settled:
                         watch.judge()
             read.end(bool(parts))
@@ -227,7 +231,7 @@ class OpenAICompatibleBackend(BackendBase):
             raise (BackendError if parts or read.calls else Retryable)(read.failed(e)) from e
         except Exception as e:  # noqa: BLE001
             raise BackendError(read.failed(e)) from e
-        return "".join(parts), watch
+        return "".join(parts)
 
     def available(self) -> bool:
         try:
@@ -245,7 +249,8 @@ class OpenAICompatibleBackend(BackendBase):
         msg = f"{self.base_url} returned {f'HTTP {status}' if status else 'an error'}{f' ({code})' if code else ''}: {detail}"
         if code == "insufficient_quota":
             return Billing(msg)
-        return (Retryable if not status and TRANSIENT.fullmatch(str(code or "server_error")) else BackendError)(msg)
+        again = status in (408, 409, 429) or status >= 500 if status else TRANSIENT.fullmatch(str(code or "server_error"))
+        return (Retryable if again else BackendError)(msg)
 
     def _raise_for_status(self, r) -> None:
         if r.status_code < 400:
@@ -260,7 +265,10 @@ class OpenAICompatibleBackend(BackendBase):
         except (ValueError, AttributeError):
             err = None
         code = (err.get("code") or err.get("type")) if isinstance(err, dict) else None
-        raise self._typed(code, r.status_code, detail)
+        e = self._typed(code, r.status_code, detail)
+        if isinstance(e, Retryable):
+            e.after = retry_after(r.headers)
+        raise e
 
 
 def _args(raw: str) -> dict:
@@ -272,12 +280,12 @@ def _args(raw: str) -> dict:
 
 
 class _ChatStream:
-    def __init__(self, backend: OpenAICompatibleBackend):
+    def __init__(self, backend: OpenAICompatibleBackend, watch: StallWatch):
         self.backend = backend
+        self.watch = watch
         self.base_url = backend.base_url
         self.calls: dict[int, dict] = {}
         self.refusal = ""
-        self.usage: dict = {}
         self.finish_reason: str | None = None
         self.over = False
 
@@ -292,8 +300,8 @@ class _ChatStream:
         if err := chunk.get("error"):
             err = err if isinstance(err, dict) else {"message": str(err)}
             raise self.backend._typed(err.get("code") or err.get("type"), 0, err.get("message") or "")
-        if chunk.get("usage"):
-            self.usage = chunk["usage"]
+        if u := chunk.get("usage"):
+            self.watch.report(_usage(u.get("prompt_tokens"), u.get("prompt_tokens_details"), u.get("completion_tokens")))
         choices = chunk.get("choices") or []
         if not choices:
             return ""
@@ -303,6 +311,8 @@ class _ChatStream:
             c = self.calls.setdefault(tc.get("index", 0), {"name": "", "arguments": ""})
             c["name"] = fn.get("name") or c["name"]
             c["arguments"] += fn.get("arguments") or ""
+            self.watch.heard += [fn.get("name") or "", fn.get("arguments") or ""]
+        self.watch.heard += [delta.get("reasoning_content") or "", delta.get("refusal") or ""]
         self.finish_reason = choices[0].get("finish_reason") or self.finish_reason
         self.refusal += delta.get("refusal") or ""
         return delta.get("content") or ""
@@ -321,8 +331,9 @@ class _ChatStream:
 class _ResponsesStream:
     settled = False
 
-    def __init__(self, backend: OpenAICompatibleBackend):
+    def __init__(self, backend: OpenAICompatibleBackend, watch: StallWatch):
         self.backend = backend
+        self.watch = watch
         self.calls: dict[str, dict] = {}
         self.final: dict | None = None
         self.refusal = ""
@@ -332,10 +343,13 @@ class _ResponsesStream:
         if e is None:
             return None
         kind = e.get("type", "")
+        if u := (e.get("response") or {}).get("usage"):
+            self.watch.report(_usage(u.get("input_tokens"), u.get("input_tokens_details"), u.get("output_tokens")))
         if kind == "response.output_text.delta":
             return e.get("delta") or ""
         if kind == "response.refusal.delta":
             self.refusal += e.get("delta") or ""
+            self.watch.heard.append(e.get("delta") or "")
         elif kind in ("response.output_item.added", "response.output_item.done"):
             item = e.get("item") or {}
             if item.get("type") == "function_call":
@@ -346,6 +360,7 @@ class _ResponsesStream:
                     c["arguments"] = item.get("arguments") or c["arguments"]
         elif kind == "response.function_call_arguments.delta":
             self._call(e.get("item_id", ""))["arguments"] += e.get("delta") or ""
+            self.watch.heard.append(e.get("delta") or "")
         elif kind in ("response.completed", "response.incomplete"):
             self.final = e.get("response") or {}
             self.over = True

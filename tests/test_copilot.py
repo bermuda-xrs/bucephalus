@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import json
 import re
 import subprocess
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -351,3 +353,80 @@ def test_with_no_harness_tools_no_tool_is_offered():
     backend(sdk).complete("s", "t")
     t = sdk.session_kw["tools"]
     assert t["available_tools"] == [] and t["definitions"] == []
+
+
+@pytest.mark.parametrize("msg", ["context length exceeds your model quota", "Context window limit: not enough credits for tokens"])
+def test_a_prompt_that_is_too_long_is_not_a_spent_plan(msg):
+    with pytest.raises(BackendError, match="too long") as e:
+        backend(FakeSdk(ev("session.error", error_type="query", message=msg, status_code=400))).complete("s", "t")
+    assert not isinstance(e.value, PlanLimit)
+
+
+class LikeTheLibrary(FakeSession):
+    """What the library does: the timeout covers the whole turn, and an error in a listener is logged, not raised."""
+
+    async def send_and_wait(self, prompt, timeout=60.0):
+        async def turn():
+            for gap, step in self.sdk.script:
+                await asyncio.sleep(gap)
+                for h in list(self.handlers):
+                    try:
+                        h(step)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+        await asyncio.wait_for(turn(), timeout)
+
+
+@pytest.fixture
+def library(monkeypatch):
+    monkeypatch.setitem(globals(), "FakeSession", LikeTheLibrary)
+    monkeypatch.setattr(copilot, "IDLE_S", 1.0)
+
+
+def test_a_long_turn_that_keeps_talking_is_not_a_stall(library):
+    steps = [(0.2, ev("assistant.reasoning_delta", delta_content="hm"))] * 8
+    assert backend(FakeSdk(*steps, (0, ev("assistant.message", content="done")))).complete("s", "t").text == "done"
+
+
+def test_silence_is_a_stall(library):
+    from agent.models.stall import ModelStall
+
+    t0 = time.monotonic()
+    with pytest.raises(ModelStall):
+        backend(FakeSdk((0, usage()), (30, ev("assistant.message", content="late")))).complete("s", "t")
+    assert time.monotonic() - t0 < 15
+
+
+def test_a_stall_seen_in_the_listener_reaches_the_run(library, monkeypatch):
+    from agent.models import stall
+
+    class Clock:
+        t = 1000.0
+
+        def time(self):
+            Clock.t += 10.0
+            return Clock.t
+
+    stall.reset_rates()
+    for _ in range(3):
+        stall.record_rate("copilot|gpt-5", 10.0)
+    monkeypatch.setattr(stall, "time", Clock())
+    slow = [(0, ev("assistant.message_delta", delta_content="x"))] * 40
+    try:
+        with pytest.raises(stall.ModelStall):
+            backend(FakeSdk(*slow, (0, ev("assistant.message", content="x")))).complete("s", "t")
+    finally:
+        stall.reset_rates()
+
+
+def test_an_error_from_the_reader_of_the_answer_stops_the_turn(library):
+    class Cancelled(Exception):
+        pass
+
+    def cancel(_):
+        raise Cancelled
+
+    with pytest.raises(Cancelled):
+        backend(FakeSdk((0, ev("assistant.message_delta", delta_content="x")),
+                        (0, ev("assistant.message", content="x")))).complete("s", "t", on_chunk=cancel)

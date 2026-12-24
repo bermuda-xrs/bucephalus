@@ -224,12 +224,12 @@ def store_plan(ctx, task, plan: Plan, status: str = "drafted") -> Plan:
     plan.seal()
     ctx.conn.execute(
         """INSERT INTO plans(id, task_id, body_json, status, approved_hash, created_at)
-           VALUES (?,?,?,?,?,?)
+           VALUES (?,?,?,?,?,MAX(?, (SELECT COALESCE(MAX(created_at), 0) + 1e-5 FROM plans WHERE task_id=?)))
            ON CONFLICT(id, task_id) DO UPDATE SET created_at=excluded.created_at,
                body_json=CASE WHEN plans.status='approved' THEN plans.body_json ELSE excluded.body_json END,
                approved_hash=CASE WHEN plans.status='approved' THEN plans.approved_hash END,
                status=CASE WHEN plans.status='approved' THEN 'approved' ELSE excluded.status END""",
-        (plan.id, task.id, json.dumps(plan.body()), status, None, time.time()),
+        (plan.id, task.id, json.dumps(plan.body()), status, None, time.time(), task.id),
     )
     ctx.conn.commit()
     write_artifact(

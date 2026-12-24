@@ -49,8 +49,8 @@ def search(query: str, limit: int = 5, *, client=None) -> list[dict]:
         raise SearchError("empty query", BAD_QUERY)
     limit = max(1, min(int(limit), MAX_RESULTS))
 
-    wait_for_turn(ENDPOINT)
     try:
+        wait_for_turn(ENDPOINT)
         c = client or httpx
         r = c.get(f"{ENDPOINT}?q={quote_plus(query)}", timeout=TIMEOUT_S,
                   headers={"User-Agent": USER_AGENT}, follow_redirects=True)

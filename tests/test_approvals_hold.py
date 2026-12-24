@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import io
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -159,6 +160,42 @@ def test_telegram_sends_a_long_argument_whole_and_the_buttons_last(asks):
     assert all(len(m["text"]) <= 4000 for m in sent)
     assert [bool(m["buttons"]) for m in sent] == [False] * (len(sent) - 1) + [True]
     assert [b["text"] for b in sent[-1]["buttons"][0]] == ["approve", "deny"]
+
+
+def test_telegram_offers_no_approve_button_when_a_part_was_not_sent(asks):
+    from agent.channel.telegram import FakeTransport, TelegramBot, TransportError
+
+    class LosesTheSecond(FakeTransport):
+        def send_message(self, chat_id, text, buttons=None):
+            if text.startswith("[2 of"):
+                raise TransportError("no connection")
+            return super().send_message(chat_id, text, buttons=buttons)
+
+    asks.config.limits.max_retries = 0
+    bot = TelegramBot(asks, LosesTheSecond())
+    t = _task(asks, TELEGRAM)
+    bot._bind(t.id, 7000)  # noqa: SLF001
+    asks.backends["cloud"].queue(_write("word " * 3000))
+    bot.run(t.id)
+    last = bot.tx.sent[-1]
+    assert [b["text"] for b in last["buttons"][0]] == ["deny"] and "could not be sent" in last["text"], last
+
+
+@pytest.mark.parametrize("kind", ["retry", "price", "approval", "budget", "schedule", "github.trouble", "telegram.trouble",
+                                  "web.wait", "mcp.trouble"])
+def test_every_kind_of_notice_can_be_read_on_the_command_line_and_in_the_console(ctx, kind):
+    from types import SimpleNamespace
+
+    from rich.console import Console
+
+    from agent import retries
+    from agent.schedule import cmd_notifications
+
+    retries.notice(ctx, None, kind, {"text": "THE-NOTICE"})
+    assert [r["text"] for r in retries.recent(ctx, 0)] == ["THE-NOTICE"]
+    out = Console(record=True, width=200, file=open(os.devnull, "w"))  # noqa: SIM115
+    cmd_notifications(ctx, SimpleNamespace(all=True, seen=False), out)
+    assert "THE-NOTICE" in out.export_text()
 
 
 def test_telegram_offers_no_approve_button_past_its_limit(asks):

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from ... import retries
 from ...assure.monitor import flags as monitor_flags
-from ...cost import spend_view, spent_usd
+from ...cost import BudgetStop, spend_view, spent_usd
 from ...execute.loop import not_started, run_task
 from ...github.pr import pr_state
 from ...kernel.tasks import create_task, set_status
@@ -65,7 +65,7 @@ def register(app: FastAPI, ctx) -> None:
             output_schema=body.output_schema,
         )
         budget = Budget(
-            usd=body.budget_usd or ctx.config.limits.default_task_budget_usd,
+            usd=ctx.config.limits.default_task_budget_usd if body.budget_usd is None else body.budget_usd,
             seconds=body.budget_seconds or ctx.config.limits.default_task_budget_seconds,
         )
         try:
@@ -134,7 +134,10 @@ def register(app: FastAPI, ctx) -> None:
     @app.post("/tasks/{task_id}/plan")
     def post_plan(task_id: str) -> dict:
         task = task_or_404(ctx, task_id)
-        plan = draft_plan(ctx, task)
+        try:
+            plan = draft_plan(ctx, task)
+        except BudgetStop as e:
+            raise HTTPException(409, str(e)) from None
         return {"plan_id": plan.id, "plan": plan.body(), "rendered": plan.render()}
 
     @app.post("/tasks/{task_id}/plan/approve")

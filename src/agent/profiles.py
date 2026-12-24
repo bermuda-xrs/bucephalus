@@ -44,11 +44,10 @@ def reaches_a_remote_provider(backend) -> bool:
         return True
     if backend.trust_tier == "cloud":
         return True
-    url = getattr(backend, "base_url", None) or getattr(backend, "endpoint", None)
-    if not url:
-        return False
-    parsed = urlparse(url if "//" in url else f"//{url}")
-    return not _host_is_local(parsed.hostname or "")
+    if backend.auth == "siwc":
+        return True
+    return any(not _host_is_local(urlparse(u if "//" in u else f"//{u}").hostname or "")
+               for u in (backend.base_url, backend.endpoint) if u)
 
 
 class ProfileViolation(RuntimeError):

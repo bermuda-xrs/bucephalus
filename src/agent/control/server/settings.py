@@ -152,8 +152,8 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(400, "a preset name is 1 to 40 letters, digits, spaces, dots, dashes or underscores")
         if not PRESET_SCOPE.match(body.scope):
             raise HTTPException(400, "the workspace is a relative folder inside the project")
-        if body.budget_usd is not None and not 0 < body.budget_usd <= 1000:
-            raise HTTPException(400, "the budget is more than $0 and at most $1000")
+        if body.budget_usd is not None and not 0 <= body.budget_usd <= 1000:
+            raise HTTPException(400, "the budget is $0 (free models only) to $1000")
         if body.budget_seconds is not None and not 0 < body.budget_seconds <= 86400:
             raise HTTPException(400, "the time budget is 1 second to 1 day")
         for m in (body.executor_model, body.reviewer_model):

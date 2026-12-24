@@ -9,7 +9,7 @@ from ..config import BackendConfig
 from ..cost import price
 from ..kernel.types import ModelResponse, TokenUsage
 from . import tiers
-from .base import BackendBase, BackendError, Retryable
+from .base import BackendBase, BackendError, Retryable, retry_after
 from .stall import StallWatch, injected_stall, injecting_timeout, next_call_index
 
 
@@ -26,25 +26,36 @@ def _busy(e) -> bool:
 @contextmanager
 def _drops(streamed, timeouts: bool = False):
     import anthropic
+    import httpx
 
     try:
         yield
-    except (anthropic.APIConnectionError, anthropic.APIStatusError) as e:
+    # older versions of the library let the errors of httpx through once the answer has begun
+    except (anthropic.APIConnectionError, anthropic.APIStatusError, httpx.TransportError) as e:
         status = getattr(e, "status_code", None)
         again = status is None or status in (408, 409, 429) or status >= 500 or (status == 200 and _busy(e))
-        if streamed() or not again or (isinstance(e, anthropic.APITimeoutError) and not timeouts):
-            if status is None:
-                raise
-            raise BackendError(f"api.anthropic.com answered {status}: {e}") from e
+        if isinstance(e, (anthropic.APITimeoutError, httpx.TimeoutException)) and not timeouts:
+            raise
+        if streamed() or not again:
+            raise BackendError(f"api.anthropic.com {f'answered {status}' if status else 'broke off the answer'}: {e}") from e
         raise Retryable(f"api.anthropic.com {f'answered {status}' if status else 'could not be reached'}",
-                        after=_retry_after(e)) from e
+                        after=retry_after(e.response.headers) if status else 0.0) from e
 
 
-def _retry_after(e) -> float:
+def _usage(u) -> TokenUsage:
+    return TokenUsage(input_tokens=u.input_tokens, output_tokens=u.output_tokens,
+                      cache_read_tokens=getattr(u, "cache_read_input_tokens", 0) or 0,
+                      cache_write_tokens=getattr(u, "cache_creation_input_tokens", 0) or 0)
+
+
+def _note_partial(watch: StallWatch, stream) -> None:
     try:
-        return float(e.response.headers.get("retry-after") or 0)
-    except (AttributeError, ValueError):
-        return 0.0
+        so_far = stream.current_message_snapshot
+    except (AssertionError, AttributeError):
+        return
+    watch.usage = _usage(so_far.usage)
+    watch.heard += [b.thinking if b.type == "thinking" else str(b.input) for b in so_far.content
+                    if b.type in ("thinking", "tool_use")]
 
 
 def _trimmed_key() -> dict[str, str]:
@@ -130,28 +141,39 @@ class AnthropicBackend(BackendBase):
         if thinking := tiers.thinking_param(r, self.cfg.thinking, self.cfg.effort):
             kwargs["thinking"] = thinking
 
-        watch = StallWatch(f"anthropic|{self.model}")
+        with StallWatch(f"anthropic|{self.model}") as watch:
+            return self._call(kwargs, watch, on_chunk, t0)
+
+    def _call(self, kwargs: dict, watch: StallWatch, on_chunk, t0: float) -> ModelResponse:
         n = next_call_index()
         injected = injected_stall(n, watch.baseline)
         if injected is not None:
             raise injected
         import anthropic
+        import httpx
 
         try:
             if injecting_timeout(n):
                 raise anthropic.APITimeoutError(None)
+            watch.sent = True
             with _drops(lambda: watch.n), self.client.messages.stream(**kwargs) as stream:
-                for text in stream.text_stream:
-                    if on_chunk is not None and text:
-                        on_chunk(text)
-                    watch.count(text)
-                    watch.judge()
-                resp = stream.get_final_message()
-        except anthropic.APITimeoutError as e:
+                try:
+                    for text in stream.text_stream:
+                        watch.count(text)
+                        if on_chunk is not None and text:
+                            on_chunk(text)
+                        watch.judge()
+                    resp = stream.get_final_message()
+                except BaseException:
+                    _note_partial(watch, stream)
+                    raise
+        except (anthropic.APITimeoutError, httpx.TimeoutException) as e:
             raise watch.timeout_as_stall("api.anthropic.com", e, t0) from e
+        watch.usage = _usage(resp.usage)
         if resp.stop_reason is None:
             raise (BackendError if watch.n else Retryable)(
                 "the stream from api.anthropic.com ended before the answer was complete")
+        watch.report(watch.usage)
         watch.finish()
 
         if resp.stop_reason == "refusal":
@@ -159,15 +181,9 @@ class AnthropicBackend(BackendBase):
             cat = getattr(details, "category", None) if details else None
             raise BackendError(f"model declined the request (category={cat})")
 
-        usage = TokenUsage(
-            input_tokens=resp.usage.input_tokens,
-            output_tokens=resp.usage.output_tokens,
-            cache_read_tokens=getattr(resp.usage, "cache_read_input_tokens", 0) or 0,
-            cache_write_tokens=getattr(resp.usage, "cache_creation_input_tokens", 0) or 0,
-        )
         return self._response(
             action_or_text(resp),
-            usage,
+            watch.usage,
             t0,
             {"stop_reason": resp.stop_reason,
              "model": getattr(resp, "model", self.model)},

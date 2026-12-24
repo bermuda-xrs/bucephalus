@@ -32,7 +32,7 @@ def _sched(ctx, spec="* * * * *", created=None):
     return sched.add(ctx.conn, spec,
                      TaskContract(goal="summarise the work folder",
                                   artifact_scope=["work"]),
-                     Budget(usd=1.0, seconds=600), now=created)
+                     Budget(usd=1.0, seconds=600), now=created, anchor=ctx.anchor)
 
 
 def _scheduled_tasks(ctx) -> int:
@@ -260,7 +260,7 @@ def test_a_date_that_never_comes_is_refused_and_not_stored(ctx):
         _sched(ctx, NEVER)
     good = _sched(ctx)
     with pytest.raises(CronError, match="never fires"):
-        sched.replace(ctx.conn, good, NEVER, TaskContract(goal="g"), Budget(usd=1.0, seconds=60))
+        sched.replace(ctx.conn, good, NEVER, TaskContract(goal="g"), Budget(usd=1.0, seconds=60), anchor=ctx.anchor)
     assert [s["id"] for s in sched.active(ctx.conn)] == [good]
 
 

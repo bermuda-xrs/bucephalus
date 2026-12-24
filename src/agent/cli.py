@@ -40,7 +40,7 @@ def cmd_new(ctx, args, console) -> int:
         artifact_scope=args.scope or [],
     )
     budget = Budget(
-        usd=args.usd or ctx.config.limits.default_task_budget_usd,
+        usd=ctx.config.limits.default_task_budget_usd if args.usd is None else args.usd,
         seconds=args.seconds or ctx.config.limits.default_task_budget_seconds,
     )
     task = create_task(ctx.conn, ctx.log, contract, budget)

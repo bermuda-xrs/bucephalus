@@ -26,6 +26,21 @@ def _text(t: str) -> s.TextContentBlock:
     return s.TextContentBlock(type="text", text=t)
 
 
+def _read(prompt: list) -> tuple[str, str]:
+    used, unused = [], []
+    for b in prompt:
+        kind = getattr(b, "type", "")
+        if kind == "text":
+            used.append(b.text)
+        elif kind == "resource_link":
+            used.append(" ".join(f"{b.name} ({b.uri})".split()))
+        else:
+            unused.append({"resource": "embedded file"}.get(kind, kind or "unknown part"))
+    note = (f"These parts of your prompt were not used: {', '.join(dict.fromkeys(unused))}. "
+            "Only text and links to files are read here.") if unused else ""
+    return chr(10).join(used), note
+
+
 def _update(e: dict):
     p = e["payload"]
     if e["type"] == "tool.intent":
@@ -91,7 +106,12 @@ class BucephalusAgent:
         if session_id not in self.scope:
             raise acp.RequestError.invalid_params({"session_id": session_id})
         ctx, sid = self.ctx, session_id
-        text = chr(10).join(b.text for b in prompt if getattr(b, "type", "") == "text")
+        text, unused = _read(prompt)
+        if unused or not text.strip():
+            await self.client.session_update(session_id=sid, update=s.AgentMessageChunk(
+                session_update="agent_message_chunk", content=_text(unused or "The prompt is empty, so nothing was started.")))
+        if not text.strip():
+            return s.PromptResponse(stop_reason="end_turn")
         tid = conversations.add_message(ctx, sid, text, [self.scope[sid]], None, None, origin=IDE)["task_id"]
         self.running[sid] = tid
         self.cancelled.discard(sid)
@@ -123,47 +143,58 @@ class BucephalusAgent:
                 put(s.AgentMessageChunk(session_update="agent_message_chunk", content=_text(message)))
             put(None)
             await sender
-            self.running.pop(sid, None)
             return s.PromptResponse(stop_reason=reason)
 
-        task = load_task(ctx.conn, tid)
-        if ctx.config.autonomy.plan_required:
-            plan = await asyncio.to_thread(draft_plan, ctx, task)
-            put(s.AgentPlanUpdate(session_update="plan", entries=[
-                s.PlanEntry(content=st.intent, priority="medium", status="pending") for st in plan.steps]))
-            ok = await self._ask(sid, plan.id, f"Approve this plan ({len(plan.steps)} steps)")
-            if ok is None:
-                return await end("cancelled")
-            if not ok:
-                reject_plan(ctx, task, plan, "rejected in the editor")
-                return await end("end_turn", "plan rejected; nothing ran")
-            approve_plan(ctx, task, plan)
+        async def turn():
+            task = load_task(ctx.conn, tid)
+            if ctx.config.autonomy.plan_required:
+                plan = await asyncio.to_thread(draft_plan, ctx, task)
+                put(s.AgentPlanUpdate(session_update="plan", entries=[
+                    s.PlanEntry(content=st.intent, priority="medium", status="pending") for st in plan.steps]))
+                ok = await self._ask(sid, plan.id, f"Approve this plan ({len(plan.steps)} steps)")
+                if ok is None:
+                    return await end("cancelled")
+                if not ok:
+                    reject_plan(ctx, task, plan, "rejected in the editor")
+                    return await end("end_turn", "plan rejected; nothing ran")
+                approve_plan(ctx, task, plan)
 
-        while True:
-            unsubscribe = stream.subscribe(tid, live)
-            try:
-                result = await asyncio.to_thread(run_task, ctx, tid)
-            finally:
-                unsubscribe()
-            flush()
+            while True:
+                unsubscribe = stream.subscribe(tid, live)
+                try:
+                    result = await asyncio.to_thread(run_task, ctx, tid)
+                finally:
+                    unsubscribe()
+                flush()
+                if sid in self.cancelled:
+                    return await end("cancelled")
+                if result.status != "paused" or not result.approval_id:
+                    break
+                ask = next((a for a in ctx.pending_approvals() if a["id"] == result.approval_id), None)
+                if ask is None:
+                    break
+                ok = await self._ask(sid, ask["id"], f"{ask['tool']}: {ask['preview'].splitlines()[0]}"[:200],
+                                     f"{ask['preview']}\n\n{ask['reason']}")
+                if ok is None:
+                    return await end("cancelled")
+                ctx.resolve_approval(ask["id"], ok)
+            if result.status == "paused":
+                return await end("end_turn", f"paused: {result.reason}")
+            if is_done(result.status):
+                offer = f"\n\nopen a draft PR: bucephalus pr {tid}" if pr_state(ctx.conn, tid).offerable else ""
+                return await end("end_turn", _answer(result.answer) + offer)
+            return await end("end_turn", f"{result.status}: {result.reason or _answer(result.answer)}")
+
+        try:
+            return await turn()
+        except Exception as e:  # noqa: BLE001
             if sid in self.cancelled:
                 return await end("cancelled")
-            if result.status != "paused" or not result.approval_id:
-                break
-            ask = next((a for a in ctx.pending_approvals(tid) if a["id"] == result.approval_id), None)
-            if ask is None:
-                break
-            ok = await self._ask(sid, ask["id"], f"{ask['tool']}: {ask['preview'].splitlines()[0]}"[:200],
-                                 f"{ask['preview']}\n\n{ask['reason']}")
-            if ok is None:
-                return await end("cancelled")
-            ctx.resolve_approval(ask["id"], ok)
-        if result.status == "paused":
-            return await end("end_turn", f"paused: {result.reason}")
-        if is_done(result.status):
-            offer = f"\n\nopen a draft PR: bucephalus pr {tid}" if pr_state(ctx.conn, tid).offerable else ""
-            return await end("end_turn", _answer(result.answer) + offer)
-        return await end("end_turn", f"{result.status}: {result.reason or _answer(result.answer)}")
+            return await end("end_turn", f"the prompt failed: {type(e).__name__}: {e}")
+        finally:
+            sender.cancel()
+            if self.running.get(sid) == tid:
+                del self.running[sid]
 
 
 def serve(ctx) -> None:

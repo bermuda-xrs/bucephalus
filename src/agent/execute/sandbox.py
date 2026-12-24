@@ -71,7 +71,8 @@ def _mirror_sidecars(sandbox_main: Path, original_main: Path,
 
 
 def link_into(workdir: str, path: str, rel: str | None = None,
-              skip_multilinked: bool = False, protected=(), left_out: list[str] | None = None) -> dict | None:
+              skip_multilinked: bool = False, protected=(), left_out: list[str] | None = None,
+              copy: bool = False, unread: list[str] | None = None) -> dict | None:
     src = Path(path).resolve()
     dest = Path(workdir) / (rel or src.name)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -80,7 +81,9 @@ def link_into(workdir: str, path: str, rel: str | None = None,
             return {"mode": "copy", "src": str(src), "dest": str(dest), "before": {}, "dirs": []}
         src.mkdir(parents=True)
     try:
-        os.symlink(src, dest, target_is_directory=src.is_dir())
+        if copy or not src.is_dir():  # saving over a link would change the link, not the file it points to
+            raise NotImplementedError
+        os.symlink(src, dest, target_is_directory=True)
         return {"mode": "symlink", "src": str(src), "dest": str(dest)}
     except (OSError, NotImplementedError, AttributeError):
         if dest.exists() and dest.samefile(src):  # already there, through a linked folder: a copy would empty it
@@ -99,17 +102,31 @@ def link_into(workdir: str, path: str, rel: str | None = None,
                 elif os.path.normcase(f) in hidden:
                     out.append(n)
             return out
+
+        def drop(name, to) -> None:  # half a copy must not look like the file
+            if os.path.isfile(to):
+                os.unlink(to)
+            if unread is not None:
+                unread.append(str(name))
         if src.is_dir():
-            shutil.copytree(src, dest, dirs_exist_ok=True, ignore=skipped)
+            try:
+                shutil.copytree(src, dest, dirs_exist_ok=True, ignore=skipped)
+            except shutil.Error as e:
+                for name, to, _ in e.args[0]:
+                    drop(name, to)
         elif skipped(str(src.parent), [src.name]):
             return None
         else:
-            shutil.copy2(src, dest)
-            for s in CARRIED_SIDECARS:
-                side = src.with_name(src.name + s)
-                if side.exists():
-                    shutil.copy2(side, dest.with_name(dest.name + s))
+            for s in ("", *CARRIED_SIDECARS):
+                one, to = src.with_name(src.name + s), dest.with_name(dest.name + s)
+                if one.exists():
+                    try:
+                        shutil.copy2(one, to)
+                    except OSError:
+                        drop(one, to)
         files, dirs, _ = _files(dest)
+        if dest.is_dir():
+            dirs.append(dest)
         return {"mode": "copy", "src": str(src), "dest": str(dest),
                 "before": {str(f): _digest(f) for f in files}, "dirs": [str(d) for d in dirs]}
 
@@ -160,7 +177,7 @@ def _copy_back(entries: list[dict], kept: list[str] | None = None, notes: list[s
             if before:
                 notes.append(f"the program removed or renamed the folder {src} itself; its files outside were kept")
             continue
-        files, _, links = _files(dest, dests - {str(dest)})
+        files, dirs, links = _files(dest, dests - {str(dest)})
         for f in links:
             notes.append(f"{src / f.relative_to(dest)} is a link the program made; links are not copied back")
         for f in files:
@@ -187,6 +204,17 @@ def _copy_back(entries: list[dict], kept: list[str] | None = None, notes: list[s
             except OSError as err:
                 lost = True
                 notes.append(f"{out} could not be written back ({err.strerror or err}), so the program's version is lost")
+        for d in [dest, *dirs] if dest.is_dir() else []:
+            out = src / d.relative_to(dest)
+            if str(d) in e["dirs"] or any(x.startswith("pytest-of-") for x in d.relative_to(dest).parts) or out.is_dir():
+                continue
+            try:
+                if _through_link(src, out):
+                    raise OSError("it lies behind a link")
+                out.mkdir(parents=True)
+                changed.append(str(out))
+            except OSError as err:
+                notes.append(f"the new folder {out} could not be made ({err.strerror or err})")
         for name, was in before.items():
             main = next((name.removesuffix(x) for x in (*CARRIED_SIDECARS, "-shm") if name.endswith(x)), None)
             if not os.path.lexists(name) and not (main and os.path.isfile(main)):
@@ -289,6 +317,31 @@ _NET = ("socket.__new__", "socket.connect", "socket.bind", "socket.sendto",
 
 def _under(path, root):
     return path == root or path.startswith(root + _os.sep)
+
+
+def _fd_path(fd):
+    if {fd_names!r}:
+        return _os.readlink({fd_names!r} % fd)
+    import fcntl
+    return _os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).rstrip(bytes(1)))
+
+
+def _named(path, dir_fd):
+    # An open file or folder stands for its path. One whose path cannot be
+    # found is not a safe one.
+    if isinstance(path, int):
+        return _fd_path(path)
+    path = _os.fsdecode(path)
+    if isinstance(dir_fd, int) and dir_fd >= 0 and not _os.path.isabs(path):
+        return _os.path.join(_fd_path(dir_fd), path)
+    return path
+
+
+def _beside(path):
+    # Where the name itself lies: a call may act on a link, not on its target.
+    head, tail = _os.path.split(_os.path.abspath(path))
+    real = _os.path.join(_os.path.realpath(head), tail)
+    return any(_under(real, r) for r in [_WORKDIR] + _ROOTS)
 
 
 def _allowed(path, entry=False):
@@ -494,6 +547,36 @@ _FS_EVENTS = (
     "_winapi.CreateJunction",
 )
 
+# These change a file without opening it, so they follow the rule for a write.
+_META = ("os.chmod", "os.chown", "os.utime", "os.chflags", "os.setxattr",
+         "os.removexattr")
+
+# Which argument holds the open folder that a relative name counts from.
+_DIR_FD = {{"os.remove": {{0: 1}}, "os.rmdir": {{0: 1}}, "os.mkdir": {{0: 2}},
+           "os.rename": {{0: 2, 1: 3}}, "os.link": {{0: 2, 1: 3}},
+           "os.symlink": {{1: 2}}, "os.chmod": {{0: 2}}, "os.chown": {{0: 3}},
+           "os.utime": {{0: 3}}}}
+
+
+def _check_meta(op, path, dir_fd):
+    _BUSY[0] = True
+    try:
+        try:
+            name = _named(path, dir_fd)
+            ok = _allowed(name) and _beside(name)
+        except Exception:
+            name, ok = path, False
+    finally:
+        _BUSY[0] = False
+    try:
+        if not ok:
+            raise PermissionError("sandbox: filesystem change denied outside scope: %s" % (name,))
+        _check_protected(name)
+    except PermissionError:
+        _touch(op, name, True)
+        raise
+    _touch(op, name)
+
 
 def _audit(event, args):
     if _BUSY[0]:
@@ -563,8 +646,21 @@ def _audit(event, args):
             _touch(op, path, True)      # a refused open is on the record too
             raise
         _touch(op, path)
+    elif event in _META:
+        at = _DIR_FD.get(event, {{}}).get(0)
+        _check_meta(event.split(".", 1)[1], args[0], None if at is None else args[at])
     elif event in _FS_EVENTS:
         op = event.split(".", 1)[1]
+        args = list(args)
+        for i, at in _DIR_FD.get(event, {{}}).items():
+            if isinstance(args[i], (str, bytes, _os.PathLike)):
+                _BUSY[0] = True
+                try:
+                    args[i] = _named(args[i], args[at])
+                except Exception:
+                    raise PermissionError("sandbox: filesystem change denied outside scope: %s" % (args[i],)) from None
+                finally:
+                    _BUSY[0] = False
         if event == "os.symlink":  # a relative target counts from the folder the link is in
             args = (_os.path.join(_os.path.dirname(_os.path.abspath(_os.fsdecode(args[1]))), _os.fsdecode(args[0])), *args[1:])
         for i, a in enumerate(args):
@@ -615,6 +711,18 @@ if _DENY_SPAWN and {forks_unseen!r}:
         _audit("os.posix_spawn", ())
 
     _ps.fork_exec = _no_fork_exec
+
+# The event of os.open does not say which open folder a name counts from, so
+# such a name is made whole first, and the hook sees the real place.
+_OPEN = _os.open
+if _OPEN in _os.supports_dir_fd:
+    def _open(path, flags, mode=0o777, *, dir_fd=None):
+        if dir_fd is not None:
+            path = _named(path, dir_fd)
+        return _OPEN(path, flags, mode)
+
+    _os.supports_dir_fd.add(_open)
+    _os.open = _sys.modules["posix"].open = _open
 
 
 _sys.addaudithook(_audit)
@@ -709,6 +817,7 @@ def _build_env(workdir: str) -> dict:
 
 MAX_NOTES = 20
 LEFT_OUT = "links, and files with several names, were left out of the copy the program works on: "
+UNREAD = "files that could not be read were left out of the copy the program works on: "
 
 
 def _outermost(scopes: list, workdir: str) -> list:
@@ -734,6 +843,7 @@ def run_sandboxed(
     allow_reads: bool = False,
     readable_paths=(),
     programs_hint: str = "",
+    copy: bool = False,
 ) -> dict:
     scopes = [p if isinstance(p, (tuple, list)) else (p, None) for p in allowed_paths or []]
     notes: list[str] = []
@@ -752,10 +862,10 @@ def run_sandboxed(
         base = Path(tmp).resolve()
         workdir = str(base / "box")
         os.mkdir(workdir)
-        links, left_out = [], []
+        links, left_out, unread = [], [], []
         for src, rel in _outermost(scopes, workdir):
             entry = link_into(workdir, src, rel, skip_multilinked=bool(protected_paths), protected=protected_paths,
-                              left_out=left_out)
+                              left_out=left_out, copy=copy, unread=unread)
             if entry:
                 links.append(entry)
 
@@ -779,6 +889,7 @@ def run_sandboxed(
             streams=_platform.has_data_streams(),
             stdlib_data=_platform.stdlib_data(),
             null_names=_platform.null_names(),
+            fd_names=_platform.fd_names(),
             forks_unseen=_platform.forks_unseen(),
             read_fence=not allow_reads,
             readable=[str(p) for p in readable_paths],
@@ -797,9 +908,10 @@ def run_sandboxed(
             result = _run_with_bridge(argv, workdir, env, timeout_s, tool_handler, limits)
 
         script.unlink(missing_ok=True)
-        if left_out:
-            more = f" and {len(left_out) - 5} more" if len(left_out) > 5 else ""
-            notes.append(f"{LEFT_OUT}{', '.join(left_out[:5])}{more}")
+        for why, names in ((LEFT_OUT, left_out), (UNREAD, unread)):
+            if names:
+                more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+                notes.append(f"{why}{', '.join(names[:5])}{more}")
         kept: list[str] = []
         stopped = result.pop("stopped", False) or not 0 <= result["returncode"] < 2**31
         result["changed_files"] = _copy_back(links, kept, notes, stopped=stopped, box=workdir)

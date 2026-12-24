@@ -3,7 +3,10 @@ from __future__ import annotations
 import os
 import statistics
 import time
+from typing import NamedTuple
 
+from ..kernel.types import TokenUsage
+from ..tokens import count_tokens
 from .base import BackendError
 
 _RATES: dict[str, list[float]] = {}
@@ -43,6 +46,23 @@ def reset_rates() -> None:
     _RATES.clear()
 
 
+class Billed(NamedTuple):
+    usage: TokenUsage | None
+    heard: str
+    exact: bool
+
+
+def used_by_failed(e: BaseException, est_input: int) -> tuple[TokenUsage, bool] | None:
+    b = getattr(e, "billed", None)
+    if b is None or b.exact:
+        return b and (b.usage, True)
+    u = b.usage or TokenUsage(input_tokens=est_input)
+    return u.model_copy(update={"output_tokens": max(u.output_tokens, count_tokens(b.heard))}), False
+
+
+NOT_SENT = {"ConnectTimeout", "PoolTimeout", "WriteTimeout"}
+
+
 class StallWatch:
     def __init__(self, rate_key: str):
         self.key = rate_key
@@ -50,11 +70,32 @@ class StallWatch:
         self.first_token_at: float | None = None
         self.last_token_at = 0.0
         self.n = 0
+        self.sent = False
+        self.heard: list[str] = []
+        self.usage: TokenUsage | None = None
+        self.exact = False
+
+    def __enter__(self) -> StallWatch:
+        return self
+
+    def __exit__(self, kind, e, tb) -> None:
+        if e is not None:
+            self.bill(e)
+
+    def bill(self, e: BaseException) -> None:
+        heard = "".join(self.heard)
+        waited = self.sent and (isinstance(e, ModelStall) or not isinstance(e, Exception))
+        if self.exact or heard or waited:
+            e.billed = Billed(self.usage, heard, self.exact)
+
+    def report(self, usage: TokenUsage) -> None:
+        self.usage, self.exact = usage, True
 
     def count(self, piece: str) -> None:
         if not piece:
             return
         self.n += 1
+        self.heard.append(piece)
         self.last_token_at = time.time()
         if self.first_token_at is None:
             self.first_token_at = self.last_token_at
@@ -81,6 +122,8 @@ class StallWatch:
 
     def timeout_as_stall(self, endpoint: str, exc: Exception,
                          t0: float) -> ModelStall:
+        if type(exc.__cause__ or exc).__name__ in NOT_SENT:
+            self.sent = False
         return ModelStall(
             f"model call timed out at {endpoint} after producing {self.n} "
             f"tokens - aborted as a machine fault, not a task outcome: {exc}",
