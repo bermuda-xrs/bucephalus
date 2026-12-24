@@ -37,6 +37,7 @@ def create_task(
     parent_id: str | None = None,
     task_id: str | None = None,
     origin: str = "local",
+    status: TaskStatus = TaskStatus.PENDING,
 ) -> Task:
     task_id = task_id or new_task_id()
     now = time.time()
@@ -54,7 +55,7 @@ def create_task(
             task_id,
             parent_id,
             contract.model_dump_json(),
-            TaskStatus.PENDING.value,
+            status.value,
             budget.model_dump_json(),
             origin,
             now,
@@ -68,7 +69,7 @@ def create_task(
         {"contract": json.loads(contract.model_dump_json()),
          "parent_id": parent_id, "origin": origin},
     )
-    return Task(task_id, parent_id, contract, TaskStatus.PENDING, budget, origin)
+    return Task(task_id, parent_id, contract, status, budget, origin)
 
 
 def load_task(conn: sqlite3.Connection, task_id: str) -> Task:

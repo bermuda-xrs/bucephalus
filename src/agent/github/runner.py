@@ -1,21 +1,64 @@
 from __future__ import annotations
 
+import logging
+import subprocess
 import time
+from email.utils import parsedate_to_datetime
 
 from ..gitmode import GitModeError
 from ..security.origin import GITHUB
 from ..kernel.asks import answers, ask, consume
 from ..security.capabilities import render_preview
 from .app import AppSetupError
-from .client import Gh, Resp
-from .intake import handle, listed
+from ..kernel.receipts import WAIT_S, execute_once, idempotency_key
+from ..retries import notice
+from .client import Gh, GitHubUnreachable, Resp, limited, read_pages
+from .intake import epoch, handle, listed
 from .merge import merge
+from .notify import plain
 from .pr import pr_push, pr_state, task_repo
 from . import repair
+
+log = logging.getLogger("agent.github")
+FAILS = (GitHubUnreachable, AppSetupError, OSError, subprocess.SubprocessError)
 
 POLL_EVENTS = {"IssuesEvent": "issues", "IssueCommentEvent": "issue_comment",
                "PullRequestReviewEvent": "pull_request_review",
                "PullRequestReviewCommentEvent": "pull_request_review_comment"}
+
+
+def grown(n: int) -> float:
+    return min(3600.0, 60.0 * 2 ** min(n, 6))
+
+
+class Waits:
+    def __init__(self):
+        self.strikes: dict[str, int] = {}
+        self.until: dict[str, float] = {}
+
+    def left(self, name: str) -> float:
+        return self.until.get(name, 0.0) - time.time()
+
+    def fail(self, name: str, after: float = 0.0) -> bool:
+        n = self.strikes[name] = self.strikes.get(name, 0) + 1
+        self.until[name] = time.time() + (after or grown(n))
+        return n == 1
+
+    def ok(self, name: str) -> None:
+        self.strikes.pop(name, None)
+        self.until.pop(name, None)
+
+
+class Unread(GitHubUnreachable):
+    def __init__(self, repo: str, r: Resp):
+        said = "it asks us to slow down" if limited(r) else f"answer {r.status}" if r.status else "no answer"
+        super().__init__(f"the events of {repo} could not be read: {said}")
+        h = r.headers
+        self.after = 0.0
+        if str(h.get("retry-after", "")).isdigit():
+            self.after = float(h["retry-after"])
+        elif h.get("x-ratelimit-remaining") == "0" and str(h.get("x-ratelimit-reset", "")).isdigit():
+            self.after = max(1.0, int(h["x-ratelimit-reset"]) - time.time())
 
 
 class Poller:
@@ -23,46 +66,108 @@ class Poller:
         self.ctx, self.client = ctx, client
         self.etag: dict[str, str] = {}
         self.modified: dict[str, str] = {}
-        self.strikes = 0
+        self.waits = Waits()
 
     def once(self) -> float:
-        delay = float(self.ctx.config.github.poll_interval_s)
-        for repo in listed(self.ctx.conn, "repo"):
-            hdr = {k: v for k, v in (("If-None-Match", self.etag.get(repo)),
-                                     ("If-Modified-Since", self.modified.get(repo))) if v}
-            client = self.ctx.config.github.policy.client(self.client, repo)
-            r = client.api(f"repos/{repo}/events", hdr)
-            if r.status in (403, 429):
-                self.strikes += 1
-                return max(delay, self._backoff(r))
-            delay = max(delay, float(r.headers.get("x-poll-interval") or 0))
+        delay, blocked = float(self.ctx.config.github.poll_interval_s), []
+        repos = listed(self.ctx.conn, "repo")
+        for repo in repos:
+            if self.waits.left(repo) <= 0:
+                try:
+                    delay = max(delay, self._poll(repo))
+                    self.waits.ok(repo)
+                    continue
+                except Exception as e:  # noqa: BLE001
+                    self._trouble(repo, f"GitHub is not read for {repo}", e)
+            blocked.append(self.waits.left(repo))
+        return max(delay, min(blocked)) if blocked and len(blocked) == len(repos) else delay
+
+    def _poll(self, repo: str) -> float:
+        hdr = {k: v for k, v in (("If-None-Match", self.etag.get(repo)),
+                                 ("If-Modified-Since", self.modified.get(repo))) if v}
+        client = self.ctx.config.github.policy.client(self.client, repo)
+        first, *rest = read_pages(client, f"repos/{repo}/events?per_page=100", hdr)
+        wait = float(first.headers.get("x-poll-interval") or 0)
+        if first.status == 304:
+            return wait
+        for r in (first, *rest):
             if r.status != 200 or not isinstance(r.data, list):
-                continue
-            self.strikes = 0
-            self.etag[repo], self.modified[repo] = r.headers.get("etag", ""), r.headers.get("last-modified", "")
-            for ev in reversed(r.data):
-                event = POLL_EVENTS.get(ev.get("type"))
-                if event and str(ev.get("id", "")).isdigit():
-                    p = {**(ev.get("payload") or {}), "sender": ev.get("actor") or {},
-                         "repository": {"full_name": (ev.get("repo") or {}).get("name", "")}}
-                    handle(self.ctx, client, event, f"ev-{ev['id']}", p)
-        return delay
+                raise Unread(repo, r)
+        since = self._since(repo, first.headers.get("date"))
+        handled = [self._event(client, repo, ev, since) for r in (*reversed(rest), first) for ev in reversed(r.data)]
+        for seen, header in ((self.etag, "etag"), (self.modified, "last-modified")):
+            seen[repo] = first.headers.get(header, "")
+            if not all(handled):
+                del seen[repo]
+        return wait
 
-    def _backoff(self, r: Resp) -> float:
-        h = r.headers
-        if str(h.get("retry-after", "")).isdigit():
-            return float(h["retry-after"])
-        if h.get("x-ratelimit-remaining") == "0" and str(h.get("x-ratelimit-reset", "")).isdigit():
-            return max(1.0, int(h["x-ratelimit-reset"]) - time.time())
-        return min(3600.0, 60.0 * 2 ** min(self.strikes, 6))
+    def _since(self, repo: str, date: str | None) -> int:
+        conn = self.ctx.conn
+        added = conn.execute("SELECT added_at FROM channel_allowlist WHERE channel='github:repo' AND sender=?",
+                             (repo,)).fetchone()[0]
+        # versions before "github:poll" recorded each polled event as ev-<id>, so polling goes on from the last one
+        old = conn.execute("SELECT MAX(created_at) FROM webhook_deliveries WHERE hook='github' AND delivery_id LIKE 'ev-%'"
+                           ).fetchone()[0]
+        try:
+            now = parsedate_to_datetime(date).timestamp() if date else time.time()
+        except ValueError:
+            now = time.time()
+        conn.execute("INSERT OR IGNORE INTO webhook_deliveries(hook, delivery_id, created_at) VALUES ('github:poll',?,?)",
+                     (repo, old if old and added <= old else now))
+        start = conn.execute("SELECT created_at FROM webhook_deliveries WHERE hook='github:poll' AND delivery_id=?",
+                             (repo,)).fetchone()[0]
+        return int(max(start, added))
 
-    def run(self, sleep=time.sleep) -> None:  # pragma: no cover - a loop around once()
+    def _event(self, client, repo: str, ev, since: int) -> bool:
+        event = POLL_EVENTS.get(ev.get("type")) if isinstance(ev, dict) else None
+        at = epoch(ev.get("created_at")) if event and str(ev.get("id", "")).isdigit() else None
+        if at is None or at < since:
+            return True
+        name = f"ev-{ev['id']}"
+        if self.waits.left(name) > 0:
+            return False
+        try:
+            p = {**(ev.get("payload") or {}), "sender": ev.get("actor") or {},
+                 "repository": {"full_name": (ev.get("repo") or {}).get("name", "")}}
+            if event == "pull_request_review" and p.get("action") == "created":
+                p["action"] = "submitted"
+            out = handle(self.ctx, client, event, name, p, at=at)
+        except Exception as e:  # noqa: BLE001
+            self._trouble(name, f"An event of {repo} was not handled", e)
+            return False
+        self.waits.ok(name)
+        return out["action"] != "busy"
+
+    def _trouble(self, name: str, what: str, e: Exception) -> None:
+        first = self.waits.fail(name, getattr(e, "after", 0.0))
+        text = f"{what}: {plain(str(e) or type(e).__name__, 300)}. It is tried again, with growing waits"
+        log.warning(text)
+        if first:
+            notice(self.ctx, None, "github.trouble", {"text": text})
+
+    def step(self) -> float:
+        if self.waits.left("tasks") <= 0:
+            try:
+                run_pending(self.ctx, self.client)
+                self.waits.ok("tasks")
+            except Exception as e:  # noqa: BLE001
+                self._trouble("tasks", "The waiting GitHub tasks stopped", e)
+        return self.once()
+
+    def run(self, sleep=time.sleep) -> None:
         while True:
-            run_pending(self.ctx, self.client)
-            sleep(self.once())
+            try:
+                wait = self.step()
+                self.waits.ok("loop")
+            except Exception:  # noqa: BLE001
+                log.exception("the GitHub loop failed; it goes on")
+                self.waits.fail("loop")
+                wait = self.waits.left("loop")
+            sleep(wait)
 
 
-def run_pending(ctx, gh: Gh, run_isolated: repair.RunIsolated | None = None) -> list[dict]:
+def run_pending(ctx, gh: Gh, run_isolated: repair.RunIsolated | None = None,
+                hurry: bool = False) -> list[dict]:
     from .. import schedule as sched
     from ..execute import loop
     from ..kernel.tasks import load_task
@@ -92,25 +197,74 @@ def run_pending(ctx, gh: Gh, run_isolated: repair.RunIsolated | None = None) -> 
             entry.update(_deliver(ctx, gh, task))
         out.append(entry)
     for a in answers(ctx.conn, asker="harness", question="pr_push", origin=GITHUB):
-        consume(ctx.conn, ctx.log, a, "approved" if a.approved else "denied")
         entry = {"task_id": a.task_id, "status": "approved" if a.approved else "denied"}
         if a.approved:
-            entry.update(_push(ctx, gh, load_task(ctx.conn, a.task_id), a.by or local_user(ctx.config),
-                               asked_head=a.args.get("head") or "?"))
+            entry.update(_approved(ctx, a, "push", hurry, lambda: _approved_push(ctx, gh, a, a.by or local_user(ctx.config))))
+        else:
+            consume(ctx.conn, ctx.log, a, "denied")
         out.append(entry)
     for a in answers(ctx.conn, asker="harness", question="pr_merge", origin=GITHUB):
-        consume(ctx.conn, ctx.log, a, "approved" if a.approved else "denied")
         entry = {"task_id": a.task_id, "status": "approved" if a.approved else "denied"}
         if a.approved:
-            try:
-                app_gh = policy.client(gh, task_repo(ctx.conn, a.task_id), a.task_id)
-            except AppSetupError as e:
-                entry["merge_refused"] = str(e)
-            else:
-                entry.update(merge(ctx, a.task_id, app_gh, a.args.get("url", ""), a.args.get("head", ""),
-                                   a.by or local_user(ctx.config), auto=False))
+            entry.update(_approved(ctx, a, "merge", hurry, lambda: merge(
+                ctx, a.task_id, policy.client(gh, task_repo(ctx.conn, a.task_id), a.task_id), a.args.get("url", ""),
+                a.args.get("head", ""), a.by or local_user(ctx.config), auto=False)))
+        else:
+            consume(ctx.conn, ctx.log, a, "denied")
         out.append(entry)
     return out
+
+
+def _approved(ctx, a, what: str, hurry: bool, act) -> dict:
+    from .. import schedule as sched
+
+    tried = ctx.log.events(a.task_id, "retry.started", match={"approval_id": a.id})
+    if tried and not hurry and (left := tried[-1]["created_at"] + grown(len(tried)) - time.time()) > 0:
+        return {f"{what}_waits": round(left)}
+    try:
+        out = act()
+    except FAILS as e:
+        why = plain(str(e) or type(e).__name__, 300)
+        n, limit = len(tried) + 1, ctx.config.limits.max_retries
+        name = f"The approved {what} of bucephalus/{a.task_id}"
+        if n > limit:
+            text = f"{name} was not tried again: {why}. You are asked again; raise limits.max_retries to allow more retries"
+            ctx.log.append(a.task_id, "retry.stopped", {"what": f"The approved {what}", "approval_id": a.id, "why": why, "text": text})
+            notice(ctx, a.task_id, "github.trouble", {"text": text})
+            aid = ask(ctx.conn, a.task_id, a.question, a.args, f"{what} bucephalus/{a.task_id} at {str(a.args.get('head'))[:12]}",
+                      f"the approved {what} failed {n} time{'s' if n > 1 else ''}: {why}", asker="harness")
+            consume(ctx.conn, ctx.log, a, "approved")
+            return {f"{what}_failed": why, "approval_id": aid, "notification": sched.notify_parked(ctx, a.task_id, aid)}
+        text = f"{name} is being tried again, retry {n} of {limit}, in {round(grown(n) / 60)} minutes: {why}. Your approval is kept"
+        ctx.log.append(a.task_id, "retry.started", {"what": f"The approved {what}", "retry": n, "max": limit,
+                                                    "approval_id": a.id, "why": why, "text": text})
+        notice(ctx, a.task_id, "github.trouble", {"text": text})
+        return {f"{what}_failed": why}
+    if f"{what}_waits" in out:
+        return out
+    consume(ctx.conn, ctx.log, a, "approved")
+    if why := out.get(f"{what}_refused"):
+        notice(ctx, a.task_id, "github.trouble", {
+            "text": f"The approved {what} of bucephalus/{a.task_id} was refused, and the approval is used up: {why}"})
+    return out
+
+
+def _approved_push(ctx, gh: Gh, a, by: str) -> dict:
+    from .. import schedule as sched
+    from ..kernel.tasks import load_task
+
+    key = idempotency_key(a.task_id, a.id, "pr_push", a.args)
+    out = execute_once(ctx.conn, key, "pr_push", a.args, lambda: _push(ctx, gh, load_task(ctx.conn, a.task_id), by,
+                                                                       asked_head=a.args.get("head") or "?"))
+    if not out.get("outcome_unknown"):
+        return out
+    since = ctx.conn.execute("SELECT created_at FROM receipts WHERE idempotency_key=?", (key,)).fetchone()
+    if since and time.time() < since[0] + WAIT_S:
+        return {"push_waits": round(since[0] + WAIT_S - time.time())}
+    aid = ask(ctx.conn, a.task_id, "pr_push", a.args, f"push bucephalus/{a.task_id} at {str(a.args.get('head'))[:12]}",
+              "the approved push stopped before its result was recorded, so it may or may not have happened; look at the "
+              "branch on GitHub, then approve to push again", asker="harness")
+    return {"approval_id": aid, "notification": sched.notify_parked(ctx, a.task_id, aid)}
 
 
 def _deliver(ctx, gh: Gh, task) -> dict:
@@ -118,11 +272,16 @@ def _deliver(ctx, gh: Gh, task) -> dict:
     from ..execute.tools import default_registry
 
     policy = ctx.config.github.policy
+    out, why = {}, f"github.mode is {policy.mode}"
     if not policy.push_asks:
-        return _push(ctx, gh, task)
+        try:
+            return _push(ctx, gh, task)
+        except FAILS as e:
+            why = plain(str(e) or type(e).__name__, 300)
+            out, why = {"push_failed": why}, f"the automatic push failed: {why}"
     aid = ask(ctx.conn, task.id, "pr_push", {"head": _head(ctx, task)}, render_preview(default_registry().get("pr_push"), {}),
-              f"push bucephalus/{task.id} and open a draft PR (github.mode is {policy.mode})", asker="harness")
-    return {"approval_id": aid, "notification": sched.notify_parked(ctx, task.id, aid)}
+              f"push bucephalus/{task.id} and open a draft PR ({why})", asker="harness")
+    return {**out, "approval_id": aid, "notification": sched.notify_parked(ctx, task.id, aid)}
 
 
 def _head(ctx, task) -> str:
@@ -138,6 +297,8 @@ def _push(ctx, gh: Gh, task, by: str | None = None, asked_head: str | None = Non
         return {"push_refused": f"bucephalus/{task.id} moved since the push was asked for; nothing was pushed"}
     try:
         r = pr_push(ctx, task, gh, approved_by=by)
+    except FAILS:
+        raise
     except GitModeError as e:
         return {"push_refused": str(e)}
     return {"pushed": r["url"], "who": r["who"]}

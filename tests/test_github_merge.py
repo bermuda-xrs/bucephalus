@@ -22,7 +22,8 @@ class FakeGh:
         self.required = [{"name": "ci", "bucket": "pass"}]
         self.all = [{"name": "ci", "bucket": "pass"}]
         self.view = {"headRefOid": HEAD, "isDraft": True, "mergeStateStatus": "DRAFT", "changedFiles": 1,
-                     "files": [{"path": "work/a.txt"}]}
+                     "isCrossRepository": False}
+        self.files = [{"filename": "work/a.txt", "status": "added"}]
         self.after_ready = "CLEAN"
         self.perm = "write"
         self.merge_rc = 0
@@ -36,7 +37,7 @@ class FakeGh:
         if args[:2] == ("pr", "checks"):
             out, rc = json.dumps(self.required if "--required" in args else self.all), 0
         elif args[:2] == ("pr", "view"):
-            out = json.dumps(self.view)
+            out = json.dumps(self.view) if self.view else ""
         elif args[:2] == ("pr", "ready"):
             self.view = {**self.view, "isDraft": False, "mergeStateStatus": self.after_ready}
         elif args[:2] == ("pr", "merge"):
@@ -45,6 +46,8 @@ class FakeGh:
 
     def api(self, path, headers=None):
         self.calls.append(("api", path))
+        if "/pulls/" in path:
+            return Resp(200, {}, self.files)
         return Resp(200, {}, {"permission": self.perm})
 
     @property
@@ -133,11 +136,13 @@ def _no_write_access(ctx, gh):
 
 
 def _workflow_diff(ctx, gh):
-    gh.view = {**gh.view, "changedFiles": 2, "files": [{"path": "work/a.txt"}, {"path": ".github/workflows/ci.yml"}]}
+    gh.view = {**gh.view, "changedFiles": 2}
+    gh.files = [{"filename": "work/a.txt"}, {"filename": ".github/workflows/ci.yml"}]
 
 
 def _other_github_file(ctx, gh):
-    gh.view = {**gh.view, "changedFiles": 2, "files": [{"path": "work/a.txt"}, {"path": ".github/CODEOWNERS"}]}
+    gh.view = {**gh.view, "changedFiles": 2}
+    gh.files = [{"filename": "work/a.txt"}, {"filename": ".github/CODEOWNERS"}]
 
 
 def _someone_else_pushed(ctx, gh):

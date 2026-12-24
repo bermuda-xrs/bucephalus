@@ -33,15 +33,16 @@ def _limit(ctx) -> int:
     return ctx.config.limits.max_retries
 
 
-def notice(ctx, task_id: str, kind: str, detail: dict) -> None:
+def notice(ctx, task_id: str | None, kind: str, detail: dict) -> None:
     from .channel.telegram import send_to_allowed
     from .github.notify import insert, plain
     from .stream import publish
 
     detail = {**detail, "text": plain(detail["text"], 600)}
     insert(ctx, "n_" + uuid.uuid4().hex[:12], kind, detail, time.time(), task_id)
-    publish(task_id, "notice", {"text": detail["text"]})
-    send_to_allowed(ctx, f"{task_id}: {detail['text']}")
+    if task_id:
+        publish(task_id, "notice", {"text": detail["text"]})
+    send_to_allowed(ctx, f"{task_id or 'GitHub'}: {detail['text']}")
 
 
 def tell(ctx, task_id: str, what: str, n: int, why: str, stopped: bool = False) -> str:
@@ -63,7 +64,7 @@ def shown(ctx, task_id: str) -> list[str]:
 
 def recent(ctx, since: float) -> list[dict]:
     return [{"id": r[0], "task_id": r[1], "text": r[2], "kind": r[3]} for r in ctx.conn.execute(
-        "SELECT id, task_id, json_extract(detail_json, '$.text'), kind FROM notifications WHERE kind IN ('retry', 'price') AND created_at>=? "
+        "SELECT id, task_id, json_extract(detail_json, '$.text'), kind FROM notifications WHERE kind IN ('retry', 'price', 'github.trouble') AND created_at>=? "
         "ORDER BY created_at, rowid", (since,)).fetchall()]
 
 

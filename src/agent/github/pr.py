@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from .. import gitmode
 from ..gitmode import GitModeError
 from ..kernel.events import EventLog
 from . import checks
-from .client import Gh
+from .client import Gh, GitHubUnreachable, remote_repo
 
 
 @dataclass(frozen=True)
@@ -69,7 +70,7 @@ def pr_open(ctx, task, gh: Gh, remote: str = "origin", branch: str | None = None
     if is_unattended(task.origin):
         raise GitModeError(f"a {task.origin} task cannot open a pull request; only an attended task can")
     top, default, branch, w, head = _checked_push(ctx, task, gh, remote, branch, local_user(ctx.config))
-    return _draft(ctx, task, gh.at(str(top)), default, branch, w, head)
+    return _draft(ctx, task, gh.at(str(top)).named(remote_repo(top, remote)), default, branch, w, head)
 
 
 def pr_push(ctx, task, gh: Gh, remote: str = "origin", branch: str | None = None, force: bool = False,
@@ -84,11 +85,11 @@ def pr_push(ctx, task, gh: Gh, remote: str = "origin", branch: str | None = None
     if remote != "origin":
         raise GitModeError(f"pr_push pushes only to origin, not {remote!r}")
     policy = ctx.config.github.policy
-    gh = policy.client(gh, task_repo(ctx.conn, task.id), task.id)
+    gh = policy.client(gh, task_repo(ctx.conn, task.id), task.id).named(task_repo(ctx.conn, task.id))
     by = approved_by or policy.auto_push_by(local_user(ctx.config))
     top, default, branch, w, head = _checked_push(ctx, task, gh, remote, branch, by)
-    gh = gh.at(str(top))
-    if url := gh.open_pr(branch):
+    gh = gh.at(str(top)).named(remote_repo(top) or gh.repo)
+    if url := gh.open_pr(branch, pr_state(ctx.conn, task.id).url):
         if ctx.log.has(task.id, "github.repaired"):
             gh.run("pr", "edit", url, "--body-file", "-", stdin=pr_body(ctx, task, w))
         ctx.log.append(task.id, "pr.pushed", {"url": url, "branch": branch, "head": head, "who": w})
@@ -118,21 +119,31 @@ def _checked_push(ctx, task, gh: Gh, remote: str, branch: str | None, approved_b
     if scopes and gitmode.scope_tree(top, where, scopes, branch) != git(top, "rev-parse", f"{branch}^{{tree}}").stdout.strip():
         raise GitModeError(f"the worktree is dirty: the task's files have changes not committed to {branch}")
     net, env = gh.git_net()
-    head = git(top, *net, "ls-remote", "--symref", remote, "HEAD", env=env).stdout
-    default = next((ln.split()[1].removeprefix("refs/heads/") for ln in head.splitlines() if ln.startswith("ref:")), "")
+    refs = _net(top, *net, "ls-remote", "--symref", remote, "HEAD", f"refs/heads/{branch}", env=env).splitlines()
+    default = next((ln.split()[1].removeprefix("refs/heads/") for ln in refs if ln.startswith("ref:")), "")
     if not branch.startswith("bucephalus/") or branch == default:
         raise GitModeError(f"{branch} is the default branch or is not a bucephalus/ branch; refusing to push to it")
-    if gh.at(str(top)).protected(branch):
+    if gh.at(str(top)).named(remote_repo(top, remote) or gh.repo).protected(branch):
         raise GitModeError(f"{branch} is protected on the remote; refusing to push to it")
-    touched = git(top, "log", "--format=", "--name-only", branch, "--not", f"--exclude={branch}",
-                  "--branches", "--remotes").stdout.splitlines()
+    touched = git(top, "log", "--format=", "--name-only", "--no-renames", "-c", "-z", branch, "--not",
+                  f"--exclude={branch}", "--branches", "--remotes").stdout.replace("\n", "\0").split("\0")
     wf = sorted({p for p in touched if p.replace(os.sep, "/").lower().startswith(".github/workflows/")})
     if wf:
         raise GitModeError(f"the diff touches {', '.join(wf)}; Bucephalus never edits .github/workflows/")
     w = {**who(ctx, task), "push_approved_by": approved_by}
     head = git(top, "rev-parse", f"refs/heads/{branch}").stdout.strip()
-    git(top, *net, "push", remote, f"refs/heads/{branch}:refs/heads/{branch}", env=env)
+    if f"{head}\trefs/heads/{branch}" not in refs:
+        _net(top, *net, "push", remote, f"refs/heads/{branch}:refs/heads/{branch}", env=env)
     return top, default, branch, w, head
+
+
+def _net(top, *args: str, env: dict | None) -> str:
+    r = gitmode.git(top, *args, env=env, check=False)
+    if r.returncode == 0:
+        return r.stdout
+    said = re.sub(r"://[^@/\s]+@", "://", (r.stderr or r.stdout).strip())
+    final = "[rejected]" in said or "[remote rejected]" in said
+    raise (GitModeError if final else GitHubUnreachable)(f"git {'push' if 'push' in args else 'ls-remote'} failed: {said[:300]}")
 
 
 def _draft(ctx, task, gh: Gh, default: str, branch: str, w: dict, head: str) -> dict:
@@ -140,6 +151,6 @@ def _draft(ctx, task, gh: Gh, default: str, branch: str, w: dict, head: str) -> 
     r = gh.create_draft(branch, default or "main", title, pr_body(ctx, task, w))
     url = next((ln.strip() for ln in reversed(r.stdout.splitlines()) if ln.strip().startswith("http")), None)
     if r.returncode != 0 or url is None:
-        raise GitModeError(f"gh pr create failed: {(r.stderr or r.stdout).strip()[:300]}")
+        raise GitHubUnreachable(f"gh pr create failed: {(r.stderr or r.stdout).strip()[:300]}")
     ctx.log.append(task.id, "pr.opened", {"url": url, "branch": branch, "base": default, "head": head, "who": w})
     return {"url": url, "branch": branch, "who": w}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -8,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..gitmode import GitModeError, git
 from ..keystore import scrubbed
 
 GH = ("gh",)
@@ -18,11 +20,55 @@ APP_NET = ("-c", "credential.helper=", "-c", "credential.https://github.com.help
            f"'username=x-access-token\\npassword=%s\\n' \"${APP_TOKEN_ENV}\"; }}; f", *SAFE)
 
 
+MAX_PAGES = 40
+
+
 @dataclass
 class Resp:
     status: int
     headers: dict = field(default_factory=dict)
     data: Any = None
+
+    @property
+    def more(self) -> bool:
+        return self.status == 200 and 'rel="next"' in self.headers.get("link", "")
+
+
+def read_pages(client, path: str, headers: dict | None = None) -> list[Resp]:
+    out = [client.api(path, headers)]
+    while out[-1].more and len(out) < MAX_PAGES:
+        out.append(client.api(f"{path}{'&' if '?' in path else '?'}page={len(out) + 1}"))
+    return out
+
+
+def limited(r: Resp) -> bool:
+    return r.status == 429 or r.status == 403 and (
+        "retry-after" in r.headers or r.headers.get("x-ratelimit-remaining") == "0")
+
+
+class GitHubUnreachable(GitModeError):
+    pass
+
+
+def pr_view(gh, url: str, fields: str) -> dict:
+    try:
+        v = json.loads(gh.run("pr", "view", url, "--json", fields).stdout or "null")
+    except ValueError:
+        return {}
+    return v if isinstance(v, dict) else {}
+
+
+def ours(pr: dict) -> bool:
+    return pr.get("isCrossRepository") is False
+
+
+def remote_repo(where, remote: str = "origin") -> str:
+    try:
+        r = git(where, "config", "--get", f"remote.{remote}.url", check=False)
+    except (GitModeError, OSError, subprocess.SubprocessError):
+        return ""
+    m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?/?$", r.stdout.strip())
+    return m.group(1).lower() if m else ""
 
 
 class Gh:
@@ -31,15 +77,25 @@ class Gh:
         self.cwd = cwd
         self.exe = exe
         self.token = token
+        self.repo = ""
+
+    def _with(self, **changed) -> Gh:
+        gh = copy.copy(self)
+        vars(gh).update(changed)
+        return gh
 
     def at(self, cwd: str) -> Gh:
-        return Gh(cwd, self.exe, self.token)
+        return self._with(cwd=cwd)
 
     def with_token(self, token: Callable[[], str]) -> Gh:
-        return Gh(self.cwd, self.exe, token)
+        return self._with(token=token)
+
+    def named(self, repo: str) -> Gh:
+        return self._with(repo=repo)
 
     def env(self) -> dict | None:
-        return None if self.token is None else {**scrubbed(dict(os.environ)), "GH_TOKEN": self.token()}
+        env = None if self.token is None else {**scrubbed(dict(os.environ)), "GH_TOKEN": self.token()}
+        return {**(env or os.environ), "GH_REPO": self.repo} if self.repo else env
 
     def git_net(self) -> tuple[tuple[str, ...], dict | None]:
         return (NET, None) if self.token is None else (APP_NET, {APP_TOKEN_ENV: self.token()})
@@ -72,10 +128,19 @@ class Gh:
             data = None
         return Resp(int(m.group(1)) if m else 0, hdrs, data)
 
-    def open_pr(self, branch: str) -> str | None:
-        r = self.run("pr", "list", "--head", branch, "--state", "open", "--json", "url", "--jq", ".[0].url")
-        url = r.stdout.strip() if r.returncode == 0 else ""
-        return url if url.startswith("https://") else None
+    def open_pr(self, branch: str, stored: str | None = None) -> str | None:
+        if stored:
+            v = pr_view(self, stored, "state,isCrossRepository,headRefName")
+            if ours(v) and v.get("state") == "OPEN" and v.get("headRefName") == branch:
+                return stored
+        r = self.run("pr", "list", "--head", branch, "--state", "open", "--limit", "1000", "--json", "url,isCrossRepository")
+        try:
+            rows = json.loads(r.stdout or "[]")
+        except ValueError:
+            rows = None
+        if r.returncode != 0 or not isinstance(rows, list):
+            raise GitHubUnreachable(f"gh pr list failed: {(r.stderr or r.stdout).strip()[:300]}")
+        return next((p["url"] for p in rows if ours(p) and str(p.get("url", "")).startswith("https://")), None)
 
     def protected(self, branch: str) -> bool:
         r = self.run("api", f"repos/{{owner}}/{{repo}}/branches/{branch}", "--jq", ".protected")

@@ -257,7 +257,9 @@ def events_page(*evs, etag='"e1"', poll="60", status=200):
 
 def ev(i, actor="alice", kind="IssuesEvent", payload=None):
     p = payload or {"action": "assigned", "assignee": {"login": "bucephalus-bot"}, "issue": issue()["issue"]}
-    return {"id": str(i), "type": kind, "actor": {"login": actor}, "repo": {"name": "o/r"}, "payload": p}
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 60))
+    return {"id": str(i), "type": kind, "actor": {"login": actor}, "repo": {"name": "o/r"}, "payload": p,
+            "created_at": at}
 
 
 def test_polling_handles_a_304_dedupes_and_obeys_the_poll_interval(gh_ctx):

@@ -77,7 +77,7 @@ def cmd_github(ctx, args, console) -> int:
         return 0
     try:
         if args.action == "run":
-            for r in run_pending(ctx, Gh(cwd=ctx.config.root)):
+            for r in run_pending(ctx, Gh(cwd=ctx.config.root), hurry=True):
                 console.print(Text(json.dumps(r, default=str)))
             return 0
         if not intake.listed(ctx.conn, "repo"):
