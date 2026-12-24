@@ -17,9 +17,9 @@ def cmd_search(ctx, args, console) -> int:
         return 0 if status["consistent"] else 1
     if not status["consistent"]:
         console.print(
-            f"[yellow]index has {status['indexed']} rows against "
+            f"index has {status['indexed']} rows against "
             f"{status['expected']} expected — run `bucephalus search --rebuild`. "
-            f"Results below may be incomplete.[/yellow]")
+            f"Results below may be incomplete.", style="yellow")
 
     if not args.query:
         console.print("nothing to search for; pass a query or --rebuild")
@@ -28,7 +28,7 @@ def cmd_search(ctx, args, console) -> int:
         hits = search_mod.find(ctx.conn, " ".join(args.query), layers=("history",),
                                limit=args.limit, offset=args.offset)
     except search_mod.SearchUnavailable as e:
-        console.print(f"[red]{e}[/red]")
+        console.print(str(e), style="red")
         return 2
     if not hits:
         console.print("no matches")
@@ -41,9 +41,9 @@ def cmd_search(ctx, args, console) -> int:
             ).fetchone()
             if row:
                 body = search_mod.summarise_contract(row[0])
-        console.print(f"[dim]{search_mod._session_of(ctx.conn, h.task_id)[:12]}·{h.task_id[:12]} "
-                      f"{h.kind}[/dim]  {body}")
-    console.print(f"[dim]{len(hits)} result(s), taint=untrusted[/dim]")
+        console.print(f"{search_mod._session_of(ctx.conn, h.task_id)[:12]}·{h.task_id[:12]} "
+                      f"{h.kind}  {body}")
+    console.print(f"{len(hits)} result(s), taint=untrusted", style="dim")
     return 0
 
 

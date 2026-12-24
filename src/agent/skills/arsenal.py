@@ -137,7 +137,7 @@ def import_preamble(ctx, task, code: str) -> tuple[str, list[str]]:
         raise ImportRefused("the arsenal is disabled for measurement runs")
     items = {}
     for i in ids:
-        item = load(ctx, i) if ID.match(i) else None
+        item = load(ctx, i) if ID.fullmatch(i) else None
         if item is None:
             raise ImportRefused(f"no arsenal item {i!r}; find(layer='arsenal') lists them")
         if item["status"] not in USABLE:

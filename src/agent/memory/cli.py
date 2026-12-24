@@ -35,7 +35,7 @@ def cmd_memory(ctx, args, console) -> int:
             _print_other(ctx, tier, console)
         fp = record_fingerprint(ctx.memory)
         sync_memory(ctx.conn, ctx.memory)
-        console.print(f"[green]accepted[/green] (was {before}) {fp[:16]}")
+        console.print(f"accepted (was {before}) {fp[:16]}", style="green")
         return 0
 
     if args.consolidate:
@@ -44,10 +44,10 @@ def cmd_memory(ctx, args, console) -> int:
             try:
                 out = ctx.memory.consolidate(tier)
             except MemoryChangedOutside as e:
-                console.print(f"[red]refused:[/red] {e}")
+                console.print(f"refused: {e}", style="red")
                 return 1
             except MemoryTooLarge as e:
-                console.print(f"[red]refused:[/red] {e}")
+                console.print(f"refused: {e}", style="red")
                 code = 1
                 continue
             sync_memory(ctx.conn, ctx.memory)
@@ -60,12 +60,12 @@ def cmd_memory(ctx, args, console) -> int:
     for tier in sorted(MemoryStore.FILES):
         entries = ctx.memory.entries(tier)
         chars = len(ctx.memory.read_raw(tier))
-        console.print(f"[bold]{tier}[/bold]  {len(entries)} entries, "
+        console.print(f"{tier}  {len(entries)} entries, "
                       f"{chars}/{ctx.memory.cap(tier)} chars")
         for e in entries:
             console.print(f"  [{e.taint.value}] {_visible(e.text)}", markup=False)
         _print_other(ctx, tier, console)
-    console.print(f"[dim]{ctx.memory.root}[/dim]")
+    console.print(str(ctx.memory.root), style="dim")
     return 0
 
 

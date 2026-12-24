@@ -212,7 +212,7 @@ def _arsenal_item(ctx, id: str) -> dict:  # noqa: A002
 def tool_expand(ctx, task, id: str, page: int = 0) -> dict:  # noqa: A002
     from ...skills.arsenal import ID
 
-    r = _arsenal_item(ctx, id) if ID.match(id) else _artifact(ctx, task, id)
+    r = _arsenal_item(ctx, id) if ID.fullmatch(id) else _artifact(ctx, task, id)
     if not r["ok"]:
         return r
     text, page = r["content"], max(0, int(page))

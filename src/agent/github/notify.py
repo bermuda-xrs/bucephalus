@@ -7,6 +7,7 @@ import time
 import uuid
 
 from ..channel.telegram import send_to_allowed
+from ..shown import short
 
 PER_HOUR = 20
 TEXT_MAX = 200
@@ -15,7 +16,7 @@ _PLAIN = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\
 
 
 def plain(s: str, n: int = TEXT_MAX) -> str:
-    return " ".join(_PLAIN.sub(" ", str(s)).split())[:n]
+    return short(" ".join(_PLAIN.sub(" ", str(s)).split()), n)
 
 
 def line(n: dict) -> str | None:

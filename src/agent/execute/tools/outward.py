@@ -4,6 +4,7 @@ import subprocess
 from pathlib import Path
 
 from ...kernel.types import Taint
+from ...shown import cut
 from .spec import _STR, ToolSpec, _s
 
 
@@ -55,8 +56,8 @@ def tool_git_push(ctx, task, remote: str = "origin", branch: str | None = None) 
         "ok": proc.returncode == 0,
         "remote": remote,
         "branch": branch,
-        "stdout": proc.stdout.strip()[:2000],
-        "stderr": proc.stderr.strip()[:2000],
+        "stdout": cut(proc.stdout.strip(), 2000),
+        "stderr": cut(proc.stderr.strip(), 2000),
     }
 
 

@@ -18,7 +18,7 @@ def cmd_pr(ctx, args, console) -> int:
     try:
         out = pr_open(ctx, load_task(ctx.conn, args.task_id), Gh(cwd=ctx.config.root), remote=args.remote)
     except GitModeError as e:
-        console.print(f"[red]refused: {e}[/red]")
+        console.print(f"refused: {e}", style="red")
         return 1
     console.print(f"draft PR: {out['url']}")
     console.print(Text("\n".join(f"{k}: {v}" for k, v in out["who"].items())))

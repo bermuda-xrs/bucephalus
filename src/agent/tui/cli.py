@@ -5,7 +5,7 @@ def cmd_tui(ctx, args, console) -> int:
     try:
         from .app import run as run_tui
     except ImportError:
-        console.print("[red]the TUI needs textual:[/red] pip install textual")
+        console.print("the TUI needs textual: pip install textual", style="red")
         return 1
     run_tui(ctx, args.task_id)
     return 0

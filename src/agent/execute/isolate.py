@@ -37,7 +37,7 @@ _SECRET = re.compile(r"^((.+)?\.env(rc|[._-].+)?|_?\.?netrc|\.git-credentials|\.
                      r"|\.dockercfg|\.s3cfg|\.boto|\.vault-token|keys\.json|(.+[._-])?(credentials?|secrets?)\.(json|ya?ml|toml|ini|txt)"
                      r"|service[_-]?account.*\.json|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.+\.tfstate(\.backup)?|.+\.tfvars(\.json)?"
                      r"|.+\.(pem|key|p8|p12|pfx|ppk|jks|keystore|kdbx))$", re.I)
-_NOT_SECRET = re.compile(r"\.(example|sample|template|dist)$", re.I)
+_NOT_SECRET = re.compile(r"\.(example|sample|template|dist)\Z", re.I)
 
 Wsl = Callable[[list[str], Path | None, float | None], tuple[int, bytes]]
 
@@ -95,7 +95,7 @@ def decode(raw: bytes) -> str:
 
 
 def unregister(wsl: Wsl, name: str) -> None:
-    if not _NAME.match(name):
+    if not _NAME.fullmatch(name):
         raise ValueError(f"{name!r} is not a distro this module made; it is never unregistered")
     try:
         wsl(["--unregister", name], None, STEP_TIMEOUT)
@@ -159,7 +159,7 @@ def _must(got: tuple[int, bytes], what: str) -> None:
 def _sweep(wsl: Wsl) -> None:
     code, out = wsl(["--list", "--quiet"], None, STEP_TIMEOUT)
     for name in decode(out).split() if code == 0 else []:
-        m = _NAME.match(name)
+        m = _NAME.fullmatch(name)
         if m and int(m[1]) != os.getpid() and not alive(int(m[1])):
             unregister(wsl, name)
 
