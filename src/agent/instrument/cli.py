@@ -4,6 +4,7 @@ import json
 import time
 
 from rich.table import Table
+from rich.text import Text
 
 from ..tui.theme import load_theme
 from .report import pareto_points, run_report, write_calls_csv, write_run_json
@@ -28,9 +29,9 @@ def cmd_pareto(ctx, args, console) -> int:
         t.add_row(p["arm"], str(p["n"]), f"{p['mean_usd_per_task']:.4f}", f"{p['pass_rate']:.2%}")
     console.print(t)
     console.print(
-        "[dim]report three ways — bare model, model+scaffold, full system — "
+        "report three ways — bare model, model+scaffold, full system — "
         "with date and versions, and state contamination caveats in the same "
-        "paragraph as the number.[/dim]"
+        "paragraph as the number.", style="dim"
     )
     return 0
 
@@ -51,7 +52,7 @@ def cmd_bench_local(ctx, args, console) -> int:
             continue
         reachable = getattr(b, "available", lambda: True)()
         if not reachable:
-            t.add_row(name, b.cfg.model, "[red]no[/red]", "-", "-", "-")
+            t.add_row(name, b.cfg.model, Text("no", "red"), "-", "-", "-")
             continue
         t0 = time.time()
         try:
@@ -59,16 +60,16 @@ def cmd_bench_local(ctx, args, console) -> int:
             elapsed = time.time() - t0
             tps = resp.usage.output_tokens / max(elapsed, 1e-3)
             t.add_row(
-                name, b.cfg.model, "[green]yes[/green]",
+                name, b.cfg.model, Text("yes", "green"),
                 f"{tps:.1f}", f"{elapsed:.1f}", str(resp.usage.output_tokens),
             )
         except Exception as e:  # noqa: BLE001
-            t.add_row(name, b.cfg.model, f"[red]{type(e).__name__}[/red]", "-", "-", "-")
+            t.add_row(name, b.cfg.model, Text(type(e).__name__, "red"), "-", "-", "-")
     console.print(t)
     console.print(
-        f"[{theme['muted']}]On CPU-only hardware output tokens are wall-clock "
-        f"seconds. Pick the tier whose tok/s keeps a compress step under a "
-        f"second or two, and leave thinking off.[/]"
+        "On CPU-only hardware output tokens are wall-clock "
+        "seconds. Pick the tier whose tok/s keeps a compress step under a "
+        "second or two, and leave thinking off.", style=theme["muted"]
     )
     return 0
 

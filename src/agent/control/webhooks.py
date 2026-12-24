@@ -44,11 +44,11 @@ def key_name(name: str) -> str:
 
 
 def create(ctx, name: str, goal: str, scope: str, kind: str = "plain") -> dict:
-    if not NAME.match(name):
+    if not NAME.fullmatch(name):
         raise Refused(400, "a name is 1 to 40 characters: lowercase letters, digits and dashes")
     if not goal.strip() or len(goal) > 500:
         raise Refused(400, "the goal is 1 to 500 characters")
-    if not SCOPE.match(scope):
+    if not SCOPE.fullmatch(scope):
         raise Refused(400, "the scope is a relative folder inside the workspace")
     if kind not in ("plain", "github"):
         raise Refused(400, "the kind is plain or github")
@@ -115,7 +115,7 @@ def receive_github(ctx, name: str, headers: dict, body: bytes, gh=None) -> dict:
         raise Refused(401, "refused")
     if len(body) > MAX_BODY:
         raise Refused(413, f"larger than {MAX_BODY // 1024} KB")
-    if not DELIVERY.match(h.get("x-github-delivery", "")):
+    if not DELIVERY.fullmatch(h.get("x-github-delivery", "")):
         raise Refused(400, "no X-GitHub-Delivery")
     try:
         payload = json.loads(body)
@@ -160,7 +160,7 @@ def receiver(ctx, name: str) -> Receiver:
 def _receive(ctx, name: str, secret: str, delivery: str, body: bytes) -> dict:
     authenticate(ctx, name, secret)
     row = ctx.conn.execute("SELECT goal, scope, last_fired FROM webhooks WHERE name=?", (name,)).fetchone()
-    if not DELIVERY.match(delivery or ""):
+    if not DELIVERY.fullmatch(delivery or ""):
         raise Refused(400, "send X-Delivery-Id: 1 to 128 letters, digits, dots, dashes or underscores")
     if len(body) > MAX_BODY:
         raise Refused(413, f"larger than {MAX_BODY // 1024} KB")

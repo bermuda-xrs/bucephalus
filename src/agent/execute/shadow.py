@@ -169,7 +169,7 @@ class ShadowRepo:
         return self._git("diff", "--no-color", "--no-ext-diff", a, b, "--", *self.scopes).stdout
 
     def changed(self, a: str, b: str) -> list[str]:
-        return self._git("diff", "--name-only", a, b, "--", *self.scopes).stdout.split()
+        return [n for n in self._git("diff", "--name-only", "-z", a, b, "--", *self.scopes).stdout.split("\0") if n]
 
     def log(self) -> list[tuple[str, str]]:
         if not (self.git_dir / "HEAD").exists():

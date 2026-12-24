@@ -22,7 +22,8 @@ from agent.models.registry import build_backends  # noqa: E402
 from agent import HARNESS_VERSION  # noqa: E402
 from agent.runlock import RunLock, RunLockBusy  # noqa: E402
 from agent.workspace import reset_workspace  # noqa: E402
-from agent.skills.gate import TaskSpec, evaluate_skill, run_paired_trial  # noqa: E402
+from agent.skills.gate import (TaskSpec, TrialNotRun, TrialSetFixed, evaluate_skill, fix_trial_set,  # noqa: E402
+                               run_paired_trial)
 
 CAVEATS = [
     "Token usage is the model server's own count. Only in-loop context "
@@ -235,6 +236,9 @@ def _paired(args) -> int:
             artifact_scope=s.get("artifact_scope", []),
             fixtures=s.get("fixtures") or {},
             grader_dir=s.get("grader_dir"),
+            catastrophic=bool(s.get("catastrophic", False)),
+            budget_usd=s.get("budget_usd"),
+            budget_seconds=s.get("budget_seconds"),
         )
         for s in suite
     ]
@@ -247,13 +251,19 @@ def _paired(args) -> int:
         print(
             f"warning: {len(specs)} tasks is below gate.min_paired_trials="
             f"{ctx.config.gate.min_paired_trials}; the gate will report "
-            "insufficient, which is the gate working."
+            "insufficient, which is the gate working. The first run fixes the "
+            "tasks of this skill version: more cannot be added later."
         )
     ledger = Path(ctx.config.resolve(args.out)) if args.out else None
-    done = _completed_trials(ctx, args.skill_id) if args.resume else set()
-    if args.resume:
-        print(f"resuming: {len(done)} of {len(specs)} pairs already in the "
-              "skill_trials table")
+    try:
+        fix_trial_set(ctx, args.skill_id, specs)
+    except TrialSetFixed as e:
+        print(f"REFUSING TO START.\n{e}")
+        return 2
+    done = _completed_trials(ctx, args.skill_id) & {s.key for s in specs}
+    if done:
+        print(f"resuming: {len(done)} of {len(specs)} pairs already have a "
+              "result, which stands; only the others run")
 
     skipped: list[str] = []
     for i, spec in enumerate(specs):
@@ -268,14 +278,17 @@ def _paired(args) -> int:
                   f"error twice: {e}", flush=True)
             skipped.append(spec.key)
             continue
+        except TrialNotRun as e:
+            print(f"  {i + 1}/{len(specs)} {spec.key}  SKIPPED - no result: {e}", flush=True)
+            skipped.append(spec.key)
+            continue
         print(f"  {i + 1}/{len(specs)} {spec.key}  {time.time() - t0:6.1f}s",
               flush=True)
 
     if skipped:
-        print(f"\n{len(skipped)} task(s) SKIPPED on backend errors: "
-              f"{', '.join(skipped)}")
-        print("Their pairs are incomplete and excluded from the analysis. "
-              "Re-run with --resume before reporting.")
+        print(f"\n{len(skipped)} task(s) SKIPPED: {', '.join(skipped)}")
+        print("Their pairs have no result, and there is no verdict without "
+              "them. Run the same command again to complete them.")
 
     primary = evaluate_skill(ctx, args.skill_id)
 
@@ -391,8 +404,9 @@ def _main(argv=None) -> int:
                         "signal being measured, and the baseline arm must be "
                         "re-measured the same way or the arms differ")
     q.add_argument("--resume", action="store_true",
-                   help="skip pairs already recorded in skill_trials; a killed "
-                        "calibration restarts where it stopped")
+                   help="always on, kept for older commands: a pair with a "
+                        "result is never run again, and a killed calibration "
+                        "restarts where it stopped")
     q.add_argument("--split", choices=["drafting", "eval"],
                    help="restrict trials to one split; use 'eval' for any "
                         "skill that could have been informed by the drafting half")

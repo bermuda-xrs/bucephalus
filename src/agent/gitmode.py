@@ -123,7 +123,9 @@ def open_branch(root, branch: str) -> str | None:
     top = toplevel(root)
     if top is None or not git(top, "rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip():
         return None
-    git(top, "update-ref", f"refs/heads/{branch}", "HEAD", "", check=False)
+    r = git(top, "update-ref", f"refs/heads/{branch}", "HEAD", "", check=False)
+    if r.returncode and git(top, "rev-parse", "--verify", "-q", f"refs/heads/{branch}", check=False).returncode:
+        raise GitModeError(f"the branch {branch} could not be made: {(r.stderr or r.stdout).strip()[:300]}")
     return branch
 
 
@@ -137,13 +139,13 @@ def merge_into(root, branch: str, source: str, message: str) -> str:
         raise GitModeError(f"{root} is not inside a git repository")
     for _ in range(5):
         tip = git(top, "rev-parse", "--verify", f"refs/heads/{branch}").stdout.strip()
-        r = git(top, "merge-tree", "--write-tree", "--name-only", "--no-messages", tip, source, check=False)
+        r = git(top, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", tip, source, check=False)
         if r.returncode == 1:
-            files = [f for f in r.stdout.splitlines()[1:] if f.strip()]
+            files = [f for f in r.stdout.split("\0")[1:] if f]
             raise MergeConflict("conflict with the run branch in " + (", ".join(files[:10]) or "unknown files"))
         if r.returncode != 0:
             raise GitModeError(f"git merge-tree failed: {(r.stderr or r.stdout).strip()[:300]}")
-        sha = git(top, "commit-tree", r.stdout.split()[0], "-p", tip, "-p", source, "-m", message).stdout.strip()
+        sha = git(top, "commit-tree", r.stdout.split("\0")[0].strip(), "-p", tip, "-p", source, "-m", message).stdout.strip()
         if git(top, "update-ref", f"refs/heads/{branch}", sha, tip, check=False).returncode == 0:
             return sha
     raise GitModeError(f"{branch} kept moving during the merge")

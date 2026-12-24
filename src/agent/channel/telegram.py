@@ -18,6 +18,7 @@ from ..kernel.events import EventLog, sha256_hex
 from ..kernel.tasks import create_task, load_task, set_status
 from ..kernel.types import Budget, TaskContract, TaskStatus
 from ..security.origin import GITHUB, TELEGRAM, clamp_budget
+from ..shown import cut
 
 log = logging.getLogger("agent.telegram")
 
@@ -275,6 +276,7 @@ class TelegramBot:
 
     def _send(self, chat, text: str, task_id: str | None = None, buttons: list | None = None) -> bool:
         limit = self.ctx.config.limits.max_retries
+        text = text if len(text) <= MAX_MESSAGE else cut(text, MAX_MESSAGE - 40)  # the transport cuts there without a word
         for n in range(1, limit + 2):
             try:
                 self.tx.send_message(chat, text, buttons=buttons)

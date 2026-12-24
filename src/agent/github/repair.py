@@ -119,7 +119,7 @@ def _push_asked(ctx, task_id: str) -> bool:
 def _failing_checks(ctx, client, repo: str, payload: dict) -> list[dict]:
     run = payload.get("check_suite") or payload.get("workflow_run") or {}
     sha = str(run.get("head_sha") or "")
-    if not SHA.match(sha):
+    if not SHA.fullmatch(sha):
         return []
     runs, _ = check_runs(ctx.config.github.policy.client(client, repo), f"repos/{repo}/commits/{sha}/check-runs")
     out, left = [], LOG_MAX
@@ -137,7 +137,7 @@ def reenter(ctx, client, event: str, delivery: str, payload: dict, repo: str, ac
     from . import intake
 
     f = intake._facts(payload)
-    m = intake.TASK_BRANCH.match(str(f["branch"]))
+    m = intake.TASK_BRANCH.fullmatch(str(f["branch"]))
     row = m and ctx.conn.execute("SELECT id FROM tasks WHERE id=? AND origin=?", (m.group(1), GITHUB)).fetchone()
     if not row:
         return intake._drop(ctx, actor, f"a {kind} on a branch that is no GitHub task's", payload)

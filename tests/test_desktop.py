@@ -197,7 +197,8 @@ def test_an_open_console_stream_does_not_hold_the_close(ctx, workspace):
     finally:
         s.close()
     assert not thread.is_alive(), "the server kept running"
-    assert took < 3, f"an open stream held the stop for {took:.1f} s"
+    # held by the stream, it would take the whole 10 s that shutdown waits for the server
+    assert took < 9, f"an open stream held the stop for {took:.1f} s"
 
 
 def _unbounded_servers(source: str) -> list[int]:

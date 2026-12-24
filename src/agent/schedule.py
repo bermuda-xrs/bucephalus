@@ -15,6 +15,7 @@ from .kernel.events import EventLog
 from .kernel.tasks import create_task, superseded
 from .kernel.types import Budget, TaskContract
 from .security.origin import SCHEDULE
+from .shown import short
 
 GRACE_S = 120
 MAX_SCAN = 10_000
@@ -548,7 +549,7 @@ def cmd_schedule(ctx, args, console) -> int:
         console.print("no schedules")
     for s in rows:
         goal = json.loads(s["contract_json"])["goal"]
-        console.print(f"{s['id']}  {s['spec']:<16} next {_when(next_fire(ctx.conn, s))}  {goal[:50]}")
+        console.print(f"{s['id']}  {s['spec']:<16} next {_when(next_fire(ctx.conn, s))}  {short(goal, 50)}")
     return 0
 
 
@@ -574,8 +575,8 @@ def cmd_notifications(ctx, args, console) -> int:
             console.print(Text(told))
             continue
         console.print(f"{n['id']}  {n['kind']:<7} {n['task_id'][:12]}  "
-                      f"{d.get('tool', '')}  {d.get('preview', '')[:60]}  "
-                      f"-> bucephalus approvals --decide {d.get('approval_id', '')}")
+                      f"{d.get('tool', '')}  {short(d.get('preview', ''), 60)}  "
+                      f"-> bucephalus approvals --decide {d.get('approval_id', '')} --yes (or --no)")
     if args.seen:
         mark_seen(ctx.conn, [n["id"] for n in rows])
     return 0

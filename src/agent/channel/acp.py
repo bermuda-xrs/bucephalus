@@ -16,6 +16,7 @@ from ..kernel.types import TaskStatus
 from ..plan.planner import approve_plan, draft_plan, reject_plan
 from ..security.capabilities import within_scope
 from ..security.origin import IDE
+from ..shown import short
 
 ALLOW, REJECT = "allow_once", "reject_once"
 OPTIONS = [s.PermissionOption(option_id=ALLOW, name="Allow once", kind="allow_once"),
@@ -173,7 +174,7 @@ class BucephalusAgent:
                 ask = next((a for a in ctx.pending_approvals() if a["id"] == result.approval_id), None)
                 if ask is None:
                     break
-                ok = await self._ask(sid, ask["id"], f"{ask['tool']}: {ask['preview'].splitlines()[0]}"[:200],
+                ok = await self._ask(sid, ask["id"], short(f"{ask['tool']}: {ask['preview'].splitlines()[0]}", 200),
                                      f"{ask['preview']}\n\n{ask['reason']}")
                 if ok is None:
                     return await end("cancelled")
