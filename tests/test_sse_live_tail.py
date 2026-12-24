@@ -20,7 +20,7 @@ def test_the_stream_replays_then_delivers_live_output_in_order(ctx):
     a, b = next(gen), next(gen)
     assert "event: live.waiting" in a
     assert "event: live.token" in b and '"hello"' in b
-    assert int(b.split("\n")[0].split(": ")[1]) > 10**9
+    assert "id: " in replayed and "id: " not in a + b, "a program connects again from the last recorded event"
     gen.close()
 
 
