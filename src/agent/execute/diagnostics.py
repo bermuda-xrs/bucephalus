@@ -34,7 +34,7 @@ def ruff_command(writable=()) -> list[str] | None:
     if found := _program("ruff", writable):
         return [found]
     if not getattr(sys, "frozen", False) and importlib.util.find_spec("ruff"):
-        return [sys.executable, "-E", "-P", "-m", "ruff"]
+        return [sys.executable, "-I", "-m", "ruff"]
     return None
 
 

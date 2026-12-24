@@ -70,8 +70,10 @@ class OllamaBackend(BackendBase):
             body["tools"] = tools
 
         body["stream"] = True
-        watch = StallWatch(f"{self.endpoint}|{self.model}")
+        with StallWatch(f"{self.endpoint}|{self.model}") as watch:
+            return self._call(body, tools, watch, on_chunk, t0)
 
+    def _call(self, body: dict, tools: list[dict] | None, watch: StallWatch, on_chunk, t0: float) -> ModelResponse:
         n = next_call_index()
         injected = injected_stall(n, watch.baseline)
         if injected is not None:
@@ -87,6 +89,7 @@ class OllamaBackend(BackendBase):
             if injecting_timeout(n):
                 raise httpx.ReadTimeout(
                     "INJECTED transport timeout (BUCEPHALUS_INJECT_STALL)")
+            watch.sent = True
             with client.stream("POST", f"{self.endpoint}/api/chat",
                                timeout=httpx.Timeout(connect=15.0, read=900.0,
                                                      write=30.0, pool=15.0),
@@ -123,6 +126,8 @@ class OllamaBackend(BackendBase):
         except Exception as e:  # noqa: BLE001
             raise BackendError(f"ollama call failed at {self.endpoint}: {e}") from e
 
+        watch.report(TokenUsage(input_tokens=final.get("prompt_eval_count", 0) or 0,
+                                output_tokens=final.get("eval_count", 0) or watch.n))
         text = "".join(parts)
         if calls and isinstance(calls[0], dict) and not text.strip():
             fn = calls[0].get("function") or {}
@@ -138,10 +143,7 @@ class OllamaBackend(BackendBase):
         watch.finish()
         return self._response(
             text,
-            TokenUsage(
-                input_tokens=final.get("prompt_eval_count", 0) or 0,
-                output_tokens=final.get("eval_count", 0) or watch.n,
-            ),
+            watch.usage,
             t0,
             {"done_reason": final.get("done_reason")},
         )

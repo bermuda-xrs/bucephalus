@@ -1,15 +1,14 @@
 from __future__ import annotations
 
-import ipaddress
+import hashlib
 import re
-import socket
 import time
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse
 
 import httpx
 
-from ..kernel.events import sha256_hex
+from .pinned import NotPublic, Pinned, addresses
 
 MAX_BYTES = 400_000
 MAX_REDIRECTS = 5
@@ -19,10 +18,14 @@ TEXTY = (
     "text/", "application/json", "application/xml", "application/xhtml",
     "application/rss", "application/atom",
 )
-_DROP_TAGS = {"script", "style", "noscript", "template", "svg", "head"}
+_DROP_TAGS = {"script", "style", "noscript", "template", "svg", "title"}
 
 
 class FetchError(RuntimeError):
+    pass
+
+
+class Skipped(FetchError):
     pass
 
 
@@ -54,14 +57,11 @@ class _Text(HTMLParser):
 
 def _is_public(host: str) -> bool:
     try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror as e:
+        return bool(addresses(host))
+    except NotPublic:
+        return False
+    except (OSError, UnicodeError) as e:
         raise FetchError(f"cannot resolve {host}: {e}") from e
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
-            return False
-    return True
 
 
 def fetch_with_provenance(url: str, *, max_bytes: int = MAX_BYTES,
@@ -78,17 +78,19 @@ def fetch_with_provenance(url: str, *, max_bytes: int = MAX_BYTES,
 
     waited = 0.0
     if polite:
-        from .politeness import RobotsRefused, check_robots, wait_for_turn
+        from .politeness import CrawlDelayTooLong, RobotsRefused, check_robots, wait_for_turn
         try:
             check_robots(url)
+            waited = wait_for_turn(url)
+        except CrawlDelayTooLong as e:
+            raise Skipped(str(e)) from e
         except RobotsRefused as e:
             raise FetchError(str(e)) from e
-        waited = wait_for_turn(url)
 
     fetched_at = time.time()
     final_url = url
     try:
-        with httpx.Client(follow_redirects=False, timeout=timeout_s,
+        with httpx.Client(transport=Pinned(allow_private), follow_redirects=False, timeout=timeout_s,
                           headers={"User-Agent": "bucephalus/0.1 (personal agent)"}) as c:
             for _ in range(MAX_REDIRECTS + 1):
                 with c.stream("GET", final_url) as r:
@@ -113,12 +115,15 @@ def fetch_with_provenance(url: str, *, max_bytes: int = MAX_BYTES,
                             chunks.append(chunk[: max_bytes - (total - len(chunk))])
                             break
                         chunks.append(chunk)
-                    raw = b"".join(chunks).decode("utf-8", errors="replace")
+                    page = b"".join(chunks)
+                    raw = page.decode("utf-8", errors="replace")
                     break
             else:
                 raise FetchError(f"more than {MAX_REDIRECTS} redirects")
     except FetchError:
         raise
+    except NotPublic as e:
+        raise FetchError(f"refusing to connect: {e}") from e
     except Exception as e:  # noqa: BLE001
         raise FetchError(f"fetch failed: {type(e).__name__}: {e}") from e
 
@@ -127,6 +132,7 @@ def fetch_with_provenance(url: str, *, max_bytes: int = MAX_BYTES,
         p = _Text()
         try:
             p.feed(raw)
+            p.close()
             text = p.text()
         except Exception:  # noqa: BLE001
             text = raw
@@ -136,8 +142,8 @@ def fetch_with_provenance(url: str, *, max_bytes: int = MAX_BYTES,
             "url": url,
             "final_url": final_url,
             "fetched_at": fetched_at,
-            "content_sha256": sha256_hex(raw),
-            "bytes": len(raw.encode("utf-8")),
+            "content_sha256": hashlib.sha256(page).hexdigest(),
+            "bytes": len(page),
             "content_type": ctype,
             "rate_limit_waited_s": round(waited, 3),
         },

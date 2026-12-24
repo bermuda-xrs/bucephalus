@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import logging
 import os
 import queue
 import shutil
@@ -9,23 +8,24 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
-from .. import keystore
 from ..config import BackendConfig
 from ..cost import price
 from ..frozen import interpreter_argv
 from ..kernel.types import ModelResponse, TokenUsage
-from . import inert_mcp, tiers
-from .base import BackendBase, BackendError, Billing, NotLoggedIn, PlanLimit, Retryable
+from . import base, inert_mcp, tiers
+from .base import TOO_LONG, BackendBase, BackendError, Billing, NotLoggedIn, PlanLimit, Retryable
 from .stall import StallWatch, injected_stall, next_call_index
-
-log = logging.getLogger(__name__)
 
 ALWAYS = {"DISABLE_AUTOUPDATER": "1", "DISABLE_FEEDBACK_COMMAND": "1"}
 QUIET = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1"}
 MODELS = {"opus": ("opus[1m]", 1_000_000), "sonnet": ("sonnet[1m]", 1_000_000),
           "fable": ("fable[1m]", 1_000_000), "haiku": ("haiku", 1_000_000)}
+# the program's own sign-in, shell and network settings; every other CLAUDE_CODE_ name can change who is billed
+NEEDED = frozenset({"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_GIT_BASH_PATH", "CLAUDE_CODE_CLIENT_CERT", "CLAUDE_CODE_CLIENT_KEY",
+                    "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE", "CLAUDE_CODE_CERT_STORE", "CLAUDE_CODE_PROXY_RESOLVES_HOSTS"})
 TOOL_PREFIX = "mcp__bucephalus__"
 HARD = {"rate_limit": PlanLimit, "billing_error": Billing, "authentication_failed": NotLoggedIn}
 RETRYABLE = {"overloaded", "server_error"}
@@ -52,10 +52,7 @@ def find_claude(cfg: BackendConfig) -> list[str]:
 
 
 def child_env(cfg: BackendConfig) -> dict[str, str]:
-    env = keystore.scrubbed(dict(os.environ))
-    gone = sorted(set(os.environ) - set(env))
-    if gone:
-        log.info("claude_cli: not passed to the child: %s", ", ".join(gone))
+    env = base.child_env("claude_cli", keep=NEEDED)
     env.update(ALWAYS)
     if not cfg.claude_cli.claude_telemetry:
         env.update(QUIET)
@@ -84,6 +81,14 @@ def _pump(stream, sink) -> None:
     for line in iter(stream.readline, b""):
         sink(line.decode("utf-8", "replace"))
     sink(None)
+
+
+def _send(pipe, data: bytes) -> None:
+    # a program that is gone breaks the pipe; what it said before that is the error to show
+    with suppress(OSError, ValueError):
+        pipe.write(data)
+    with suppress(OSError, ValueError):
+        pipe.close()
 
 
 def remove(d: Path) -> None:
@@ -153,15 +158,21 @@ class ClaudeCliBackend(BackendBase):
             threading.Thread(target=_pump, args=(proc.stdout, lines.put), daemon=True).start()
             threading.Thread(target=_pump, args=(proc.stderr, lambda s: s and errs.append(s)), daemon=True).start()
             frame = {"type": "user", "message": {"role": "user", "content": tail}}
-            proc.stdin.write((json.dumps(frame) + "\n").encode("utf-8"))
-            proc.stdin.close()
+            watch.sent = True
+            # a program that stops reading blocks this write; the silence limit in _read ends the call
+            threading.Thread(target=_send, args=(proc.stdin, (json.dumps(frame) + "\n").encode("utf-8")), daemon=True).start()
             return self._read(proc, lines, errs, watch, on_chunk, t0)
+        except BaseException as e:
+            watch.bill(e)
+            raise
         finally:
             if kill is not None:
                 kill()
             remove(d)
 
-    def _stop_if_hard(self, err: str | None) -> None:
+    def _stop_if_hard(self, err: str | None, said: str = "") -> None:
+        if err == "rate_limit" and TOO_LONG.search(said):
+            raise BackendError(f"the claude CLI refused the size of the context: {said[:300]}")
         if err in HARD:
             msg = LOGIN if err == "authentication_failed" else (f"Claude plan stopped the call ({err}); "
                                                                 "this is a hard stop and is not retried")
@@ -194,9 +205,9 @@ class ClaudeCliBackend(BackendBase):
                 piece = delta.get("text") if delta.get("type") == "text_delta" else ""
                 if piece:
                     parts.append(piece)
+                    watch.count(piece)
                     if on_chunk is not None:
                         on_chunk(piece)
-                    watch.count(piece)
                     watch.judge()
             elif kind == "assistant":
                 msg = ev.get("message") or {}
@@ -228,22 +239,22 @@ class ClaudeCliBackend(BackendBase):
         if result is not None:
             err = err or STATUS.get(result.get("api_error_status"))
             stop = result.get("stop_reason") or stop
-        self._stop_if_hard(err)
+            if u := result.get("usage"):
+                watch.report(TokenUsage(input_tokens=u.get("input_tokens", 0) or 0, output_tokens=u.get("output_tokens", 0) or 0,
+                                        cache_read_tokens=u.get("cache_read_input_tokens", 0) or 0,
+                                        cache_write_tokens=u.get("cache_creation_input_tokens", 0) or 0))
+        said = str((result or {}).get("result") or "")
+        self._stop_if_hard(err, said or "".join(str(b.get("text", "")) for b in blocks))
         if err in RETRYABLE:
             raise (BackendError if parts else Retryable)(f"the claude CLI reported {err}")
         if result is None:
             raise BackendError(f"the claude CLI ended (exit {proc.returncode}) without a result: {tail}")
         if stop == "refusal":
             raise BackendError("model declined the request (claude CLI)")
-        said = str(result.get("result") or "")
         if result.get("is_error") and not calls:
             if "/login" in said or "auth login" in said:
                 raise NotLoggedIn(LOGIN)
             raise BackendError(f"the claude CLI failed ({result.get('subtype')}): {said[:300] or tail}")
-        u = result.get("usage") or {}
-        usage = TokenUsage(input_tokens=u.get("input_tokens", 0) or 0, output_tokens=u.get("output_tokens", 0) or 0,
-                           cache_read_tokens=u.get("cache_read_input_tokens", 0) or 0,
-                           cache_write_tokens=u.get("cache_creation_input_tokens", 0) or 0)
         watch.finish()
         if tiers.tier_of(tiers.bare(served)):
             self.price = price(self.cfg.model_copy(update={"model": served}))
@@ -255,4 +266,4 @@ class ClaudeCliBackend(BackendBase):
                "content": [*([{"type": "text", "text": "".join(parts)}] if parts else []), *calls.values()],
                "list_price_usd": result.get("total_cost_usd"), "billing": "plan",
                "num_turns": result.get("num_turns")}
-        return self._response(text, usage, t0, raw)
+        return self._response(text, watch.usage or TokenUsage(), t0, raw)

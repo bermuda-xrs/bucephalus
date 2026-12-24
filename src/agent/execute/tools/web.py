@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import time
+from urllib.parse import urlparse
 
+from ...retries import notice
 from .spec import _STR, _s, reader
 
 
@@ -10,11 +12,16 @@ def tool_web_fetch(ctx, task, url: str) -> dict:
     if fetcher is not None:
         return {"ok": True, "url": url, "content": fetcher(url)}
 
-    from ...net.fetch import FetchError, fetch_with_provenance
+    from ...net.fetch import FetchError, Skipped, fetch_with_provenance
 
     try:
         got = fetch_with_provenance(url)
     except FetchError as e:
+        if isinstance(e, Skipped) and task is not None:
+            host = urlparse(url).hostname
+            if not ctx.conn.execute("SELECT 1 FROM notifications WHERE kind='web.wait' AND task_id=? "
+                                    "AND json_extract(detail_json,'$.host')=?", (task.id, host)).fetchone():
+                notice(ctx, task.id, "web.wait", {"host": host, "text": str(e)})
         return {"ok": False, "url": url, "error": str(e)}
     return {"ok": True, "url": url, "content": got["text"],
             "provenance": got["provenance"]}

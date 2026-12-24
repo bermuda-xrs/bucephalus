@@ -118,3 +118,11 @@ def test_the_note_on_javascript_runs_no_file_of_the_task(monkeypatch, tmp_path, 
     (tmp_path / "a.js").write_text("const x = 1;\n", encoding="utf-8")
     assert "PLANTED" not in diagnostics.diagnose(tmp_path / "a.js", writable=[tmp_path])
     assert not (tmp_path / "ran.txt").exists()
+
+
+def test_ruff_as_a_module_loads_nothing_from_the_users_own_package_folder(monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name, **k: None)
+    python = diagnostics.ruff_command()[:-2]
+    r = subprocess.run([*python, "-c", "import sys; print(sys.flags.no_user_site, sys.flags.ignore_environment, sys.flags.safe_path)"],
+                       capture_output=True, text=True, timeout=60)
+    assert r.stdout.split() == ["1", "1", "True"], r

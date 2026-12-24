@@ -158,3 +158,24 @@ def test_a_normal_stream_feeds_the_median():
     b.complete("PREFIX", "tail")
     assert stall._RATES.get("anthropic|claude-opus-5")  # noqa: SLF001
     stall.reset_rates()
+
+
+def _half_then_silence():
+    from fake_model_server import claude_reply
+
+    return claude_reply("half")[:9]
+
+
+@pytest.mark.parametrize("hang", [True, False], ids=["silent", "dropped"])
+def test_a_connection_lost_in_mid_answer_is_typed(monkeypatch, hang):
+    from agent.models.stall import ModelStall
+    from fake_model_server import serving
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    with serving(*_half_then_silence(), hang=hang, cut=True) as (url, _):
+        b = AnthropicBackend("cloud", BackendConfig(kind="anthropic", model="claude-opus-5"))
+        b._client = b.client.with_options(base_url=url, timeout=1.0)  # noqa: SLF001
+        got = []
+        with pytest.raises(BackendError) as e:
+            b.complete("p", "t", on_chunk=got.append)
+    assert got == ["half"] and isinstance(e.value, ModelStall) == hang

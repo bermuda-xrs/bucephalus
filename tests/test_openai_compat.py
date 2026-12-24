@@ -31,6 +31,7 @@ class FakeStream:
     def __init__(self, lines, status=200, body=""):
         self._lines, self.status_code, self._body = lines, status, body
         self.text = body
+        self.headers = {}
 
     def __enter__(self):
         return self
@@ -288,3 +289,16 @@ def test_a_streamed_native_tool_call_becomes_the_action_the_loop_reads():
     b, _ = backend(lines)
     got = json.loads(b.complete("s", "u", [{"name": "read_file", "input_schema": {}}], 64, 0.0).text)
     assert got == {"kind": "action", "tool": "read_file", "args": {"path": "work/a.txt"}}
+
+
+@pytest.mark.parametrize("cfg", [
+    {"kind": "ollama", "base_url": "http://127.0.0.1:11435", "endpoint": "https://8.8.8.8"},
+    {"kind": "openai", "base_url": "http://127.0.0.1:11435/v1", "endpoint": "https://8.8.8.8"},
+    {"kind": "openai", "auth": "siwc", "api_mode": "responses"},
+], ids=["ollama", "openai", "chatgpt"])
+def test_a_local_label_does_not_hide_an_outside_address(cfg):
+    assert reaches_a_remote_provider(BackendConfig(model="m", trust_tier="local", **cfg))
+
+
+def test_an_ollama_with_no_address_is_on_this_machine():
+    assert not reaches_a_remote_provider(BackendConfig(kind="ollama", model="m", trust_tier="local"))

@@ -712,6 +712,18 @@ if _DENY_SPAWN and {forks_unseen!r}:
 
     _ps.fork_exec = _no_fork_exec
 
+# The event of os.open does not say which open folder a name counts from, so
+# such a name is made whole first, and the hook sees the real place.
+_OPEN = _os.open
+if _OPEN in _os.supports_dir_fd:
+    def _open(path, flags, mode=0o777, *, dir_fd=None):
+        if dir_fd is not None:
+            path = _named(path, dir_fd)
+        return _OPEN(path, flags, mode)
+
+    _os.supports_dir_fd.add(_open)
+    _os.open = _sys.modules["posix"].open = _open
+
 
 _sys.addaudithook(_audit)
 '''

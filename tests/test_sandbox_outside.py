@@ -85,6 +85,8 @@ def test_code_cannot_change_a_link_that_lies_outside(work, tmp_path, real_links)
                                  "os.utime('f.txt', (1, 1), dir_fd=os.open({d!r}, os.O_RDONLY))",
                                  "os.remove('f.txt', dir_fd=os.open({d!r}, os.O_RDONLY))",
                                  "os.mkdir('made', dir_fd=os.open({d!r}, os.O_RDONLY))",
+                                 "os.open('made', os.O_WRONLY | os.O_CREAT, dir_fd=os.open({d!r}, os.O_RDONLY))",
+                                 "__import__('posix').open('made', os.O_WRONLY | os.O_CREAT, dir_fd=os.open({d!r}, os.O_RDONLY))",
                                  "os.rename('f.txt', 'g.txt', src_dir_fd=os.open({d!r}, os.O_RDONLY), dst_dir_fd=os.open({d!r}, os.O_RDONLY))",
                                  "os.symlink('x', 'made', dir_fd=os.open({d!r}, os.O_RDONLY))"])
 def test_an_open_file_or_folder_is_no_way_around(work, other, act):  # noqa: F811
@@ -97,6 +99,7 @@ def test_an_open_file_or_folder_is_no_way_around(work, other, act):  # noqa: F81
 def test_an_open_file_or_folder_in_the_scope_can_still_be_changed(work, either_mode):  # noqa: F811
     _ok(_run("import os, shutil\nd = os.open('work', os.O_RDONLY)\nos.chmod('a.txt', 0o600, dir_fd=d)\n"
              "f = os.open('work/a.txt', os.O_RDONLY)\nos.fchmod(f, 0o600)\nos.utime(f, (1, 1))\nos.mkdir('made', dir_fd=d)\n"
+             "os.close(os.open('n.txt', os.O_WRONLY | os.O_CREAT, 0o600, dir_fd=d))\n"
              "os.rmdir('made', dir_fd=d)\nshutil.rmtree('work/sub')\nos.symlink('a.txt', 'l', dir_fd=d)\nos.remove('l', dir_fd=d)", work))
     assert not (work / "sub").exists()
 

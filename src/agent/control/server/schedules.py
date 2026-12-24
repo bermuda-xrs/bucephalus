@@ -24,7 +24,7 @@ def register(app: FastAPI, ctx) -> None:
         try:
             sid = sched.add(ctx.conn, body.spec,
                             TaskContract(goal=body.goal, artifact_scope=[body.scope or "work"]),
-                            Budget(usd=body.budget_usd or lim.default_task_budget_usd,
+                            Budget(usd=lim.default_task_budget_usd if body.budget_usd is None else body.budget_usd,
                                    seconds=lim.default_task_budget_seconds), anchor=ctx.anchor)
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
@@ -34,12 +34,22 @@ def register(app: FastAPI, ctx) -> None:
     def put_schedule(sid: str, body: NewSchedule) -> dict:
         from ... import schedule as sched
 
-        lim = ctx.config.limits
+        old = next((s for s in sched.active(ctx.conn) if s["id"] == sid), None)
+        if old is None:
+            raise HTTPException(404, "no such active schedule")
+        if not sched.sealed(ctx.anchor, old):
+            raise HTTPException(409, f"this schedule cannot be edited: {sched.UNSEALED}")
+        contract = TaskContract.model_validate_json(old["contract_json"])
+        budget = Budget.model_validate_json(old["budget_json"])
+        scope = contract.artifact_scope
+        if "scope" in body.model_fields_set:
+            scope = list(dict.fromkeys([body.scope or "work", *scope[1:]]))
+        if body.budget_usd is not None:
+            budget = budget.model_copy(update={"usd": body.budget_usd})
         try:
             new = sched.replace(ctx.conn, sid, body.spec,
-                                TaskContract(goal=body.goal, artifact_scope=[body.scope or "work"]),
-                                Budget(usd=body.budget_usd or lim.default_task_budget_usd,
-                                       seconds=lim.default_task_budget_seconds), anchor=ctx.anchor)
+                                contract.model_copy(update={"goal": body.goal, "artifact_scope": scope}),
+                                budget, anchor=ctx.anchor)
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
         if new is None:
@@ -76,8 +86,8 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(404, "no such active schedule") from None
         except sched.Busy as e:
             raise HTTPException(409, str(e)) from None
-        if out["action"] == "tampered":
-            raise HTTPException(409, "this schedule changed after it was created, so it will not run; see Integrity")
+        if "error" in out:
+            raise HTTPException(409, f"not run: {out['error']}")
         return out
 
     @app.delete("/schedules/{sid}")

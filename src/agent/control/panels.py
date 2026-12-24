@@ -40,7 +40,7 @@ def schedules(ctx) -> dict:
                      "scope": (contract.get("artifact_scope") or ["work"])[0],
                      "next_fire": sched.next_fire(ctx.conn, s), "missed": missed,
                      "paused": bool(s["paused_at"]),
-                     "sealed": ctx.anchor.latest(f"schedule:{s['id']}") in (None, sched.seal(s))})
+                     "sealed": sched.sealed(ctx.anchor, s)})
     return {"schedules": rows, "parked": sched.notifications(ctx.conn, unseen_only=False)[:50]}
 
 

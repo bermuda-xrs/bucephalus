@@ -8,7 +8,7 @@ from agent.net import fetch as F
 
 def _client_with(monkeypatch, handler):
     real = httpx.Client
-    monkeypatch.setattr(F.httpx, "Client", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr(F.httpx, "Client", lambda **kw: real(**{**kw, "transport": httpx.MockTransport(handler)}))
     monkeypatch.setattr(F, "_is_public", lambda host: host.endswith("public.example"))
 
 
@@ -50,7 +50,7 @@ def test_a_robots_txt_that_redirects_is_not_followed(monkeypatch):
         seen.append(str(req.url))
         return httpx.Response(302, headers={"location": "http://127.0.0.1:9/internal"})
 
-    client = httpx.Client(transport=httpx.MockTransport(handler))
-    monkeypatch.setattr(pol.httpx, "stream", client.stream)
+    real = httpx.Client
+    monkeypatch.setattr(pol.httpx, "Client", lambda **kw: real(**{**kw, "transport": httpx.MockTransport(handler)}))
     pol.check_robots("http://public.example/page")
     assert seen == ["http://public.example/robots.txt"]

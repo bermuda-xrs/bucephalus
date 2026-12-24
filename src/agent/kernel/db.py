@@ -145,7 +145,6 @@ CREATE TABLE IF NOT EXISTS calls (
     price_flag      TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_calls_task ON calls(task_id);
-CREATE INDEX IF NOT EXISTS idx_calls_route ON calls(backend, purpose, output_tokens);
 
 CREATE TABLE IF NOT EXISTS monitor_flags (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -392,6 +391,18 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
     PRIMARY KEY (hook, delivery_id)
 );
 
+CREATE TABLE IF NOT EXISTS github_kept (
+    event_key    TEXT PRIMARY KEY,
+    repo         TEXT NOT NULL,
+    actor        TEXT NOT NULL,
+    event        TEXT NOT NULL,
+    delivery_id  TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    happened_at  REAL,
+    tries        INTEGER NOT NULL DEFAULT 0,
+    next_at      REAL NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS channel_routes (
     task_id     TEXT PRIMARY KEY REFERENCES tasks(id),
     channel     TEXT NOT NULL,
@@ -546,7 +557,6 @@ def _calls_allow_unreturned(conn: sqlite3.Connection) -> bool:
                      f"SELECT {cols}, 'returned' FROM calls_pre_d36")
         conn.execute("DROP TABLE calls_pre_d36")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_calls_task ON calls(task_id)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_calls_route ON calls(backend, purpose, output_tokens)")
         conn.execute("COMMIT")
     except Exception:
         conn.execute("ROLLBACK")
@@ -650,6 +660,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
                      "(tool='pr_push' AND task_id IN (SELECT id FROM tasks WHERE status='done')))")
     _search_index_has_layer(conn)  # first: a trigger that names a missing column stops every table rename
     _calls_allow_unreturned(conn)
+    conn.execute("DROP INDEX IF EXISTS idx_calls_route")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_calls_returned ON calls(backend, purpose, output_tokens) WHERE outcome='returned'")
     _plans_keyed_by_task(conn)
     _search_indexes_no_grader(conn)
     try:

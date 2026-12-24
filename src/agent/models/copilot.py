@@ -3,23 +3,21 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import re
 import shutil
 import tempfile
 import threading
 import time
 
-from .. import keystore
 from ..config import BackendConfig
 from ..kernel.types import ModelResponse, TokenUsage
-from .base import BackendBase, BackendError, NotLoggedIn, PlanLimit
+from . import base
+from .base import TOO_LONG, BackendBase, BackendError, NotLoggedIn, PlanLimit
 from .stall import ModelStall, StallWatch, injected_stall, next_call_index
 
 TOKEN_ENV = "COPILOT_GITHUB_TOKEN"
 ACCEPTED = ("gho_", "ghu_", "github_pat_")
-HIDDEN = re.compile(r"^(GH_|GITHUB_|COPILOT_|GITHUB_COPILOT_|ANTHROPIC_|OPENAI_|CLAUDE_CODE_)"
-                    r"|_API_KEY$|_TOKEN$|SECRET|PASSWORD|CREDENTIAL", re.I)
 IDLE_S = 180.0
+TURN_S = 86400.0
 USAGE_URL = "https://github.com/settings/copilot/features"
 INSTALL = ("the GitHub Copilot SDK is not installed: pip install 'bucephalus[copilot]' "
            "(the microsoft-copilot-sdk package)")
@@ -67,7 +65,7 @@ def token() -> str | None:
 
 
 def runtime_env() -> dict[str, str]:
-    return {k: v for k, v in keystore.scrubbed(dict(os.environ)).items() if not HIDDEN.search(k)}
+    return base.child_env("copilot")
 
 
 def _kind(e) -> str:
@@ -84,7 +82,10 @@ def _get(data, *names, default=None):
 
 def typed(error_type: str, status, message: str, backend: str) -> BackendError:
     t, m = (error_type or "").lower(), (message or "").lower()
-    if t in ("quota", "rate_limit") or status in (402, 429) or any(
+    spent = t in ("quota", "rate_limit") or status in (402, 429)
+    if not spent and TOO_LONG.search(m):
+        return BackendError(f"the prompt is too long for the GitHub Copilot model: {message}")
+    if spent or any(
             w in m for w in ("premium request", "quota", "credits", "rate limit")):
         why = "rate-limited" if t == "rate_limit" or status == 429 or "rate limit" in m else \
             "out of premium requests or credits"
@@ -124,19 +125,29 @@ class _Turn:
         self.usage = TokenUsage()
         self.premium = 0.0
         self.model: str | None = None
-        self.failure: BackendError | None = None
+        self.failure: Exception | None = None
+        self.heard_at = time.monotonic()
         self.call: dict | None = None
         self.halt = lambda: None
 
     def __call__(self, e) -> None:
+        self.heard_at = time.monotonic()
+        try:
+            self._event(e)
+        except Exception as err:  # noqa: BLE001
+            # the library only logs an error raised in here
+            self.failure = self.failure or err
+            self.halt()
+
+    def _event(self, e) -> None:
         kind, d = _kind(e), e.data
         if kind == "assistant.message_delta":
             piece = _get(d, "delta_content", "deltaContent", default="")
             if piece and self.failure is None:
                 self.parts.append(piece)
+                self.watch.count(piece)
                 if self.on_chunk is not None:
                     self.on_chunk(piece)
-                self.watch.count(piece)
                 self.watch.judge()
         elif kind == "assistant.message":
             self.final = _get(d, "content", default="") or self.final
@@ -147,6 +158,7 @@ class _Turn:
                 output_tokens=u.output_tokens + (_get(d, "output_tokens", "outputTokens", default=0) or 0),
                 cache_read_tokens=u.cache_read_tokens + (_get(d, "cache_read_tokens", "cacheReadTokens", default=0) or 0),
                 cache_write_tokens=u.cache_write_tokens + (_get(d, "cache_write_tokens", "cacheWriteTokens", default=0) or 0))
+            self.watch.report(self.usage)
             self.premium += float(_get(d, "cost", default=0) or 0)
             self.model = _get(d, "model") or self.model
         elif kind == "session.error" and self.failure is None:
@@ -206,6 +218,15 @@ class CopilotBackend(BackendBase):
         d = tempfile.mkdtemp(prefix="bucephalus-copilot-")
         turn = _Turn(self.name, watch, on_chunk)
         try:
+            return self._answer(turn, watch, tok, d, prefix, tail, tools, t0)
+        except BaseException as e:
+            watch.bill(e)
+            raise
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def _answer(self, turn: _Turn, watch: StallWatch, tok, d: str, prefix, tail, tools, t0: float) -> ModelResponse:
+        try:
             _run(self._turn(self.sdk.client(tok, runtime_env(), d), turn, d, prefix, tail, tools or []))
         except (BackendError, ModelStall):
             raise
@@ -215,8 +236,6 @@ class CopilotBackend(BackendBase):
             if turn.failure is not None:
                 raise turn.failure from None
             raise typed("", getattr(e, "code", None), str(e), self.name) from e
-        finally:
-            shutil.rmtree(d, ignore_errors=True)
         if turn.failure is not None:
             raise turn.failure
         watch.finish()
@@ -244,14 +263,20 @@ class CopilotBackend(BackendBase):
             session.on(turn)
             stop, loop = asyncio.Event(), asyncio.get_running_loop()
             turn.halt = lambda: loop.call_soon_threadsafe(stop.set)
-            send = asyncio.ensure_future(session.send_and_wait(tail, timeout=IDLE_S))
+            turn.heard_at = time.monotonic()
+            turn.watch.sent = True
+            send = asyncio.ensure_future(session.send_and_wait(tail, timeout=TURN_S))
             halt = asyncio.ensure_future(stop.wait())
-            await asyncio.wait({send, halt}, return_when=asyncio.FIRST_COMPLETED)
+            done: set = set()
+            while not done and (left := turn.heard_at + IDLE_S - time.monotonic()) > 0:
+                done, _ = await asyncio.wait({send, halt}, timeout=left, return_when=asyncio.FIRST_COMPLETED)
             halt.cancel()
             if send.done():
                 send.result()
             else:
                 send.cancel()
+                if not done:
+                    raise TimeoutError(f"no event for {IDLE_S:g}s")
         finally:
             if session is not None:
                 await session.disconnect()
