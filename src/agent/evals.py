@@ -22,7 +22,7 @@ def apply_overrides(raw: dict, overrides: dict, slot: str = "cloud") -> dict:
         if head == "backend" and rest:
             raw["backends"][slot][rest] = value
         elif head in SECTIONS and rest:
-            raw.setdefault(head, {})[rest] = value
+            raw[head] = {**(raw.get(head) or {}), rest: value}
         elif not rest and head in ("long_files", "compress_observations_over_tokens"):
             raw[head] = value
         else:
@@ -36,9 +36,10 @@ def nested(overrides: dict, slot: str = "cloud") -> dict:
 
 def measurement_raw(raw: dict, model: str | None = None) -> dict:
     raw = copy.deepcopy(raw)
-    raw.setdefault("autonomy", {}).update({"auto_review": False, "approve_scoped_writes": True})
-    raw.setdefault("limits", {})["max_parallel_tools"] = 1
-    raw.setdefault("channels", {}).setdefault("telegram", {})["enabled"] = False
+    raw["autonomy"] = {**(raw.get("autonomy") or {}), "auto_review": False, "approve_scoped_writes": True}
+    raw["limits"] = {**(raw.get("limits") or {}), "max_parallel_tools": 1}
+    channels = raw.get("channels") or {}
+    raw["channels"] = {**channels, "telegram": {**(channels.get("telegram") or {}), "enabled": False}}
     raw.update(grader_held_out=True, isolate_retrieval=True)
     if model:
         raw["backends"]["cloud"]["model"] = model
@@ -194,7 +195,11 @@ def cmd_tune(ctx, args, console) -> int:
     from .models import local
     from .paths import user_data_dir
 
-    raw = measurement_raw(yaml.safe_load(Path(ctx.config.source_path).read_text(encoding="utf-8")), model=args.model)
+    raw = yaml.safe_load(Path(ctx.config.source_path).read_text(encoding="utf-8")) or {}
+    if not (raw.get("backends") or {}).get("cloud"):
+        console.print(f"tune needs a model service to measure; set backends.cloud in {ctx.config.source_path}")
+        return 2
+    raw = measurement_raw(raw, model=args.model)
     names = [f.strip() for f in args.flags.split(",") if f.strip()] if args.flags else list(TUNABLE)
     unknown = [n for n in names if n not in TUNABLE]
     if unknown:

@@ -34,8 +34,11 @@ def test_a_task_that_finished_before_the_stream_opened_does_not_end_a_later_run(
     out: list[str] = []
     t = threading.Thread(target=_collect, args=(ctx, task, out), daemon=True)
     t.start()
+    end = time.monotonic() + 20
+    while not out and time.monotonic() < end:
+        time.sleep(0.01)
     time.sleep(0.6)
-    assert t.is_alive(), "an old terminal status ended the stream of a run that had not started"
+    assert out and t.is_alive(), "an old terminal status ended the stream of a run that had not started"
     ctx.log.append(task.id, "task.status_changed", {"status": "running", "reason": ""})
     ctx.log.append(task.id, "task.status_changed", {"status": "failed", "reason": "x"})
     t.join(10)

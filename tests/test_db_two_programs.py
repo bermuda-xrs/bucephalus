@@ -286,7 +286,9 @@ def test_closing_waits_for_a_read_and_a_second_close_is_quiet(tmp_path):
     got = []
     t = threading.Thread(target=lambda: got.append(conn.execute(slow) and "ran to its end"))
     t.start()
+    end = time.monotonic() + 20
     while not conn.in_use:
+        assert time.monotonic() < end, "the read never started"
         time.sleep(0.001)
     conn.close()
     t.join(30)

@@ -111,6 +111,7 @@ def register(app: FastAPI, ctx) -> None:
             "tokens": tokens,
             "conversation_id": conversation_of(ctx.conn, task_id),
             "who": who(ctx, task),
+            "why": retries.why_ended(ctx, task),
             "pr": pr_state(ctx.conn, task_id).view(),
             "retries": retries.shown(ctx, task_id),
         }

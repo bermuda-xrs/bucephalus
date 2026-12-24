@@ -13,6 +13,7 @@ from agent.kernel.types import Budget, TaskContract, TaskStatus
 
 CHANNELS = ("chrome", "msedge")
 NONE_YET = re.compile(r"/background$|/tasks/[^/]+/plan$")  # the page asks for these and takes a 404 as "none"
+PATIENCE_S = 25.0  # how long to wait before giving up: a busy or battery-saving computer can be ten times slower
 REQUIRED = os.environ.get("BUCEPHALUS_BROWSER") == "1"  # CI sets it, so a missing browser fails there instead of skipping
 
 
@@ -58,15 +59,16 @@ class Console:
     def open(self, **where):
         self.page.goto(self.url + "".join(f"&{k}={v}" for k, v in where.items()))
         self.until("document.querySelector('#health').hidden && document.querySelector('#modelPick').options.length")
+        self.until("S.unsafe !== 'unknown'")  # until the page has checked the record, it refuses to sign and to allow
 
-    def until(self, js, timeout=8.0):
+    def until(self, js, timeout=PATIENCE_S):
         # polls from here: Playwright's own wait needs eval, which the console's security policy forbids
         end = time.monotonic() + timeout
         while not self.page.evaluate(js):
             assert time.monotonic() < end, f"never became true: {js}\n{self.text('body')[:1500]}"
             self.page.wait_for_timeout(50)
 
-    def shows(self, text, sel="#items", timeout=8.0):
+    def shows(self, text, sel="#items", timeout=PATIENCE_S):
         self.until(f"document.querySelector({json.dumps(sel)}).innerText.toLowerCase().includes({json.dumps(text.lower())})", timeout)
 
     def slow(self, part, ms):

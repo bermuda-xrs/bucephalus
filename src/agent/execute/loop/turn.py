@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import time
 from typing import Any
 
 from ...config import fill_ratio
@@ -11,6 +10,7 @@ from ...models.base import PlanLimit
 from ...kernel.events import canonical, sha256_hex
 from ...kernel.integrity import IntegrityError, checkpoint, resume
 from ...models.ollama import ModelStall
+from ...platform import current
 from ...kernel.tasks import charge, load_task, set_status
 from ...kernel.types import Taint, TaskStatus
 from ...ledger.compact import enforce_ceiling
@@ -72,7 +72,7 @@ def open_run(ctx, task) -> None:
 
 def _run_task(ctx, task_id: str, retry: retries.Retry | None = None) -> TaskResult:
     task = load_task(ctx.conn, task_id)
-    task.charged_to = time.time()
+    task.charged_to = current.awake_seconds()
     try:
         return _work(ctx, task, retry)
     except Exception as e:

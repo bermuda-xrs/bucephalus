@@ -4,6 +4,7 @@ import re
 import sqlite3
 import threading
 import time
+import weakref
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -532,6 +533,7 @@ CREATE TABLE IF NOT EXISTS notifications (
 
 
 BUSY_WAIT_S = 30.0
+CLOSED = "Cannot operate on a closed database."
 
 
 def _wait_out(work, codes: tuple[int, ...]):
@@ -555,7 +557,7 @@ class _Use:
     def __enter__(self):
         with self.state:
             if self.closed:
-                raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+                raise sqlite3.ProgrammingError(CLOSED)
             self.inside += 1
 
     def __exit__(self, *exc):
@@ -638,12 +640,76 @@ class _Connection(sqlite3.Connection):
         super().close()
 
 
-def connect(db_path: str | Path) -> sqlite3.Connection:
+class _Shared(_Connection):
+    # A read that one thread has open holds an old view of the file for its whole connection, so with one connection for all
+    # threads a thread does not see what it just saved. Each thread gets its own; the thread that opened this one uses it.
+    def __init__(self, path, *args, **kw):
+        self._path, self._owner = path, threading.get_ident()
+        self._local, self._others, self._lock, self._closed = threading.local(), weakref.WeakSet(), threading.Lock(), False
+        super().__init__(path, *args, **kw)
+
+    def _mine(self) -> _Connection | None:
+        if threading.get_ident() == self._owner:
+            return None
+        mine = getattr(self._local, "conn", None)
+        if mine is None:
+            with self._lock:
+                if self._closed:
+                    raise sqlite3.ProgrammingError(CLOSED)
+                mine = self._local.conn = connect(self._path)
+                self._others.add(mine)
+        return mine
+
+    def cursor(self, factory=_Cursor):
+        mine = self._mine()
+        return mine.cursor(factory) if mine else super().cursor(factory)
+
+    def execute(self, *args):
+        mine = self._mine()
+        return mine.execute(*args) if mine else super().execute(*args)
+
+    def commit(self) -> None:
+        mine = self._mine()
+        return mine.commit() if mine else super().commit()
+
+    def rollback(self) -> None:
+        mine = self._mine()
+        return mine.rollback() if mine else super().rollback()
+
+    def backup(self, *args, **kw) -> None:
+        mine = self._mine()
+        return mine.backup(*args, **kw) if mine else super().backup(*args, **kw)
+
+    @property
+    def in_transaction(self) -> bool:
+        return sqlite3.Connection.in_transaction.__get__(self._mine() or self)
+
+    @property
+    def in_use(self) -> bool:
+        with self._lock:
+            return self.use.inside > 0 or any(c.in_use for c in self._others)
+
+    def version(self) -> tuple:
+        # data_version tells one connection about the commits of all others, so every thread must ask the same one
+        ask = super().cursor
+        return *(ask().execute(f"PRAGMA {name}").fetchone()[0] for name in ("schema_version", "data_version")), self.total_changes
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            others = list(self._others)
+        for c in others:
+            c.close()
+        super().close()
+
+
+def connect(db_path: str | Path, factory=_Connection) -> sqlite3.Connection:
     path = Path(db_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(
         str(path), timeout=BUSY_WAIT_S, isolation_level=None, check_same_thread=False,
-        cached_statements=0, factory=_Connection,
+        cached_statements=0, factory=factory,
     )
     _wait_out(lambda: conn.execute("PRAGMA journal_mode = WAL"), (sqlite3.SQLITE_BUSY,))
     conn.execute("PRAGMA foreign_keys = ON")
@@ -828,7 +894,7 @@ def _upgrade(conn: sqlite3.Connection) -> None:
 
 
 def open_db(db_path: str | Path) -> sqlite3.Connection:
-    conn = connect(db_path)
+    conn = connect(db_path, _Shared)
     init_schema(conn)
     return conn
 

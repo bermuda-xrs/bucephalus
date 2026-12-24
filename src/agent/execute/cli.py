@@ -7,7 +7,7 @@ from pathlib import Path
 from ..kernel.tasks import create_task
 from ..kernel.types import Budget, TaskContract
 from ..plan.planner import approve_plan, draft_plan
-from ..shown import clean
+from ..shown import clean, json_line
 from .loop import is_done, run_task
 
 
@@ -84,7 +84,7 @@ def cmd_exec(ctx, args, console) -> int:
 
     def emit(obj: dict) -> None:
         if jsonl:
-            sys.stdout.write(json.dumps(obj, ensure_ascii=False, default=str) + chr(10))
+            sys.stdout.write(json_line(obj) + chr(10))
             sys.stdout.flush()
 
     def flush() -> None:

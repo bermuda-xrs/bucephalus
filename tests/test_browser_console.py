@@ -1,8 +1,11 @@
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
+
+from browser_console import PATIENCE_S
 
 from agent.execute.loop import run_task
 from agent.kernel.types import Budget, Taint, TaskContract
@@ -258,7 +261,7 @@ def test_a_signed_plan_that_did_not_start_can_be_run(console, ctx):
     page.route("**/run", lambda route: route.fulfill(status=503, json={"detail": "the server is busy"}))
     page.evaluate("([t, p]) => sign(t, p)", [tid, plan.id])
     run = page.get_by_role("button", name="Run", exact=True)
-    run.wait_for(timeout=5000)
+    run.wait_for()
     page.unroute("**/run")
     ctx.backends["cloud"].queue('<final>{"answer": "all done"}</final>')
     run.click()
@@ -485,7 +488,7 @@ def test_a_conversation_deleted_elsewhere_leaves_the_screen(console, ctx):
     console.expect_failure(f"/conversations/{cid}")
     console.page.evaluate("id => fetch(`/conversations/${id}/delete`, {method: 'POST', body: '{\"phrase\": \"delete\"}', "
                           "headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + TOKEN}})", cid)
-    console.shows("Plan once, walk away", timeout=10)
+    console.shows("Plan once, walk away")
 
 
 def test_deleting_an_empty_conversation_says_no_records(console, ctx):
@@ -646,11 +649,11 @@ def test_nothing_can_be_allowed_while_the_record_cannot_be_checked(console, how,
     console.until("!document.querySelector('.approval .hold').disabled")
     console.expect_failure("/")
     page.route(re.compile(r"/alerts$" if "odd" in how or "list" in how else r"/(alerts|conversations|tasks|approvals)"), UNREADABLE[how])
-    console.until("document.querySelector('.approval .hold').disabled", timeout=10)
+    console.until("document.querySelector('.approval .hold').disabled")
     console.shows("could not be checked")
     assert page.get_by_role("button", name="Refuse").is_enabled()
     page.unroute_all()
-    console.until("!document.querySelector('.approval .hold').disabled", timeout=10)
+    console.until("!document.querySelector('.approval .hold').disabled")
 
 
 def test_a_plan_cannot_be_signed_before_the_record_was_checked(console, ctx):
@@ -667,7 +670,7 @@ def test_a_plan_cannot_be_signed_before_the_record_was_checked(console, ctx):
     page.evaluate("([t, p]) => sign(t, p)", [tid, plan.id])
     assert ctx.conn.execute("SELECT status FROM plans WHERE task_id=?", (tid,)).fetchone()[0] == "drafted"
     page.unroute("**/alerts")
-    console.until("!document.querySelector('.plan .btn.primary').disabled", timeout=10)
+    console.until("!document.querySelector('.plan .btn.primary').disabled")
 
 
 # ---- Z11
@@ -858,14 +861,18 @@ def test_the_command_list_follows_the_selected_line(console):
 # ---- U18
 
 def test_a_skill_file_can_be_chosen_by_keyboard(console):
+    page, chosen = console.page, []
+    page.on("filechooser", chosen.append)  # before the page opens: the browser needs a moment before it reports these
     console.open()
     console.pane("skills")
-    page = console.page
     page.locator("#kNoEval").focus()
     page.keyboard.press("Tab")
     assert page.evaluate("document.activeElement.id") == "kFile"
-    with page.expect_file_chooser(timeout=5000):
-        page.keyboard.press("Enter")
+    page.keyboard.press("Enter")
+    end = time.monotonic() + PATIENCE_S
+    while not chosen and time.monotonic() < end:
+        page.wait_for_timeout(50)
+    assert chosen
 
 
 # ---- U19
@@ -1154,3 +1161,21 @@ def test_a_task_shows_what_the_monitor_found(console, ctx, loose):
         "Serious: It asked for a folder outside its scope.", "Not checked: the monitor's reply could not be read",
         "For your information: It read <b>one</b> file twice."]
     assert "Not this task" not in console.text()
+
+
+@pytest.mark.parametrize("width", [1000, 1211, 1600])
+def test_the_foot_of_the_sidebar_is_not_cut_off(console, width):
+    console.page.set_viewport_size({"width": width, "height": 900})
+    console.open()
+    past = console.page.evaluate("""() => { const edge = document.querySelector('.side').getBoundingClientRect().right;
+        return [...document.querySelectorAll('.side-foot summary, .side-foot .row button')].filter(b => b.getBoundingClientRect().right > edge)
+            .map(b => b.textContent.trim()); }""")
+    assert past == []
+
+
+def test_a_failed_task_says_why(console, ctx):
+    cid, tid = console.conversation("this one fails", run=False)
+    console.set(tid, "failed", "the model stopped answering")
+    console.open(task=tid)
+    console.shows("the model stopped answering")
+

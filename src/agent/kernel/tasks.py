@@ -6,6 +6,7 @@ import time
 import uuid
 from dataclasses import dataclass
 
+from ..platform import current
 from .db import transaction
 from .events import EventLog
 from .types import Budget, TaskContract, TaskStatus
@@ -19,7 +20,7 @@ class Task:
     status: TaskStatus
     budget: Budget
     origin: str = "local"
-    charged_to: float | None = None  # wall time up to here is on the budget; None while no run has it
+    charged_to: float | None = None  # awake time up to here is on the budget; None while no run has it
 
     @property
     def goal(self) -> str:
@@ -139,7 +140,7 @@ def spend(conn: sqlite3.Connection, log: EventLog, task: Task, seconds: float) -
 def charge(conn: sqlite3.Connection, log: EventLog, task: Task) -> None:
     if task.charged_to is None:
         return
-    now = time.time()
+    now = current.awake_seconds()
     seconds, task.charged_to = now - task.charged_to, now
     if seconds > 0:
         spend(conn, log, task, seconds)

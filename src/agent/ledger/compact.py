@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from typing import Callable
 
+from ..shown import cut
 from .entries import LedgerEntry
 
 EXACT_PATTERNS = [
@@ -21,7 +22,14 @@ WORD_RX = re.compile(r"[a-z]{4,}")
 STOP = frozenset("with from that this have into each their what which about only answer json file work task report "
                  "find read write when then them they there these those your".split())
 EVIDENCE_MAX = 800
+EVIDENCE_LINE = 240
 EVIDENCE_HEAD = "Evidence kept verbatim from observations that compaction dropped:"
+
+
+def _evidence(line: str) -> str:
+    found = ID_RX.search(line)
+    start = max(0, found.start() - 100) if found and found.end() > EVIDENCE_LINE else 0
+    return ("..." if start else "") + cut(line[start:], EVIDENCE_LINE)
 
 
 def evidence_lines(text: str, objective: str) -> list[str]:
@@ -32,9 +40,9 @@ def evidence_lines(text: str, objective: str) -> list[str]:
         if not s:
             continue
         if ID_RX.search(s):
-            ids.append(s[:240])
+            ids.append(_evidence(s))
         elif len(terms & set(WORD_RX.findall(s.lower()))) >= 2:
-            overlaps.append(s[:240])
+            overlaps.append(_evidence(s))
     return ids + overlaps
 
 

@@ -322,6 +322,10 @@ def wsl_exe() -> str | None:
     return None
 
 
+def awake_seconds() -> float:
+    return time.monotonic()  # stands still during sleep on Linux and macOS, not on Windows
+
+
 def hold_awake(on: bool) -> None:
     return None
 

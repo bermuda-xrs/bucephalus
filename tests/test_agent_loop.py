@@ -16,6 +16,7 @@ from agent.kernel.tasks import create_task, load_task, set_status, steer
 from agent.kernel.types import Budget, GateDecision, Taint, TaskContract, TaskStatus, VerifyResult
 from agent.models.stall import ModelStall
 from agent.plan.types import Plan, PlanStep
+from agent.platform import current
 
 FINAL = '<final>{"answer": "ok"}</final>'
 CODE = "<code>\nprint(1)\n</code>"
@@ -52,6 +53,8 @@ class Clock:
     def __init__(self, monkeypatch):
         self.ahead, real = 0.0, time.time
         monkeypatch.setattr(time, "time", lambda: real() + self.ahead)
+        awake = current.awake_seconds
+        monkeypatch.setattr(current, "awake_seconds", lambda: awake() + self.ahead)
 
 
 @pytest.fixture
@@ -742,3 +745,23 @@ def test_the_same_program_can_run_at_two_steps(free, task, scripted, monkeypatch
     scripted("cloud", CODE, CODE, FINAL)
     run_task(free, task.id)
     assert len(seen) == 2
+
+
+def test_the_time_the_computer_slept_is_not_on_the_budget(ctx, task, monkeypatch):
+    real, slept = time.time, [0.0]
+    monkeypatch.setattr(time, "time", lambda: real() + slept[0])
+
+    def answer(prefix, tail):
+        first, slept[0] = not slept[0], 1552.0
+        return '<action tool="list_dir">{"path": "work"}</action>' if first else '<final>{"answer": "all done"}</final>'
+
+    monkeypatch.setattr(ctx.backends["cloud"], "_responder", answer)
+    r = run_task(ctx, task.id)
+    assert r.status.startswith("done"), r
+    assert load_task(ctx.conn, task.id).budget.spent_seconds < 60
+
+
+def test_the_awake_clock_runs_like_a_clock():
+    a, t = current.awake_seconds(), time.monotonic()
+    time.sleep(0.3)
+    assert abs((current.awake_seconds() - a) - (time.monotonic() - t)) < 0.1

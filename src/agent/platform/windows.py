@@ -313,6 +313,12 @@ ES_CONTINUOUS = 0x80000000
 ES_SYSTEM_REQUIRED = 0x00000001
 
 
+def awake_seconds() -> float:
+    n = ctypes.c_ulonglong()
+    ctypes.WinDLL("kernel32", use_last_error=True).QueryUnbiasedInterruptTime(ctypes.byref(n))
+    return n.value / 1e7
+
+
 def hold_awake(on: bool) -> None:
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.SetThreadExecutionState.restype = ctypes.c_uint

@@ -79,3 +79,11 @@ def test_an_approval_the_task_needs_exits_4_with_its_id(ctx, exec_):
 def test_stdout_carries_nothing_but_the_stream(exec_):
     _, out = exec_("--output-format", "stream-json", script=(FINAL,))
     assert all(line.startswith("{") for line in out.splitlines() if line.strip())
+
+
+def test_stream_json_escapes_characters_that_steer_a_terminal(exec_):
+    odd = "a\u009b31mb\u202ec\u2028d"
+    code, out = exec_("--output-format", "stream-json", script=('<final>' + json.dumps({"answer": odd}) + '</final>',))
+    assert code == 0
+    assert not [c for c in out if c in odd and ord(c) > 0x7f]
+    assert _lines(out)[-1]["answer"] == odd

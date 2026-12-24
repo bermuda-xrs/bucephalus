@@ -70,8 +70,7 @@ def integrity_findings(ctx, again: bool = False) -> list[dict]:
         anchor_id = hashlib.sha256(Path(ctx.anchor.path).read_bytes()).hexdigest()
     except OSError:
         anchor_id = None
-    key = (ctx.conn.execute("PRAGMA data_version").fetchone()[0],
-           ctx.conn.total_changes, anchor_id)
+    key = (ctx.conn.version(), anchor_id)
     # a record that was changed or removed, or a trigger that was taken away, calls for a full reading at once
     edits = (ctx.conn.execute("SELECT n FROM event_edits").fetchone(), ctx.conn.execute("PRAGMA schema_version").fetchone()[0])
     cached = getattr(ctx, "_integrity_sweep", None)
