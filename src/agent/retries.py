@@ -66,7 +66,7 @@ def shown(ctx, task_id: str) -> list[str]:
 def recent(ctx, since: float) -> list[dict]:
     return [{"id": r[0], "task_id": r[1], "text": r[2], "kind": r[3]} for r in ctx.conn.execute(
         "SELECT id, task_id, json_extract(detail_json, '$.text'), kind FROM notifications WHERE kind IN ('retry', 'price', 'budget', "
-        "'schedule', 'github.trouble', 'telegram.trouble', 'web.wait') AND created_at>=? ORDER BY created_at, rowid", (since,)).fetchall()]
+        "'schedule', 'github.trouble', 'telegram.trouble', 'web.wait', 'mcp.trouble') AND created_at>=? ORDER BY created_at, rowid", (since,)).fetchall()]
 
 
 def failed_before(ctx, task, board: bool = False) -> Retry | None:

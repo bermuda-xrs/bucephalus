@@ -14,6 +14,7 @@ from typing import Callable
 from ..frozen import CHILD_ENV, interpreter_argv
 from ..platform import LimitsRefused
 from ..platform import current as _platform
+from .sandbox_guard import _GUARD_TEMPLATE, _LAUNCH_TEMPLATE
 from .shadow import _is_link
 
 MEM_LIMIT_BYTES = 512 * 1024 * 1024
@@ -71,7 +72,8 @@ def _mirror_sidecars(sandbox_main: Path, original_main: Path,
 
 
 def link_into(workdir: str, path: str, rel: str | None = None,
-              skip_multilinked: bool = False, protected=(), left_out: list[str] | None = None) -> dict | None:
+              skip_multilinked: bool = False, protected=(), left_out: list[str] | None = None,
+              copy: bool = False, unread: list[str] | None = None) -> dict | None:
     src = Path(path).resolve()
     dest = Path(workdir) / (rel or src.name)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -80,7 +82,9 @@ def link_into(workdir: str, path: str, rel: str | None = None,
             return {"mode": "copy", "src": str(src), "dest": str(dest), "before": {}, "dirs": []}
         src.mkdir(parents=True)
     try:
-        os.symlink(src, dest, target_is_directory=src.is_dir())
+        if copy or not src.is_dir():  # saving over a link would change the link, not the file it points to
+            raise NotImplementedError
+        os.symlink(src, dest, target_is_directory=True)
         return {"mode": "symlink", "src": str(src), "dest": str(dest)}
     except (OSError, NotImplementedError, AttributeError):
         if dest.exists() and dest.samefile(src):  # already there, through a linked folder: a copy would empty it
@@ -99,17 +103,31 @@ def link_into(workdir: str, path: str, rel: str | None = None,
                 elif os.path.normcase(f) in hidden:
                     out.append(n)
             return out
+
+        def drop(name, to) -> None:  # half a copy must not look like the file
+            if os.path.isfile(to):
+                os.unlink(to)
+            if unread is not None:
+                unread.append(str(name))
         if src.is_dir():
-            shutil.copytree(src, dest, dirs_exist_ok=True, ignore=skipped)
+            try:
+                shutil.copytree(src, dest, dirs_exist_ok=True, ignore=skipped)
+            except shutil.Error as e:
+                for name, to, _ in e.args[0]:
+                    drop(name, to)
         elif skipped(str(src.parent), [src.name]):
             return None
         else:
-            shutil.copy2(src, dest)
-            for s in CARRIED_SIDECARS:
-                side = src.with_name(src.name + s)
-                if side.exists():
-                    shutil.copy2(side, dest.with_name(dest.name + s))
+            for s in ("", *CARRIED_SIDECARS):
+                one, to = src.with_name(src.name + s), dest.with_name(dest.name + s)
+                if one.exists():
+                    try:
+                        shutil.copy2(one, to)
+                    except OSError:
+                        drop(one, to)
         files, dirs, _ = _files(dest)
+        if dest.is_dir():
+            dirs.append(dest)
         return {"mode": "copy", "src": str(src), "dest": str(dest),
                 "before": {str(f): _digest(f) for f in files}, "dirs": [str(d) for d in dirs]}
 
@@ -160,7 +178,7 @@ def _copy_back(entries: list[dict], kept: list[str] | None = None, notes: list[s
             if before:
                 notes.append(f"the program removed or renamed the folder {src} itself; its files outside were kept")
             continue
-        files, _, links = _files(dest, dests - {str(dest)})
+        files, dirs, links = _files(dest, dests - {str(dest)})
         for f in links:
             notes.append(f"{src / f.relative_to(dest)} is a link the program made; links are not copied back")
         for f in files:
@@ -187,6 +205,17 @@ def _copy_back(entries: list[dict], kept: list[str] | None = None, notes: list[s
             except OSError as err:
                 lost = True
                 notes.append(f"{out} could not be written back ({err.strerror or err}), so the program's version is lost")
+        for d in [dest, *dirs] if dest.is_dir() else []:
+            out = src / d.relative_to(dest)
+            if str(d) in e["dirs"] or any(x.startswith("pytest-of-") for x in d.relative_to(dest).parts) or out.is_dir():
+                continue
+            try:
+                if _through_link(src, out):
+                    raise OSError("it lies behind a link")
+                out.mkdir(parents=True)
+                changed.append(str(out))
+            except OSError as err:
+                notes.append(f"the new folder {out} could not be made ({err.strerror or err})")
         for name, was in before.items():
             main = next((name.removesuffix(x) for x in (*CARRIED_SIDECARS, "-shm") if name.endswith(x)), None)
             if not os.path.lexists(name) and not (main and os.path.isfile(main)):
@@ -223,438 +252,6 @@ def _copy_back(entries: list[dict], kept: list[str] | None = None, notes: list[s
                 except OSError:
                     pass
     return changed
-
-
-_GUARD_TEMPLATE = '''\
-import sys as _sys, os as _os
-
-# The child runs with -I, which ignores _build_env's PYTHONDONTWRITEBYTECODE.
-# Without this, importing a stdlib module whose .pyc is missing (a fresh CI
-# interpreter) tries to write into the interpreter's own __pycache__: refused,
-# and recorded as a denied write the code never made.
-_sys.dont_write_bytecode = True
-_ROOTS =[_os.path.realpath(p) for p in {roots!r}]
-_WORKDIR = _os.path.realpath({workdir!r})
-_BUSY = [False]
-_PROTECTED = [_os.path.realpath(p) for p in {protected!r}]
-_DENY_SPAWN = {deny_spawn!r}
-_STREAMS = {streams!r}
-_READ_FENCE = {read_fence!r}
-_SPAWN_HINT = {spawn_hint!r}
-_READ_EXACT = {{_os.path.realpath(p) for p in {readable!r}}}
-# D29 for code. Reads are fenced to what the task DECLARED plus what the
-# interpreter needs: the work directory, the linked scope, and the
-# interpreter's own paths, captured before any user code runs. Anything else -
-# a home directory, another project - is not declared, so it is not permitted.
-_INTERP_ROOTS = sorted({{_os.path.realpath(p) for p in (
-    [x for x in _sys.path if x] + [_sys.prefix, _sys.base_prefix,
-     _sys.exec_prefix, getattr(_sys, "base_exec_prefix", _sys.prefix),
-     _os.environ.get("SYSTEMROOT", "")]
-    # D13. Frozen, the interpreter's modules live in an archive INSIDE the
-    # executable, which sits beside the bundle rather than under any prefix -
-    # unfrozen, python.exe is under base_prefix and already readable. That one
-    # FILE, not its directory: the equivalent allowance and no wider.
-    + ([_sys.executable] if getattr(_sys, "frozen", False) else [])
-    # The standard library reads these on POSIX: zoneinfo and mimetypes.
-    + {stdlib_data!r}) if p}})
-_READ_ROOTS = [_WORKDIR] + _ROOTS + _INTERP_ROOTS
-# A2-4. What this program touched, for the record: every open, listing,
-# database and filesystem change outside the interpreter's own paths, refusals
-# included. Written a line at a time to a file OUTSIDE the work directory,
-# opened before the hook exists, so a listing of the work directory is
-# unchanged and os._exit loses at most a line. Telemetry, not a control: code
-# that wants to can write to it too (D32).
-_TOUCH = [None]
-if {touch_path!r}:
-    try:
-        _TOUCH[0] = open({touch_path!r}, "a", encoding="utf-8", buffering=1)
-    except Exception:
-        _TOUCH[0] = None
-# A new process is a process this hook is not in: starting one bypasses every
-# rule here in a single call. Refused unless the caller allows it by name.
-_SPAWN = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn",
-          "os.spawn", "os.startfile", "os.fork", "os.forkpty",
-          "_winapi.CreateProcess")
-# AUDIT-2026-09 F3. The sandbox promises NO NETWORK (execute/libraries.py) and
-# nothing enforced it: code connected anywhere, loopback included - where the
-# control plane listens, which is how F2 was exploitable. Every run, not only
-# agent code: a grader has no business on the network either. Creating a
-# socket is refused, so every route out - connect, bind, a UDP send, a DNS
-# lookup that would itself carry data - fails at its first step. Advisory like
-# the rest of this hook (D32): ctypes or a native extension goes around it.
-_NET = ("socket.__new__", "socket.connect", "socket.bind", "socket.sendto",
-        "socket.sendmsg", "socket.getaddrinfo", "socket.gethostbyname",
-        "socket.gethostbyaddr", "socket.getnameinfo")
-
-
-def _under(path, root):
-    return path == root or path.startswith(root + _os.sep)
-
-
-def _allowed(path, entry=False):
-    # entry: the call acts on the name itself (delete, rename), not on what a
-    # link of that name points to, so only the folder it lies in is resolved.
-    try:
-        raw = _os.path.abspath(_os.fsdecode(path))
-        if entry:
-            head, tail = _os.path.split(raw)
-            real = _os.path.join(_os.path.realpath(head), tail)
-        else:
-            real = _os.path.realpath(raw)
-    except Exception:
-        return False
-    if any(_under(real, p) or (entry and _under(p, real)) for p in _PROTECTED):
-        return False
-    return any(_under(real, r) for r in [_WORKDIR] + _ROOTS)
-
-
-def _null(path):
-    return _os.path.normcase(str(path)) in {null_names!r}
-
-
-def _is_protected(path):
-    try:
-        real = _os.path.realpath(_os.path.abspath(_os.fspath(path)))
-    except Exception:
-        return False
-    if isinstance(real, bytes):
-        real = _os.fsdecode(real)
-    # An NTFS data stream (`.env::$DATA` writes `.env`) is invisible to
-    # realpath while the file does not exist; no program here needs one
-    # (AUDIT-ITERATION-3 S1, swept into the sandbox).
-    if _STREAMS and ":" in real[2:]:
-        return True
-    if any(_under(real, p) for p in _PROTECTED):
-        return True
-    # D70: a hard link in the workspace is the protected file under another
-    # name. Agent code has no need of a file with several names; refused.
-    # Workspace files only: an installer may hard-link the interpreter's own.
-    if any(_under(real, r) for r in _ROOTS) or _under(real, _WORKDIR):
-        try:
-            st = _os.stat(real)
-        except OSError:
-            return False
-        # Regular files: a POSIX directory always has several links.
-        return (st.st_mode & 0o170000) == 0o100000 and st.st_nlink > 1
-    return False
-
-
-def _check_protected(path):
-    if not _PROTECTED or path is None or isinstance(path, int):
-        return
-    _BUSY[0] = True
-    try:
-        hit = _is_protected(path)
-    finally:
-        _BUSY[0] = False
-    if hit:
-        raise PermissionError("sandbox: protected path: %s" % (path,))
-
-
-def _check_read(path):
-    if not _READ_FENCE or path is None or isinstance(path, int):
-        return
-    if _null(path):
-        return
-    _BUSY[0] = True
-    try:
-        try:
-            real = _os.path.realpath(_os.path.abspath(_os.fspath(path)))
-            if isinstance(real, bytes):
-                real = _os.fsdecode(real)
-        except Exception:
-            real = None
-        ok = real is not None and (real in _READ_EXACT
-                                   or any(_under(real, r) for r in _READ_ROOTS))
-    finally:
-        _BUSY[0] = False
-    if not ok:
-        raise PermissionError("sandbox: read outside scope: %s" % (path,))
-
-
-def _touch(op, path, denied=False, raw=False):
-    f = _TOUCH[0]
-    if f is None or path is None or isinstance(path, int):
-        return
-    _BUSY[0] = True
-    try:
-        if raw:
-            real = _os.fsdecode(path) if isinstance(path, bytes) else str(path)
-        else:
-            try:
-                real = _os.path.realpath(_os.path.abspath(_os.fspath(path)))
-                if isinstance(real, bytes):
-                    real = _os.fsdecode(real)
-            except Exception:
-                real = repr(path)
-        if denied or not any(_under(real, r) for r in _INTERP_ROOTS):
-            f.write(("D " if denied else "  ") + op + " " + real + "\\n")
-    except Exception:
-        pass
-    finally:
-        _BUSY[0] = False
-
-
-def _unpct(s):
-    out = bytearray()
-    i = 0
-    while i < len(s):
-        h = s[i + 1:i + 3]
-        if s[i] == "%" and len(h) == 2:
-            try:
-                out.append(int(h, 16))
-                i += 3
-                continue
-            except ValueError:
-                pass
-        out.extend(s[i].encode("utf-8"))
-        i += 1
-    return out.decode("utf-8", "replace")
-
-
-def _sqlite_targets(db):
-    """Every file this database string can make SQLite open.
-
-    SQLite opens files itself, in C, where no Python audit event sees them, so
-    the string must be read the way SQLite reads it: as a URI when it starts
-    with file:, and as a plain name as well. `file:C:/x/agent.db?mode=ro` was
-    checked only as a plain name - a path under the work directory - and
-    opened the project database.
-    """
-    s = _os.fsdecode(db) if isinstance(db, bytes) else str(db)
-    if s in ("", ":memory:"):
-        return []
-    if s[:5].lower() != "file:":
-        return [s]
-    body, _, query = s[5:].partition("?")
-    body = body.partition("#")[0]
-    if "mode=memory" in query.lower() or body in ("", ":memory:"):
-        return []
-    if body.startswith("//"):
-        body = "/" + body[2:].partition("/")[2]     # file://host/p -> /p
-    body = _unpct(body)
-    if len(body) >= 3 and body[0] == "/" and body[2] == ":":
-        body = body[1:]                                # /C:/x -> C:/x
-    return [body, s]
-
-
-def _check_sqlite(db):
-    """A database is fenced by what SQLite will OPEN, for read or write. Agent
-    code has no business with one outside its scope, and a database SQLite
-    creates is a write the write-confinement below never sees."""
-    if not (_DENY_SPAWN or _READ_FENCE):
-        return
-    for t in _sqlite_targets(db):
-        _check_protected(t)
-        _BUSY[0] = True
-        try:
-            ok = _allowed(t)
-        finally:
-            _BUSY[0] = False
-        if not ok:
-            raise PermissionError("sandbox: database outside scope: %s" % (t,))
-
-
-# SQLite's authorizer code for ATTACH - which VACUUM INTO also reports for its
-# target file - and its answers. Numbers rather than sqlite3.SQLITE_*, so the
-# guard does not import sqlite3 into every run.
-_SQLITE_ATTACH, _SQLITE_DENY, _SQLITE_OK = 24, 1, 0
-
-
-def _sqlite_auth(action, a1, a2, dbname, trigger):
-    if action != _SQLITE_ATTACH:
-        return _SQLITE_OK
-    if a1 is None:
-        # A bound parameter or an expression is not a filename yet when SQLite
-        # asks about an ATTACH: it is resolved after this answer. An unknown
-        # target is not a safe one (DR4). VACUUM INTO is asked at run time,
-        # with the name.
-        _touch("attach", "<target unknown when authorized>", True, raw=True)
-        return _SQLITE_DENY
-    try:
-        _check_sqlite(a1)
-    except PermissionError:
-        _touch("attach", a1, True, raw=True)
-        return _SQLITE_DENY
-    _touch("attach", a1, raw=True)
-    return _SQLITE_OK
-
-
-# Which arguments name an entry rather than what it points to.
-_ENTRY_ARGS = {{"os.remove": (0,), "os.rmdir": (0,), "os.rename": (0, 1),
-               "os.link": (1,), "os.symlink": (1,), "shutil.move": (0, 1),
-               "_winapi.CreateJunction": (1,)}}
-
-_FS_EVENTS = (
-    "os.remove", "os.rmdir", "os.mkdir", "os.rename", "os.link",
-    "os.symlink", "os.truncate", "shutil.copyfile", "shutil.move",
-    "shutil.rmtree",
-    # A directory junction is a link that needs no privilege on Windows; both
-    # ends must be in scope, as for os.symlink (tests/test_junction_escape.py).
-    "_winapi.CreateJunction",
-)
-
-
-def _audit(event, args):
-    if _BUSY[0]:
-        return
-    if event in _NET:
-        _touch("network", event, True, raw=True)
-        raise PermissionError("sandbox: network access is denied (%s) - "
-                              "loopback included, where the control plane "
-                              "listens" % (event,))
-    if _DENY_SPAWN and event in _SPAWN:
-        _touch("spawn", event, True, raw=True)
-        raise PermissionError("sandbox: starting a process is denied (%s): it "
-                              "would run outside this hook%s" % (event, _SPAWN_HINT))
-    if _DENY_SPAWN and event in ("sqlite3.enable_load_extension",
-                                 "sqlite3.load_extension"):
-        # Native code is a process-sized hole in this hook, same as a spawn.
-        _touch("load_extension", event, True, raw=True)
-        raise PermissionError("sandbox: loading a native extension is denied "
-                              "(%s): it would run outside this hook" % (event,))
-    if event == "sqlite3.connect":
-        p = args[0] if args else ""
-        try:
-            _check_sqlite(p)
-        except PermissionError:
-            _touch("sqlite", p, True, raw=True)
-            raise
-        _touch("sqlite", p, raw=True)
-        return
-    if event in ("os.listdir", "os.scandir"):
-        p = args[0] if args else "."
-        try:
-            _check_protected(p)
-            _check_read(p)
-        except PermissionError:
-            _touch("list", p, True)
-            raise
-        _touch("list", p)
-        return
-    if event == "open":
-        path, mode, flags = (list(args) + [None, None, None])[:3]
-        writing = False
-        if isinstance(mode, str) and any(c in mode for c in "wxa+"):
-            writing = True
-        if isinstance(flags, int) and flags & (
-            getattr(_os, "O_WRONLY", 1) | getattr(_os, "O_RDWR", 2)
-            | getattr(_os, "O_APPEND", 8) | getattr(_os, "O_CREAT", 64)
-        ):
-            writing = True
-        op = "write" if writing else "read"
-        try:
-            # READS too. The hook guarded writes only, so code could open any
-            # file on the machine by absolute path, whatever the task's scope.
-            _check_protected(path)
-            if not writing:
-                _check_read(path)
-            # a number is a file already open, and this hook saw it opened
-            if writing and path is not None and not isinstance(path, int) and not _null(path):
-                _BUSY[0] = True
-                try:
-                    ok = _allowed(path)
-                finally:
-                    _BUSY[0] = False
-                if not ok:
-                    raise PermissionError(
-                        "sandbox: write denied outside scope: %s" % (path,))
-        except PermissionError:
-            _touch(op, path, True)      # a refused open is on the record too
-            raise
-        _touch(op, path)
-    elif event in _FS_EVENTS:
-        op = event.split(".", 1)[1]
-        if event == "os.symlink":  # a relative target counts from the folder the link is in
-            args = (_os.path.join(_os.path.dirname(_os.path.abspath(_os.fsdecode(args[1]))), _os.fsdecode(args[0])), *args[1:])
-        for i, a in enumerate(args):
-            if not isinstance(a, (str, bytes, _os.PathLike)):
-                continue
-            _BUSY[0] = True
-            try:
-                ok = _allowed(a, i in _ENTRY_ARGS.get(event, ()))
-            finally:
-                _BUSY[0] = False
-            if not ok:
-                _touch(op, a, True)
-                raise PermissionError(
-                    "sandbox: filesystem change denied outside scope: %s" % (a,)
-                )
-            _touch(op, a)
-
-
-# ATTACH and VACUUM INTO open files from inside SQL, with no audit event at
-# all; SQLite's authorizer is the one place that sees them. The audit event for
-# a new connection carries a raw sqlite3* handle, not the Connection, so the
-# authorizer is installed by the function that makes connections - wrapped
-# here, before any agent code runs. A connection it cannot be installed on is
-# refused. Code that builds a Connection some other way, or replaces the
-# authorizer, gets past it: advisory, like the rest of this hook (D32).
-if _DENY_SPAWN or _READ_FENCE:
-    import sqlite3 as _sq
-    _SQ_CONNECT = _sq.connect
-
-    def _fenced_connect(*a, **k):
-        c = _SQ_CONNECT(*a, **k)
-        try:
-            c.set_authorizer(_sqlite_auth)
-        except Exception:
-            c.close()
-            raise PermissionError("sandbox: could not fence this database "
-                                  "connection")
-        return c
-
-    _sq.connect = _sq.dbapi2.connect = _fenced_connect
-
-# multiprocessing starts its children on POSIX through this function, which
-# raises no audit event of its own.
-if _DENY_SPAWN and {forks_unseen!r}:
-    import _posixsubprocess as _ps
-
-    def _no_fork_exec(*a, **k):
-        _audit("os.posix_spawn", ())
-
-    _ps.fork_exec = _no_fork_exec
-
-
-_sys.addaudithook(_audit)
-'''
-
-
-# The program runs from its own file, in the real __main__, so its line numbers and a leading `from __future__` are its
-# own. The guard has a namespace of its own and is off the disk before the program starts.
-_LAUNCH_TEMPLATE = '''\
-def _go(sys, os, program, *parts):
-    del globals()["_go"]
-    texts = []
-    for p in (program, *parts):
-        with open(p, encoding="utf-8") as f:
-            texts.append(f.read())
-    for p in (*parts, __file__):
-        try:
-            os.unlink(p)
-        except OSError:
-            pass
-    globals()["__file__"] = sys.argv[0] = program
-    source, guard, preamble = texts
-    del texts
-    exec(compile(guard, "<sandbox>", "exec", dont_inherit=True), {{"__name__": "<sandbox>"}})
-    del guard
-    failed = None
-    try:
-        exec(compile(preamble, "<sandbox tools>", "exec", dont_inherit=True), globals())
-        exec(compile(source, program, "exec", dont_inherit=True), globals())
-    except SystemExit:
-        raise
-    except BaseException as e:
-        failed = e.with_traceback(e.__traceback__.tb_next)
-    if failed is not None:
-        sys.excepthook(type(failed), failed, failed.__traceback__)
-        sys.exit(1)
-
-
-_go(__import__("sys"), __import__("os"), {program!r}, {guard!r}, {preamble!r})
-'''
 
 
 MAX_TOUCHED = 200
@@ -709,6 +306,7 @@ def _build_env(workdir: str) -> dict:
 
 MAX_NOTES = 20
 LEFT_OUT = "links, and files with several names, were left out of the copy the program works on: "
+UNREAD = "files that could not be read were left out of the copy the program works on: "
 
 
 def _outermost(scopes: list, workdir: str) -> list:
@@ -734,6 +332,7 @@ def run_sandboxed(
     allow_reads: bool = False,
     readable_paths=(),
     programs_hint: str = "",
+    copy: bool = False,
 ) -> dict:
     scopes = [p if isinstance(p, (tuple, list)) else (p, None) for p in allowed_paths or []]
     notes: list[str] = []
@@ -752,10 +351,10 @@ def run_sandboxed(
         base = Path(tmp).resolve()
         workdir = str(base / "box")
         os.mkdir(workdir)
-        links, left_out = [], []
+        links, left_out, unread = [], [], []
         for src, rel in _outermost(scopes, workdir):
             entry = link_into(workdir, src, rel, skip_multilinked=bool(protected_paths), protected=protected_paths,
-                              left_out=left_out)
+                              left_out=left_out, copy=copy, unread=unread)
             if entry:
                 links.append(entry)
 
@@ -779,6 +378,7 @@ def run_sandboxed(
             streams=_platform.has_data_streams(),
             stdlib_data=_platform.stdlib_data(),
             null_names=_platform.null_names(),
+            fd_names=_platform.fd_names(),
             forks_unseen=_platform.forks_unseen(),
             read_fence=not allow_reads,
             readable=[str(p) for p in readable_paths],
@@ -797,9 +397,10 @@ def run_sandboxed(
             result = _run_with_bridge(argv, workdir, env, timeout_s, tool_handler, limits)
 
         script.unlink(missing_ok=True)
-        if left_out:
-            more = f" and {len(left_out) - 5} more" if len(left_out) > 5 else ""
-            notes.append(f"{LEFT_OUT}{', '.join(left_out[:5])}{more}")
+        for why, names in ((LEFT_OUT, left_out), (UNREAD, unread)):
+            if names:
+                more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+                notes.append(f"{why}{', '.join(names[:5])}{more}")
         kept: list[str] = []
         stopped = result.pop("stopped", False) or not 0 <= result["returncode"] < 2**31
         result["changed_files"] = _copy_back(links, kept, notes, stopped=stopped, box=workdir)

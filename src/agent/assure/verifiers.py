@@ -72,6 +72,13 @@ def _left_out(r: dict) -> str:
     return "".join(f"\n{n}" for n in r.get("notes") or [] if n.startswith(LEFT_OUT))
 
 
+def _unread(kind: str, r: dict) -> VerifyResult | None:
+    from ..execute.sandbox import UNREAD
+
+    found = [n for n in r.get("notes") or [] if n.startswith(UNREAD)]
+    return _refuse(kind, f"{found[0]}. A check without them is not a pass; try again when they are free") if found else None
+
+
 PYTEST_SETTINGS = ("pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg")
 
 
@@ -112,6 +119,8 @@ class PytestVerifier:
             f"'-p', 'no:faulthandler', *{hidden!r}, '.']))\n")
         r = run_sandboxed(harness, allowed_paths=[str(workdir)], timeout_s=120, protected_paths=protected,
                           readable_paths=_pytest_settings(workdir), **_fences(self.ctx))
+        if refused := _unread(self.kind, r):
+            return refused
         out = (r["stdout"] + r["stderr"])[-6000:] + _left_out(r)
         passed = r["returncode"] == 0
         return VerifyResult(
@@ -160,16 +169,19 @@ class RuffVerifier:
 
     def check(self, artifact: str, contract: TaskContract,
               root: str | None = None) -> VerifyResult:
-        if shutil.which("ruff") is None:
+        from ..execute.diagnostics import outside
+
+        writable = _writable(contract, root)
+        exe = outside(shutil.which("ruff"), writable)
+        if exe is None:
             return _refuse(self.kind, "ruff is not installed, so nothing was "
                                       "checked - a missing check is not a pass")
         workdir = _workdir(contract, root)
         if not workdir.is_dir() or not any(workdir.rglob("*.py")):
             return _refuse(self.kind, f"no Python files under {workdir} to lint")
-        writable = _writable(contract, root)
         config = _ruff_config(writable)
         proc = subprocess.run(  # noqa: S603
-            ["ruff", "check", "--no-cache", "--output-format", "concise",
+            [exe, "check", "--no-cache", "--output-format", "concise",
              *(["--config", str(config)] if config else ["--isolated"]),
              *(["--no-respect-gitignore"] if _has_ignore_files(writable) else []),
              str(writable[0])],
@@ -436,7 +448,7 @@ class VerifyProgramVerifier:
             "_verdict()\n"
         )
         r = run_sandboxed(harness, allowed_paths=[str(workdir)], timeout_s=60, preamble=before, **fences)
-        return self._read_verdict(r, nonce)
+        return _unread(self.kind, r) or self._read_verdict(r, nonce)
 
     @classmethod
     def _read_verdict(cls, r: dict, nonce: str) -> VerifyResult:

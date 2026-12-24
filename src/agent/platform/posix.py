@@ -99,6 +99,10 @@ def null_names() -> list[str]:
     return ["/dev/null"]
 
 
+def fd_names() -> str:
+    return "/proc/self/fd/%d"
+
+
 def stdlib_data() -> list[str]:
     return ["/usr/share/zoneinfo", "/usr/lib/zoneinfo", "/usr/share/lib/zoneinfo", "/etc/zoneinfo",
             "/etc/mime.types", "/etc/apache2/mime.types"]

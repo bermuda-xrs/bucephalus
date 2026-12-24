@@ -127,7 +127,8 @@ def test_a_call_result_is_text_capped_and_other_content_named(server, monkeypatc
     monkeypatch.setattr(mcp, "MAX_RESULT_CHARS", 10)
     s = server(call={"content": [{"type": "image"}, {"type": "text", "text": "x" * 50}, "junk"]})
     s.start()
-    assert s.call("t", {}) == {"ok": True, "content": "[image omitted]\nxx"[:10]}
+    r = s.call("t", {})
+    assert r["ok"] and r["content"].startswith("[image omi\n[56 more characters were left out"), r
 
 
 def test_content_that_is_not_a_list_fails_the_call(server):

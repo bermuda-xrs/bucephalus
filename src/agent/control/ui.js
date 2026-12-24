@@ -128,7 +128,7 @@ async function loadAlerts() {
   if (was !== S.unsafe) redraw();
   if (!crit) return;
   try {
-    for (const r of a.retries || []) if (!S.toldRetries.has(r.id)) { S.toldRetries.add(r.id); toast(r.text); notify(({price: "Cost is an estimate", budget: "Most of the budget is spent", schedule: "A schedule is paused", "web.wait": "A page was skipped"})[r.kind] || "Trying again", r.text); }
+    for (const r of a.retries || []) if (!S.toldRetries.has(r.id)) { S.toldRetries.add(r.id); toast(r.text); notify(({price: "Cost is an estimate", budget: "Most of the budget is spent", schedule: "A schedule is paused", "web.wait": "A page was skipped", "mcp.trouble": "Some MCP tools are off"})[r.kind] || "Trying again", r.text); }
     const box = $("#integrity");
     box.hidden = !crit.length;
     box.innerHTML = crit.length ? `<strong>The record does not verify.</strong>
