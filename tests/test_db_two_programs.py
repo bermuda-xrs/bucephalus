@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -245,3 +246,53 @@ def test_memory_rows_of_an_older_version_are_not_kept_twice(tmp_path):
     search.sync_memory(conn, MemoryStore(tmp_path / "mem"))
     assert search.find(conn, "walrus") == []
     conn.close()
+
+
+CLOSE_IN_USE = """
+import sys, threading, time
+from agent.kernel.db import open_db
+from agent.kernel.events import EventLog
+ends = []
+for n in range(40):
+    c = open_db(sys.argv[1])
+    c.execute("INSERT OR IGNORE INTO tasks(id, contract_json, status, budget_json, created_at, updated_at) VALUES ('t','{}','done','{}',0,0)")
+    def work():
+        try:
+            while True:
+                EventLog(c).append("t", "model.called", {})
+                for _ in c.execute("SELECT * FROM events LIMIT 50"): pass
+                c.execute("SELECT * FROM events LIMIT 50").fetchall()
+        except Exception as e:
+            ends.append(f"{type(e).__name__}: {e}")
+    threads = [threading.Thread(target=work) for _ in range(3)]
+    [t.start() for t in threads]
+    time.sleep(0.004 * (n % 10))
+    c.close()
+    [t.join(20) for t in threads]
+print(len(ends), set(ends))
+"""
+
+
+def test_closing_a_database_that_other_threads_use_does_not_end_the_program(tmp_path):
+    r = subprocess.run([sys.executable, "-c", CLOSE_IN_USE, str(tmp_path / "a.db")], capture_output=True, text=True, timeout=120,
+                       env={**os.environ, "PYTHONPATH": str(Path(dbm.__file__).parents[2])})
+    assert r.returncode == 0, f"exit {r.returncode}: {r.stderr[-600:]}"
+    assert r.stdout.strip() == "120 {'ProgrammingError: Cannot operate on a closed database.'}", r.stdout
+
+
+def test_closing_waits_for_a_read_and_a_second_close_is_quiet(tmp_path):
+    conn = dbm.open_db(tmp_path / "a.db")
+    slow = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000000) SELECT COUNT(*) FROM n"
+    got = []
+    t = threading.Thread(target=lambda: got.append(conn.execute(slow) and "ran to its end"))
+    t.start()
+    while not conn.in_use:
+        time.sleep(0.001)
+    conn.close()
+    t.join(30)
+    assert got == ["ran to its end"]
+    conn.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        conn.execute("SELECT 1")
+    (tmp_path / "a.db").unlink()
+

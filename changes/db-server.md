@@ -32,3 +32,5 @@
 - **Access:** the token is read from the request headers only, never from the address, and is left out of the server log
   if an old link still carries it (Z17). The login check looks at the path the server uses and at the whole Host header,
   whatever version of the web framework is installed (Z19).
+- Closing the console or the app while a task is still writing no longer crashes the program. Closing waits for the call in
+  flight; before, Python could end at once. Saved records were never at risk.

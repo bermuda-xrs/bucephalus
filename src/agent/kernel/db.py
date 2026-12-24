@@ -546,13 +546,96 @@ def _wait_out(work, codes: tuple[int, ...]):
         time.sleep(0.01)
 
 
-class _Connection(sqlite3.Connection):
+class _Use:
+    # Python's sqlite3 ends the whole program when a connection is closed while another thread is inside a call on it.
+    # Every call that lets other threads run goes through here, and closing waits until nobody is inside.
+    def __init__(self):
+        self.state, self.inside, self.closed = threading.Condition(), 0, False
+
+    def __enter__(self):
+        with self.state:
+            if self.closed:
+                raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+            self.inside += 1
+
+    def __exit__(self, *exc):
+        with self.state:
+            self.inside -= 1
+            if self.closed and not self.inside:
+                self.state.notify_all()
+
+    def finish(self, wait_s: float) -> bool:
+        with self.state:
+            self.closed = True
+            return self.state.wait_for(lambda: not self.inside, wait_s)
+
+
+class _Cursor(sqlite3.Cursor):
     def execute(self, *args):
-        run = super().execute
+        with self.connection.use:
+            return super().execute(*args)
+
+    def executemany(self, *args):
+        with self.connection.use:
+            return super().executemany(*args)
+
+    def fetchone(self):
+        with self.connection.use:
+            return super().fetchone()
+
+    def fetchmany(self, *args, **kw):
+        with self.connection.use:
+            return super().fetchmany(*args, **kw)
+
+    def fetchall(self):
+        with self.connection.use:
+            return super().fetchall()
+
+    def __next__(self):
+        with self.connection.use:
+            return super().__next__()
+
+
+class _Connection(sqlite3.Connection):
+    def __init__(self, *args, **kw):
+        self.use = _Use()
+        super().__init__(*args, **kw)
+
+    @property
+    def in_use(self) -> bool:
+        return self.use.inside > 0
+
+    def cursor(self, factory=_Cursor):
+        return super().cursor(factory)
+
+    def execute(self, *args):
+        run = self.cursor().execute  # the execute of sqlite3.Connection makes a plain cursor, which nobody waits for
         if self.in_transaction:
             return run(*args)
         # another thread's open read on this connection holds an old view of the file, and a write waits for it to end
         return _wait_out(lambda: run(*args), (sqlite3.SQLITE_BUSY_SNAPSHOT,))
+
+    def executemany(self, *args):
+        return self.cursor().executemany(*args)
+
+    def commit(self) -> None:
+        with self.use:
+            super().commit()
+
+    def rollback(self) -> None:
+        with self.use:
+            super().rollback()
+
+    def backup(self, *args, **kw) -> None:
+        with self.use:
+            super().backup(*args, **kw)
+
+    def close(self) -> None:
+        if not self.use.finish(BUSY_WAIT_S):
+            self.interrupt()
+            if not self.use.finish(5):
+                return  # still inside: Python closes it when the last thread lets go
+        super().close()
 
 
 def connect(db_path: str | Path) -> sqlite3.Connection:
