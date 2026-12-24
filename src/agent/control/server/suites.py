@@ -3,27 +3,15 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field, FiniteFloat
+from pydantic import BaseModel
 
-from ...userdata.store import SuiteTask, ValidationError
+from ...userdata.store import TaskIn, ValidationError
 
 
 
 class NewSuite(BaseModel):
     name: str
     description: str = ""
-
-
-class TaskIn(BaseModel):
-    key: str
-    goal: str
-    success_criterion: str = "expected_value"
-    output_schema: dict = Field(default_factory=dict)
-    artifact_scope: list[str] = Field(default_factory=lambda: ["work"])
-    fixtures: dict[str, str] = Field(default_factory=dict)
-    budget_usd: FiniteFloat | None = None
-    budget_seconds: int | None = None
-    catastrophic: bool = False
 
 
 class ImportIn(BaseModel):
@@ -93,15 +81,8 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.post("/suites/{suite_id}/tasks")
     def upsert_task(suite_id: str, body: TaskIn) -> dict:
-        t = SuiteTask(
-            task_key=body.key, goal=body.goal,
-            success_criterion=body.success_criterion,
-            output_schema=body.output_schema, artifact_scope=body.artifact_scope,
-            fixtures=body.fixtures, budget_usd=body.budget_usd,
-            budget_seconds=body.budget_seconds, catastrophic=body.catastrophic,
-        )
         try:
-            saved = ctx.userdata.upsert_task(suite_id, t, _verifiers())
+            saved = ctx.userdata.upsert_task(suite_id, body.task(), _verifiers())
         except ValidationError as e:
             raise HTTPException(400, str(e)) from None
         return {"id": saved.id, "key": saved.task_key}
@@ -118,7 +99,7 @@ def register(app: FastAPI, ctx) -> None:
         if s is None:
             raise HTTPException(404, "no such suite")
         try:
-            out = ctx.userdata.import_suite_from_dir(s.name, ctx.config.resolve(body.folder))
+            out = ctx.userdata.import_suite_from_dir(s.name, ctx.config.resolve(body.folder), _verifiers())
         except ValidationError as e:
             raise HTTPException(400, str(e)) from None
         return {"id": out.id, "n_tasks": len(out.tasks)}
