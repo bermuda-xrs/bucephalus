@@ -65,9 +65,7 @@ def test_revoking_stops_the_sender_at_once(ctx, api):
     assert TelegramBot(ctx, FakeTransport()).handle_update(msg(NEW))["action"] == "dropped"
 
 
-def test_a_configured_sender_cannot_be_revoked_here(api):
-    r = api.delete(f"/channels/telegram/allow/{CONFIGURED}")
-    assert r.status_code == 409 and "config" in r.json()["detail"]
+def test_a_sender_who_is_not_allowed_cannot_be_revoked(api):
     assert api.delete("/channels/telegram/allow/555").status_code == 404
 
 
@@ -107,3 +105,14 @@ def test_the_console_manages_the_github_trigger_and_merge_lists(api):
 def test_the_page_offers_the_github_lists_through_their_routes_only():
     assert {("POST", "/channels/github/allow"), ("DELETE", "/channels/github/allow/{}/{}")} <= _calls(UI)
     assert "allowGithub" in UI and "denyGithub" in UI
+
+
+@pytest.mark.parametrize("also_in_the_console", [False, True])
+def test_a_sender_in_the_config_is_not_heard_after_revoke(ctx, api, also_in_the_console):
+    if also_in_the_console:
+        allow(api, CONFIGURED)
+    assert api.delete(f"/channels/telegram/allow/{CONFIGURED}").json() == {"sender": CONFIGURED, "removed": True}
+    assert api.get("/panels/channels").json()["allowed"] == []
+    assert TelegramBot(ctx, FakeTransport()).handle_update(msg(CONFIGURED))["action"] == "dropped"
+    assert allow(api, CONFIGURED).status_code == 200
+    assert TelegramBot(ctx, FakeTransport()).handle_update(msg(CONFIGURED, uid=2))["action"] == "created"

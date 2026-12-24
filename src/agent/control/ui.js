@@ -2236,7 +2236,7 @@ const PANES = {
       means nobody, not everybody.</p>
       <h4>Allowed senders</h4><table><tr><th>Sender</th><th>Added in</th><th></th></tr>
       ${d.allowed.map(a => `<tr><td><code>${esc(a.sender)}</code></td><td>${a.source === "config" ? "Your config" : "This console"}</td>
-        <td class="r">${a.source === "console" ? `<button class="quiet" data-action="revokeSender" ${args(a.sender)}>Revoke</button>` : "Edit your config to remove"}</td></tr>`).join("")
+        <td class="r"><button class="quiet" data-action="revokeSender" ${args(a.sender)}>Revoke</button></td></tr>`).join("")
         || '<tr><td colspan="3" class="empty">Nobody.</td></tr>'}</table>
       <h4>Allow a sender</h4><p class="note">Someone you allow can send this agent tasks over Telegram. Their tasks stay limited
         as channel tasks are: smaller budget, fewer tools. When one parks, the bot sends approve and deny buttons, and a press

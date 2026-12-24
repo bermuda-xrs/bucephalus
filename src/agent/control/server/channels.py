@@ -92,13 +92,12 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.delete("/channels/telegram/allow/{sender}")
     def delete_allow(sender: str) -> dict:
-        from ...channel.telegram import revoke_sender
+        from ...channel.telegram import allowed_senders, revoke_sender
 
-        if revoke_sender(ctx.conn, sender):
-            return {"sender": sender, "removed": True}
-        if sender in {str(x) for x in ctx.config.channels.telegram.allowed_senders}:
-            raise HTTPException(409, "this sender is in your config; edit the config to remove it")
-        raise HTTPException(404, "no such sender")
+        if sender not in {a["sender"] for a in allowed_senders(ctx.conn, ctx.config.channels.telegram)}:
+            raise HTTPException(404, "no such sender")
+        revoke_sender(ctx.conn, sender)
+        return {"sender": sender, "removed": True}
 
     @app.post("/channels/github/allow")
     def post_github_allow(body: GithubAllowIn) -> dict:

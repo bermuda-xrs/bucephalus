@@ -392,6 +392,18 @@ CREATE TABLE IF NOT EXISTS webhook_deliveries (
     PRIMARY KEY (hook, delivery_id)
 );
 
+CREATE TABLE IF NOT EXISTS github_kept (
+    event_key    TEXT PRIMARY KEY,
+    repo         TEXT NOT NULL,
+    actor        TEXT NOT NULL,
+    event        TEXT NOT NULL,
+    delivery_id  TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    happened_at  REAL,
+    tries        INTEGER NOT NULL DEFAULT 0,
+    next_at      REAL NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS channel_routes (
     task_id     TEXT PRIMARY KEY REFERENCES tasks(id),
     channel     TEXT NOT NULL,
