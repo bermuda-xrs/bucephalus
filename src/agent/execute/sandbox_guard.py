@@ -13,10 +13,10 @@ _WORKDIR = _os.path.realpath({workdir!r})
 
 
 class _Busy(_thread._local):
-    # while the hook looks at a path itself, its own calls are not checked:
-    # in this thread only, or another one would go unchecked meanwhile
+    # while the hook looks at a path itself, its own listing of a folder is not checked: in this thread only, or another
+    # one would go unchecked meanwhile, and nothing else, because code of the program can run in between (a callback of gc)
     on = False
-    pair = ()  # the network events that making an event loop's own pair may raise
+    pair = None  # the one network event that the guard itself is about to raise, and for which socket
 
 
 _BUSY = _Busy()
@@ -54,7 +54,7 @@ _READ_ROOTS = [_WORKDIR] + _ROOTS + _INTERP_ROOTS
 _TOUCH = [None]
 if {touch_path!r}:
     try:
-        _TOUCH[0] = open({touch_path!r}, "a", encoding="utf-8", buffering=1)
+        _TOUCH[0] = open({touch_path!r}, "a", encoding="utf-8", errors="surrogatepass", newline="\\n", buffering=1)
     except Exception:
         _TOUCH[0] = None
 # A new process is a process this hook is not in: starting one bypasses every
@@ -134,20 +134,33 @@ def _is_link(path):
     return (st.st_mode & 0o170000) == 0o120000 or getattr(st, "st_reparse_tag", 0) == 0xA0000003
 
 
+def _raise(error):
+    raise error
+
+
 def _takes_out_protected(src, dst):
     # Outside the task's folders a name is free, so a folder must not carry a protected one there.
     try:
         if not _TASK or _is_link(src) or any(_under(_fold(_real_entry(dst)), r) for r in _TASK):
             return False
-        return any(_shut(_os.path.join(d, n)) for d, dirs, files in _os.walk(_real(src)) for n in dirs + files)
+        try:
+            if (_os.stat(_real(src)).st_mode & 0o170000) != 0o040000:
+                return False
+        except FileNotFoundError:
+            return False
+        inside = _os.walk(_real(src), onerror=_raise)
+        return any(_shut(_os.path.join(d, n)) for d, dirs, files in inside for n in dirs + files)
     except Exception:
         return True
+
+
+if not {fd_names!r} and not {streams!r}:
+    import fcntl
 
 
 def _fd_path(fd):
     if {fd_names!r}:
         return _os.readlink({fd_names!r} % fd)
-    import fcntl
     return _os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).rstrip(bytes(1)))
 
 
@@ -255,7 +268,7 @@ def _touch(op, path, denied=False, raw=False):
             except Exception:
                 real = repr(path)
         if denied or not any(_under(real, r) for r in _INTERP_ROOTS):
-            f.write(("D " if denied else "  ") + op + " " + real + "\\n")
+            f.write(("D " if denied else "  ") + op + " " + real.replace("\\n", chr(0)) + "\\n")
     except Exception:
         pass
     finally:
@@ -422,11 +435,22 @@ def _mine(event, args):
 
 
 def _audit(event, args):
-    if _BUSY.on:
+    if _BUSY.on and event == "os.scandir":
         return
+    may = _BUSY.pair
+    if may is not None and event == may[0] and args[0] is may[1]:
+        _BUSY.pair = None
+        if _FITS(event, args, may[2]):
+            return
     if event == "import":
-        if not _PAIRED and str(args[0]).partition(".")[0] == "asyncio":
+        name = str(args[0])
+        if _STREAMS and name.rpartition(".")[2] == "_overlapped":
+            raise PermissionError("sandbox: network access is denied (%s)" % (name,))
+        if not _PAIRED and name.partition(".")[0] == "asyncio":
             _supply_pair()
+        return
+    if event == "sys.addaudithook":
+        _HOOKED.append(True)
         return
     if _DENY_SPAWN and event in _SIGNALS and not _mine(event, args):
         _touch("signal", event, True, raw=True)
@@ -436,7 +460,7 @@ def _audit(event, args):
         raise PermissionError("sandbox: changing the registry is denied (%s)" % (event,))
     if event in _PATHS:
         args = tuple(_plain(a) if isinstance(a, (str, bytes)) else a for a in args)
-    if event in _NET and event not in _BUSY.pair:
+    if event in _NET:
         _touch("network", event, True, raw=True)
         raise PermissionError("sandbox: network access is denied (%s) - "
                               "loopback included, where the control plane "
@@ -481,7 +505,7 @@ def _audit(event, args):
                 raise PermissionError("sandbox: a pipe of another program is denied: %s" % (name,))
             return
         # anything but reading a file that exists, and that stays, is a write
-        event, args = "open", (name, "r" if how == 3 and not access & ~_READS and not flags & 0x04000000 else "w", 0)
+        event, args = "open", (name, "r" if how == 3 and not access & ~_READS and not flags & 0x04000000 else "r+" if how in (3, 4) else "w", 0)
     if event == "open":
         path, mode, flags = (list(args) + [None, None, None])[:3]
         writing = False
@@ -513,6 +537,12 @@ def _audit(event, args):
         except PermissionError:
             _touch(op, path, True)      # a refused open is on the record too
             raise
+        if isinstance(mode, str):
+            reads_too = "+" in mode and "w" not in mode and "x" not in mode
+        else:  # a new or emptied file holds nothing to read
+            reads_too = isinstance(flags, int) and flags & _os.O_RDWR and not flags & (_os.O_EXCL | _os.O_TRUNC)
+        if writing and reads_too:
+            _touch("read", path)
         _touch(op, path)
     elif event in _META:
         at = _DIR_FD.get(event, {{}}).get(0)
@@ -613,47 +643,122 @@ if _DENY_SPAWN:
         if hasattr(_m, "pidfd_send_signal"):
             _m.pidfd_send_signal = _no_signal
 
-# An event loop wakes itself through a pair of sockets that are joined only to each other. The guard makes that pair, so
-# nothing the program can change takes part in it. Every other socket stays refused.
-_PAIRED = []
+# An event loop wakes itself through a pair of sockets that are joined only to each other. The guard makes that pair:
+# from parts it took before the program began, one named socket and one step at a time, with no code of the program
+# in between. Every other socket stays refused.
+_PAIRED, _HOOKED = [], []
+
+
+def _pair_maker():
+    import _socket
+    raw, native = _socket.socket, getattr(_socket, "socketpair", None)
+    new, init, bind, connect, listen = raw.__new__, raw.__init__, raw.bind, raw.connect, raw.listen
+    accept, name, close, detach, wait = raw._accept, raw.getsockname, raw.close, raw.detach, raw.settimeout
+    stream, family = _socket.SOCK_STREAM, _socket.AF_UNIX if native else _socket.AF_INET
+    gettrace, settrace, getprofile, setprofile = _sys.gettrace, _sys.settrace, _sys.getprofile, _sys.setprofile
+    state, hooked, plain = _BUSY, _HOOKED, tuple
+
+    def fits(event, args, door):
+        if event == "socket.__new__":
+            return args[1:] == (family, stream, 0)
+        if type(args[1]) is not plain or native:
+            return False
+        return args[1] == (("127.0.0.1", 0) if event == "socket.bind" else name(door))
+
+    def make(whole):
+        if hooked:
+            raise PermissionError("sandbox: an event loop cannot start after the program added an audit hook")
+        trace, profile = gettrace(), getprofile()
+        settrace(None)
+        setprofile(None)
+        try:
+            a, b = new(whole), new(whole)
+            if native:
+                x, y = native(family, stream)
+                state.pair = ("socket.__new__", a, None)
+                init(a, family, stream, 0, detach(x))
+                state.pair = ("socket.__new__", b, None)
+                init(b, family, stream, 0, detach(y))
+                return a, b
+            door = new(raw)
+            state.pair = ("socket.__new__", door, None)
+            init(door, family, stream, 0)
+            wait(door, None)
+            state.pair = ("socket.bind", door, None)
+            bind(door, ("127.0.0.1", 0))
+            listen(door, 1)
+            state.pair = ("socket.__new__", a, None)
+            init(a, family, stream, 0)
+            wait(a, None)
+            state.pair = ("socket.connect", a, door)
+            connect(a, name(door))
+            fd, peer = accept(door)
+            state.pair = ("socket.__new__", b, None)
+            init(b, family, stream, 0, fd)
+            state.pair = None
+            close(door)
+            if peer != name(a):
+                raise ConnectionError("another program answered")
+            return a, b
+        finally:
+            state.pair = None
+            settrace(trace)
+            setprofile(profile)
+
+    return make, fits
+
+
+_MAKE_PAIR, _FITS = _pair_maker()
+
+
+def _close_overlapped():
+    # Windows can join a socket to an address, or open a pipe, through this module without any event.
+    import _overlapped as o
+    real, pipe = o.Overlapped, o.ConnectPipe
+    fine = ("ConnectNamedPipe", "ReadFile", "ReadFileInto", "WSARecv", "WSARecvInto", "WSASend", "WriteFile", "address",
+            "cancel", "error", "event", "getresult", "pending")
+
+    class Overlapped:
+        __slots__ = ("_give", "__weakref__")
+
+        def __init__(self, *a):
+            one = real(*a)
+            self._give = lambda name: getattr(one, name)
+
+        def __getattr__(self, name):
+            if name not in fine:
+                refuse()
+            return self._give(name)
+
+    def refuse(*a, **k):
+        _audit("socket.connect", (None, None))
+
+    def connect_pipe(address):
+        address = _plain(address)
+        _audit("_winapi.CreateFile", (address, 0xC0000000, 0, 3, 0))
+        return pipe(address)
+
+    o.Overlapped, o.ConnectPipe, o.BindLocal, o.WSAConnect = Overlapped, connect_pipe, refuse, refuse
+
+
+if _STREAMS:
+    _close_overlapped()
 
 
 def _supply_pair():
     _PAIRED.append(True)
-    import _socket, socket
-    refused, whole, raw = socket.socketpair, socket.socket, _socket.socket
-
-    def joined():
-        if hasattr(_socket, "socketpair"):
-            return _socket.socketpair(_socket.AF_UNIX, _socket.SOCK_STREAM)
-        door = raw(_socket.AF_INET, _socket.SOCK_STREAM)
-        try:
-            door.bind(("127.0.0.1", 0))
-            door.listen(1)
-            a = raw(_socket.AF_INET, _socket.SOCK_STREAM)
-            a.connect(door.getsockname())
-            fd, peer = door._accept()
-            b = raw(fileno=fd)
-        finally:
-            door.close()
-        if peer != a.getsockname():
-            a.close()
-            b.close()
-            raise ConnectionError("another program answered")
-        return a, b
+    import socket
+    refused, whole, caller = socket.socketpair, socket.socket, _sys._getframe
 
     def socketpair(*args, **kw):
-        asks = _sys._getframe(1)
+        asks = caller(1)
         if asks.f_code.co_name != "_make_self_pipe" or asks.f_globals.get("__name__") not in (
                 "asyncio.selector_events", "asyncio.proactor_events"):
             return refused(*args, **kw)
-        try:
-            _BUSY.pair = ("socket.__new__", "socket.bind", "socket.connect")
-            ends = joined()
-            _BUSY.pair = ("socket.__new__",)
-            return tuple([whole(s.family, s.type, s.proto, s.detach()) for s in ends])
-        finally:
-            _BUSY.pair = ()
+        ends = _MAKE_PAIR(whole)
+        for s in ends:
+            s._io_refs, s._closed = 0, False
+        return ends
 
     socket.socketpair = socketpair
 
@@ -695,7 +800,8 @@ def _go(sys, os, program, *parts):
     globals()["__file__"] = sys.argv[0] = program
     source, guard, preamble = texts
     del texts
-    exec(compile(guard, "<sandbox>", "exec", dont_inherit=True), {{"__name__": "<sandbox>"}})
+    exec(compile(guard, "<sandbox>", "exec", dont_inherit=True),
+         {{"__name__": "<sandbox>", "__builtins__": dict(vars(sys.modules["builtins"]))}})  # its own, which no program can replace
     del guard
     failed = None
     try:

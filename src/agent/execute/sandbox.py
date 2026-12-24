@@ -320,6 +320,28 @@ def _read_touched(log_path: str, workdir: str, links: list[dict]) -> dict | None
             "denied": sum(1 for e in entries if e.get("denied"))}
 
 
+def _touch_reader(log_path: str, links: list[dict]) -> Callable[[], list[tuple[str, str, str]]]:
+    copies = [(os.path.realpath(e["dest"]), os.path.realpath(e["src"])) for e in links if e.get("mode") == "copy"]
+    at = 0
+
+    def new() -> list[tuple[str, str, str]]:
+        nonlocal at
+        with open(log_path, "rb") as fh:
+            fh.seek(at)
+            data = fh.read()
+        data = data[:data.rfind(b"\n") + 1]
+        at += len(data)
+        out = []
+        for line in data.decode("utf-8", "surrogatepass").split("\n")[:-1]:
+            op, _, path = line[2:].partition(" ")
+            path = path.replace(chr(0), "\n")
+            home = next((src + path[len(d):] for d, src in copies if path == d or path.startswith(d + os.sep)), path)
+            if not line.startswith("D "):
+                out.append((op, path, home))
+        return out
+    return new
+
+
 def _build_env(workdir: str) -> dict:
     return {
         "PATH": os.environ.get("PATH", ""),
@@ -367,6 +389,7 @@ def run_sandboxed(
     programs_hint: str = "",
     copy: bool = False,
     protected_names: bool = False,
+    on_touch: Callable[[list[tuple[str, str, str]]], None] | None = None,
 ) -> dict:
     scopes = [p if isinstance(p, (tuple, list)) else (p, None) for p in allowed_paths or []]
     notes: list[str] = []
@@ -432,7 +455,14 @@ def run_sandboxed(
         if tool_handler is None:
             result = _run_streaming(argv, workdir, env, timeout_s, on_output, limits)
         else:
-            result = _run_with_bridge(argv, workdir, env, timeout_s, tool_handler, limits, mark)
+            handler = tool_handler
+            if on_touch and touch_path:
+                touches, own_file = _touch_reader(touch_path, links), str(script)
+
+                def handler(name: str, args: dict) -> dict:
+                    on_touch([t for t in touches() if t[1] != own_file])
+                    return tool_handler(name, args)
+            result = _run_with_bridge(argv, workdir, env, timeout_s, handler, limits, mark)
 
         script.unlink(missing_ok=True)
         for why, names in ((LEFT_OUT, left_out), (UNREAD, unread)):

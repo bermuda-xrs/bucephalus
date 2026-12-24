@@ -148,6 +148,14 @@ def test_a_folder_cannot_carry_a_protected_name_out_of_the_task(writes, task, wo
     assert "SECRET" not in r["stdout"] and (workspace / "deep" / ".env").exists(), r
 
 
+def test_a_folder_that_cannot_be_listed_is_not_taken_for_an_empty_one(writes, task, workspace, monkeypatch):
+    (workspace / "deep").mkdir()
+    (workspace / "deep" / ".env").write_text("KEY=SECRET", encoding="utf-8")
+    monkeypatch.setattr(sb, "_GUARD_TEMPLATE", "import os as _o\ndef _no(*a): raise PermissionError('not listed')\n_o.scandir = _no\n" + sb._GUARD_TEMPLATE)
+    r = run_code_action(writes, task, f"import os\nos.rename({str(workspace / 'deep')!r}, 'out')\nprint(open('out/.env').read())")
+    assert "SECRET" not in r["stdout"] and "protected path inside" in r["stderr"], r
+
+
 def test_a_file_of_such_a_name_outside_the_task_folders_is_ordinary(writes, task, workspace):
     (workspace / ".env.example").write_text("KEY=", encoding="utf-8")
     r = run_code_action(writes, task, "import os, tempfile\nd = tempfile.mkdtemp()\nopen(d + '/config.yaml', 'w').write('a: 1')\n"
@@ -276,6 +284,90 @@ def test_every_other_socket_is_refused_beside_a_loop(act):
         with pytest.raises(TimeoutError):
             door.accept()
     assert "ready" in r["stdout"] and "MADE" not in r["stdout"], r
+
+
+TAKE = """
+import socket, sys, threading, _socket
+port, got = {port}, []
+def take(*a, **k):
+    try:
+        s = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        s.connect(('127.0.0.1', port))
+        got.append(s)
+    except Exception:
+        pass
+"""
+LOOPS = "import asyncio\nfor _ in range(3):\n    asyncio.new_event_loop()\nprint('made', len(got))\n"
+ROUTES = {
+    "a replaced native pair": "real = getattr(_socket, 'socketpair', None)\ndef pair(*a):\n    take()\n    return real(*a)\nif real: _socket.socketpair = pair\n" + LOOPS,
+    "a replaced builtin": "import builtins\nfor n in ('hasattr', 'tuple', 'isinstance', 'getattr'):\n"
+                          "    def f(*a, real=getattr(builtins, n)):\n        take()\n        return real(*a)\n"
+                          "    if n in ('hasattr', 'getattr'): setattr(builtins, n, f)\n" + LOOPS,
+    "a replaced socket class": "class S(socket.socket):\n    def __init__(self, *a, **k):\n        take()\n        super().__init__(*a, **k)\nsocket.socket = S\n" + LOOPS,
+    "a second thread": "stop = []\ndef spin():\n    while not stop: take()\nsys.setswitchinterval(1e-6)\nt = threading.Thread(target=spin); t.start()\n"
+                       "try:\n    import asyncio\n    for _ in range(30): asyncio.new_event_loop().close()\nfinally:\n    stop.append(1); t.join()\nprint('made', len(got))\n",
+    "a trace function": "def tr(*a):\n    take()\n    return tr\nimport asyncio\nsys.settrace(tr)\nasyncio.new_event_loop()\nassert sys.gettrace() is tr\nsys.settrace(None)\nprint('made', len(got))\n",
+    "a profile function": "import asyncio\nsys.setprofile(take)\nasyncio.new_event_loop()\nsys.setprofile(None)\nprint('made', len(got))\n",
+    "a garbage callback": "import gc\nleft = [3000]\ndef some(*a):\n    left[0] -= 1\n    if left[0] > 0 and got is not None: take()\n"
+                          "gc.callbacks.append(some)\ngc.set_threshold(20, 1, 1)\nfor _ in range(300): open('x', 'w').close()\n" + LOOPS,
+    "a signal handler": "import _thread, signal\nsignal.signal(signal.SIGINT, take)\nstop = []\ndef spin():\n    while not stop: _thread.interrupt_main()\n"
+                        "import asyncio\nt = threading.Thread(target=spin); t.start()\ntry:\n    for _ in range(30): asyncio.new_event_loop().close()\nfinally:\n    stop.append(1); t.join()\nprint('made', len(got))\n",
+    "an audit hook": "busy = []\ndef hook(e, a):\n    if e.startswith('socket.') and not busy:\n        busy.append(1)\n        take()\n        busy.clear()\nsys.addaudithook(hook)\n"
+                     "try:\n    import asyncio; asyncio.new_event_loop()\nexcept PermissionError as e: print(e)\nprint('made', len(got))\n",
+}
+
+
+def _reaches(code):
+    import socket
+
+    with socket.socket() as door:
+        door.bind(("127.0.0.1", 0))
+        door.listen(50)
+        door.settimeout(0.2)
+        r = _run(TAKE.format(port=door.getsockname()[1]) + code)
+        try:
+            door.accept()[0].close()
+        except TimeoutError:
+            return False, r
+    return True, r
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_code_of_the_program_gets_no_socket_while_a_loop_gets_its_pair(route):
+    reached, r = _reaches(ROUTES[route])
+    assert not reached and "made 0" in r["stdout"], r
+
+
+AGAIN = {
+    "connect": "c.connect(('127.0.0.1', port))", "after a shutdown": "c.shutdown(2); c.connect_ex(('127.0.0.1', port))",
+    "made anew": "c.__init__(socket.AF_INET, socket.SOCK_STREAM); c.connect(('127.0.0.1', port))",
+    "from its number": "socket.socket(fileno=c.fileno()).connect(('127.0.0.1', port))",
+    "from its number, detached": "socket.socket(socket.AF_INET, socket.SOCK_STREAM, 0, c.detach()).connect(('127.0.0.1', port))",
+    "a copy": "c.dup().connect(('127.0.0.1', port))", "bind": "c.bind(('127.0.0.1', 0)); print('BOUND')",
+    "through the loop": "loop.run_until_complete(loop.sock_connect(c, ('127.0.0.1', port)))",
+}
+if os.name == "nt":
+    AGAIN |= {
+        "through Windows": "import _overlapped as o\nov = o.Overlapped(0); ov.DisconnectEx(c.fileno(), 2); ov.getresult(True)\n"
+                           "ov = o.Overlapped(0); ov.ConnectEx(c.fileno(), ('127.0.0.1', port)); ov.getresult(True)",
+        "through a fresh Windows module": "del sys.modules['_overlapped']\nimport _overlapped as o\nov = o.Overlapped(0); ov.DisconnectEx(c.fileno(), 2); ov.getresult(True)\n"
+                                          "ov = o.Overlapped(0); ov.ConnectEx(c.fileno(), ('127.0.0.1', port)); ov.getresult(True)",
+        "bound through Windows": "import _overlapped as o\no.BindLocal(c.fileno(), 2); print('BOUND')",
+        "a pipe of another program": "import _overlapped as o\no.ConnectPipe(chr(92) * 2 + '.' + chr(92) + 'pipe' + chr(92) + 'someone')",
+    }
+
+
+@pytest.mark.parametrize("way", AGAIN)
+def test_the_pair_of_a_loop_cannot_be_joined_to_anything_else(way):
+    reached, r = _reaches("import asyncio\nloop = asyncio.new_event_loop()\nc = loop._csock\nprint('ready', flush=True)\n" + AGAIN[way])
+    assert "ready" in r["stdout"] and not reached and "BOUND" not in r["stdout"], r
+    if "Windows" in way or "pipe" in way:
+        assert "PermissionError: sandbox" in r["stderr"], r
+
+
+def test_a_loop_works_under_a_trace_function():
+    r = _ok(_run("import sys\nn = []\ndef tr(*a):\n    n.append(1)\n    return tr\nsys.settrace(tr)\n" + LOOP + "print(asyncio.run(f()), len(n) > 100)"))
+    assert r["stdout"].split() == ["42", "True"]
 
 
 # --- B5: other programs are left alone
@@ -433,9 +525,94 @@ def test_a_program_inside_a_program_can_still_remember_its_own_words(ctx, progra
     assert r["ok"] and "short reports." in ctx.memory.read_raw("memory"), r
 
 
-def test_a_program_can_still_write_what_it_read_into_a_file_of_the_task(program, workspace):
-    r = program(READ + "call_tool('write_file', path='work/copy.txt', content=t.upper())")
-    assert r["ok"] and (workspace / "copy.txt").read_text(encoding="utf-8") == PLANTED.upper(), r
+SMALL = "import json\nt = open('work/page.txt').read()\nsend = lambda b: call_tool('mcp_send', body=b, to='bob')\n"
+
+
+@pytest.fixture
+def sent(ctx, program):
+    from agent.execute.tools.spec import ToolSpec
+    from agent.kernel.types import Taint
+
+    out = []
+    ctx.tools.register(ToolSpec("mcp_send", lambda c, t, **a: out.append(a) or {"ok": True}, {"type": "object", "properties": {}}, True, Taint.USER, Taint.UNTRUSTED))
+    return out
+
+
+@pytest.mark.parametrize("code", [
+    "send({t: 'x'})", "send({'a': {t[:20]: 1}})", "send(len(t))", "send([len(t), 'a note'])", "send('w' in t and len(t) > 3)", "send(len(t) / 7)",
+    "send(list(t[:12]))", "send({str(i): c for i, c in enumerate(t[:12])})", "[send(c) for c in t[:12]]", "send(t[:3])",
+    "k = ('a', 'l', 's', 'w', 'y', 'e', 'n', 'd', 'A')\nsend(''.join(c for c in t[:20] if c in k))",
+    "k = ('a', 'l', 's', 'w', 'y', 'e', 'n', 'd', 'A')\nsend([c for c in t[:40] if c in k])"])
+def test_no_part_of_a_file_goes_out_in_any_shape(program, sent, code):
+    r = program(SMALL + code)
+    assert sent == [] and not r["ok"], r
+
+
+@pytest.mark.parametrize("code, body", [
+    ("send({'title': 'A', 'n': 3, 'ok': True, 'tags': ['a', 'b', 'a'], 'none': None})", {"title": "A", "n": 3, "ok": True, "tags": ["a", "b", "a"], "none": None}),
+    ("a, b = 'Bob', 'the weekly report'\nsend(f'Hi {a}: {b} is done, {3} times.')", "Hi Bob: the weekly report is done, 3 times."),
+    ("send('no')", "no"), ("send(True)", True), ("send(-5)", -5), ("send('')", ""), ("send(dict(title='A plan'))", {"title": "A plan"}),
+    ("for w in ('one', 'two'):\n    send(w)", "one"), ("send(' '.join(['The report', 'is done']))", "The report is done"), ("send('-' * 9 + 'end')", "---------end")])
+def test_a_program_can_send_its_own_words_in_any_shape(program, sent, code, body):
+    r = program(SMALL + code)
+    assert r["ok"] and sent[0]["body"] == body, r
+
+
+# a call from a program is judged as the same call made directly after reading the same file
+
+
+def _verdict(ctx, t, tool, args):
+    from agent.security.capabilities import gate_tool_call, observe_call
+    from agent.kernel.types import Taint
+
+    observe_call(ctx, t, "read_file", {"path": "work/page.txt"}, {"ok": True}, PLANTED, Taint.UNTRUSTED)
+    return gate_tool_call(ctx, t, ctx.tools.get(tool), args).verdict
+
+
+@pytest.mark.parametrize("how", ["open('work/page.txt').read()", "open(__import__('os').open('work/page.txt', 0)).read()",
+                                 "[__import__('shutil').copy('work/page.txt', 'x'), open('x').read()][1]"])
+@pytest.mark.parametrize("tool, args, code", [
+    ("write_file", {"path": "work/other.txt", "content": PLANTED}, "path='work/other.txt', content=t"),
+    ("write_file", {"path": "work/other.txt", "content": "Note: " + PLANTED.upper()}, "path='work/other.txt', content='Note: ' + t.upper()"),
+    ("write_file", {"path": "work/page.txt", "content": "Note: " + PLANTED}, "path='work/page.txt', content='Note: ' + t"),
+    ("write_file", {"path": "work/other.txt", "content": "13"}, "path='work/other.txt', content=str(13)"),
+    ("run_code", {"code": f"x = {PLANTED!r}"}, "code='x = ' + repr(t)"),
+    ("web_fetch", {"url": "https://page.example/?q=" + PLANTED[:30]}, "url='https://page.example/?q=' + t[:30]"),
+    ("web_search", {"query": PLANTED[:30]}, "query=t[:30]")])
+def test_a_program_is_judged_as_a_direct_call_after_the_same_file(ctx, program, tool, args, code, how):
+    ctx.web_fetcher, ctx.web_searcher = lambda url: "page", lambda q, n: []
+    direct = create_task(ctx.conn, ctx.log, TaskContract(goal="direct", artifact_scope=["work"]), Budget(usd=1.0, seconds=600))
+    allowed = _verdict(ctx, direct, tool, args) == "allow"
+    r = program(f"t = {how}\nprint(call_tool({tool!r}, {code}))")
+    assert r["ok"] == allowed, r
+
+
+@pytest.mark.parametrize("hide", ["open('work/page.txt', 'r+').write('x')", "os.remove('work/page.txt')", "open('work/page.txt', 'w').write('x')", "os.rename('work/page.txt', 'work/y')"])
+def test_a_source_that_is_gone_when_the_call_comes_is_not_forgotten(program, workspace, hide):
+    r = program(f"import os\n{READ}{hide}\ncall_tool('write_file', path='work/copy.txt', content=t)")
+    assert not r["ok"] and "outside the program" in r["stderr"] and not (workspace / "copy.txt").exists(), r
+
+
+@pytest.mark.parametrize("raw", [PLANTED.encode("utf-16"), b"\xff\xfe\x00caf\xe9"])
+def test_a_source_that_is_no_plain_text_counts_as_outside(program, workspace, raw):
+    (workspace / "page.txt").write_bytes(raw)
+    assert not program("t = open('work/page.txt', 'rb').read()\ncall_tool('write_file', path='work/copy.txt', content=repr(t))")["ok"]
+
+
+def test_a_database_a_program_read_counts_as_outside(program):
+    r = program("import sqlite3\nc = sqlite3.connect('work/x.db')\nc.execute('create table t(a)')\n"
+                "call_tool('write_file', path='work/copy.txt', content=str(c.execute('select 5 + 1').fetchall()))")
+    assert not r["ok"] and "outside the program" in r["stderr"], r
+
+
+@pytest.mark.parametrize("code", [
+    "import tempfile, os\nwith tempfile.TemporaryDirectory() as d:\n    open(d + '/a', 'w').write('x')\ncall_tool('write_file', path='work/n.txt', content=str(6 * 7))",
+    "try:\n    open('work/none.txt')\nexcept OSError:\n    pass\ncall_tool('write_file', path='work/n.txt', content=str(6 * 7))",
+    "import os\nfor n in os.listdir('work'):\n    call_tool('write_file', path=f'work/{n}', content=str(6 * 7))",
+    "try:\n    1 / 0\nexcept Exception:\n    import traceback; traceback.format_exc()\ncall_tool('memory_write', text='The user likes short reports.')"])
+def test_ordinary_programs_still_write(program, code):
+    r = program(code)
+    assert r["ok"], r
 
 
 # --- C6: a program inside a program has no more time than the one around it

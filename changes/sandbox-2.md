@@ -4,11 +4,15 @@
   Windows name. Code that the agent runs is now refused the same names as its file tools, at any depth in the task's
   folders: `.env`, `config.yaml`, `policy.md`, `anchor` and `skills_store`.
 - Text in a file that a program prints can no longer be taken for a tool call.
-- With writes allowed without asking, text that a program put together itself no longer reaches your memory or an outward
-  tool. Words written in the program itself still do. Files in the task's folders work as before.
+- With writes allowed without asking, only words that stand in the program itself reach your memory or a tool that sends
+  something out. A text, number or name that the program got elsewhere is refused there, and the agent is told to make the
+  call outside the program. Files that a program opened by itself now count as read by the agent: copying their text into
+  another file through a tool, or into code, is refused inside a program where it would need your approval outside it.
 - Programs and tests run in UTF-8, so printing Greek, Korean or a check mark no longer fails on Windows. Files that a
   program opens without naming an encoding are now read as UTF-8 too; in the packaged app only its input and output are.
-- `asyncio` works in programs, commands and the pytest check. The network stays closed.
+- `asyncio` works in programs, commands and the pytest check. The network stays closed: a loop
+  gets one pair of sockets that are joined only to each other, and on Windows two ways to the network that the sandbox did
+  not see are closed.
 - A program can no longer end or signal your other programs, unless it may start programs.
 - On Windows, a file that gets a new name in other capitals keeps the change, and gets the new name.
 - A program that leaves another one running no longer holds the run past its time limit.

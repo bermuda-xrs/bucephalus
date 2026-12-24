@@ -10,7 +10,7 @@ from ..kernel.types import Taint
 from ..security.capabilities import COPIED_IN, gate_tool_call, observe_call, render_preview
 from ..security.exposure import ToolNotExposed
 from ..security.exposure import check as exposure_check
-from ..security.taint import _strings
+from .program_text import OwnWords, Seen, texts
 from .sandbox import TOOLCALL_MARKER, run_sandboxed
 
 
@@ -42,42 +42,28 @@ class ToolCallDenied(RuntimeError):
     pass
 
 
-def _written_in(code: str) -> list[str]:
-    todo, out = [compile(code, "<action>", "exec", dont_inherit=True)] if code else [], []
-    while todo:
-        c = todo.pop()
-        if isinstance(c, str):
-            out.append(" ".join(c.split()))
-        else:
-            todo += c if isinstance(c, (tuple, frozenset)) else getattr(c, "co_consts", ())
-    return out
-
-
 HANDED_ON = ("this program put together {names} itself, so it counts as text from outside. Print it, and make the call "
              "outside the program, as an <action> of its own, in your own words")
 
 
-def make_tool_handler(ctx, task, step: int = 0, code: str = "", ends: float | None = None):
+def make_tool_handler(ctx, task, step: int = 0, code: str = "", ends: float | None = None, seen_files: Seen | None = None):
     from .loop.dispatch import _render_result, _time_left
 
     asked: Counter[str] = Counter()
-    own = _written_in(code)
-
-    def is_own(text: str) -> bool:
-        text = " ".join(text.split())
-        return any(text in t for t in own)
+    own = OwnWords(code)
 
     def handed_on(spec, args) -> list[str]:
-        # The program can read a file without a tool, and what it then hands over was never seen. Files in scope and the
-        # sandbox are left out: there the program could write or run the same text without asking.
-        if not spec.side_effecting or spec.name in (*COPIED_IN, "run_command"):
+        # The files the program opened were shown to the tracker, so the gate judges as for a direct call. Where that is
+        # not enough, only the program's own words pass: in memory and outward tools, and after a source nobody could see.
+        judged = spec.name not in (*COPIED_IN, "run_command")
+        if not spec.side_effecting or not (judged or (seen_files and seen_files.unseen)):
             return []
-        names = []
-        for k, v in args.items():
-            if made := [t for t in _strings(v) if not is_own(t)]:
-                names.append(k)
-                ctx.taint_tracker(task.id).observe("\n".join(made), Taint.UNTRUSTED)
-        return sorted(names)
+        made = sorted(k for k, v in args.items() if not own.holds(v))
+        if spec.max_arg_taint != Taint.UNTRUSTED:
+            return made
+        for k in made:
+            ctx.taint_tracker(task.id).observe("\n".join(texts(args[k])), Taint.UNTRUSTED)
+        return []
 
     def run(spec, args) -> dict:
         limited = _time_left(ctx, task, spec.name, args)
@@ -85,7 +71,7 @@ def make_tool_handler(ctx, task, step: int = 0, code: str = "", ends: float | No
             limited["timeout_s"] = max(1, min(limited["timeout_s"], int(ends - time.monotonic())))
         if spec.name == "run_code":
             inner = str(args.get("code", ""))
-            return run_code_action(ctx, task, inner, timeout_s=limited["timeout_s"], own_words=inner if is_own(inner) else "")
+            return run_code_action(ctx, task, inner, timeout_s=limited["timeout_s"], own_words=inner if own.holds(inner) else "")
         return spec.fn(ctx, task, **limited)
 
     def seen(spec, args, result) -> dict:
@@ -104,8 +90,10 @@ def make_tool_handler(ctx, task, step: int = 0, code: str = "", ends: float | No
         made = handed_on(spec, args)
         decision = gate_tool_call(ctx, task, spec, args, phase=ctx.phase(task.id))
         if decision.verdict == "deny":
-            hint = f": {HANDED_ON.format(names=', '.join(made))}" if set(made) & set(decision.detail.get("untrusted_args", ())) else ""
+            hint = f": {HANDED_ON.format(names=', '.join(made))}" if made else ""
             raise ToolCallDenied(decision.reason + hint)
+        if made:
+            raise ToolCallDenied(HANDED_ON.format(names=", ".join(made)))
         if decision.verdict == "needs_approval":
             raise ToolCallDenied(
                 f"{name} needs approval and cannot be approved from inside a "
@@ -190,8 +178,9 @@ def run_code_action(
         return {"ok": False, "returncode": None, "stdout": "", "stderr": "",
                 "error": f"{e}. Nothing was executed."}
 
-    handler = make_tool_handler(ctx, task, step, code if own_words is None else own_words,
-                                time.monotonic() + timeout_s) if live_tools else None
+    seen_files = Seen(ctx, task)
+    handler = make_tool_handler(ctx, task, step, code if own_words is None else own_words, time.monotonic() + timeout_s,
+                                seen_files) if live_tools else None
     from ..security.capabilities import task_state_paths
 
     result = run_sandboxed(
@@ -205,6 +194,7 @@ def run_code_action(
         allow_programs=starts_ruff,
         copy=starts_ruff,
         protected_names=True,
+        on_touch=seen_files,
     )
     result["ok"] = result["returncode"] == 0
     if used:
