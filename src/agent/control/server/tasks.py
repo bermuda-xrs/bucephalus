@@ -4,7 +4,7 @@ import json
 import threading
 import time
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -17,7 +17,7 @@ from ...kernel.tasks import create_task, set_status
 from ...kernel.types import Budget, TaskContract, TaskStatus
 from ...plan.board import is_board
 from ...plan.planner import approve_plan, draft_plan, load_plan, reject_plan
-from ..events import stream_events
+from ..events import stream_events, stream_many
 from .shared import _runs, _runs_lock, task_or_404
 
 
@@ -95,6 +95,8 @@ def register(app: FastAPI, ctx) -> None:
             "task_id": task.id,
             "status": task.status.value,
             "goal": task.contract.goal,
+            "scope": task.contract.artifact_scope,
+            "created_at": ctx.conn.execute("SELECT created_at FROM tasks WHERE id=?", (task_id,)).fetchone()[0],
             "budget": json.loads(task.budget.model_dump_json()),
             **spend_view(ctx.conn, task.id),
             "current_step": step,
@@ -116,6 +118,15 @@ def register(app: FastAPI, ctx) -> None:
             stream_events(ctx, task_id, since_seq=since, live=True),
             media_type="text/event-stream",
         )
+
+    @app.get("/stream")
+    def stream_tasks(task: list[str] = Query()) -> StreamingResponse:
+        since = {}
+        for one in task:
+            task_id, _, seq = one.partition(":")
+            task_or_404(ctx, task_id)
+            since[task_id] = int(seq) if seq.isdecimal() else -1
+        return StreamingResponse(stream_many(ctx, since), media_type="text/event-stream")
 
     @app.post("/tasks/{task_id}/plan")
     def post_plan(task_id: str) -> dict:

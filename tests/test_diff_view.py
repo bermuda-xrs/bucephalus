@@ -94,8 +94,8 @@ def test_the_console_route_returns_them(run):
 def test_the_console_shows_them_escaped_and_keeps_the_poll_off_while_open():
     js = (CONTROL / "ui.js").read_text(encoding="utf-8")
     assert "showChanges" in js and "/diff" in js
-    poll = next(line for line in js.splitlines() if "setInterval" in line and "refreshThread" in line)
-    assert "!S.changes" in poll
+    poll = js[js.index("function poll("):].split("\n}\n")[0]
+    assert "S.rewind || S.changes) return" in poll
     body = js[js.index("function changesBody"):js.index("async function showChanges")]
     assert "esc(" in body
 
