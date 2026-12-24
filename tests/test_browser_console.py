@@ -1,5 +1,6 @@
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -858,14 +859,18 @@ def test_the_command_list_follows_the_selected_line(console):
 # ---- U18
 
 def test_a_skill_file_can_be_chosen_by_keyboard(console):
+    page, chosen = console.page, []
+    page.on("filechooser", chosen.append)  # before the page opens: the browser needs a moment before it reports these
     console.open()
     console.pane("skills")
-    page = console.page
     page.locator("#kNoEval").focus()
     page.keyboard.press("Tab")
     assert page.evaluate("document.activeElement.id") == "kFile"
-    with page.expect_file_chooser(timeout=5000):
-        page.keyboard.press("Enter")
+    page.keyboard.press("Enter")
+    end = time.monotonic() + 8
+    while not chosen and time.monotonic() < end:
+        page.wait_for_timeout(50)
+    assert chosen
 
 
 # ---- U19
