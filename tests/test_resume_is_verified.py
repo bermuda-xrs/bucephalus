@@ -196,3 +196,63 @@ def test_the_two_kinds_of_anchor_record_use_different_keys():
     integrity = (ROOT / "src" / "agent" / "kernel" / "integrity.py").read_text(
         encoding="utf-8")
     assert "anchor.record(task_id, head)" in integrity
+
+
+# ---- a damaged record that is read before the run checks the chain
+
+def _break(monkeypatch, *kinds):
+    from agent.kernel.events import EventLog
+
+    real = EventLog._read  # noqa: SLF001
+
+    def read(self, task_id, types, *a):
+        if set(kinds) & set(types):
+            raise IntegrityError("the record is damaged")
+        return real(self, task_id, types, *a)
+
+    monkeypatch.setattr(EventLog, "_read", read)
+
+
+@pytest.mark.parametrize("status, kind", [(TaskStatus.PENDING, "board.spec_pinned"), (TaskStatus.RUNNING, "retry.started"),
+                                          (TaskStatus.FAILED, "task.status_changed")])
+def test_a_damaged_record_read_before_the_run_halts_the_task(ctx, task, monkeypatch, status, kind):
+    if status != TaskStatus.PENDING:
+        set_status(ctx.conn, ctx.log, load_task(ctx.conn, task.id), status, "max_steps")
+    with monkeypatch.context() as m:
+        _break(m, kind)
+        with pytest.raises(IntegrityError, match="damaged"):
+            run_task(ctx, task.id)
+    assert load_task(ctx.conn, task.id).status == TaskStatus.FAILED
+    assert ctx.log.last(task.id, "task.status_changed")["payload"]["reason"] == "integrity_halt"
+    assert not ctx.backends["cloud"].calls
+
+
+def test_a_finished_task_stays_finished_when_it_is_started_again(ctx, task, monkeypatch):
+    set_status(ctx.conn, ctx.log, load_task(ctx.conn, task.id), TaskStatus.DONE, "done")
+    _break(monkeypatch, "board.spec_pinned")
+    assert run_task(ctx, task.id).status == "already_done"
+    assert load_task(ctx.conn, task.id).status == TaskStatus.DONE
+
+
+def test_a_part_whose_board_has_a_damaged_record_does_not_start(ctx, task, monkeypatch):
+    child = create_task(ctx.conn, ctx.log, task.contract, task.budget, parent_id=task.id)
+    ctx.log.append(task.id, "board.item_paused", {"item": "1", "child": child.id})
+    with monkeypatch.context() as m:
+        _break(m, "board.item_taken")
+        with pytest.raises(IntegrityError, match="damaged"):
+            run_task(ctx, child.id)
+    assert load_task(ctx.conn, child.id).status == TaskStatus.FAILED
+    assert ctx.log.last(child.id, "task.status_changed")["payload"]["reason"] == "integrity_halt"
+
+
+def test_a_record_found_damaged_while_the_task_parks_halts_it(ctx, task, monkeypatch):
+    from agent.execute.loop import turn
+
+    def damaged(*a):
+        raise IntegrityError("the record is damaged")
+
+    monkeypatch.setattr(turn, "set_paused", damaged)
+    ctx.backends["cloud"].queue('<action tool="git_push">{}</action>')
+    with pytest.raises(IntegrityError, match="damaged"):
+        run_task(ctx, task.id)
+    assert ctx.log.last(task.id, "task.status_changed")["payload"]["reason"] == "integrity_halt"
