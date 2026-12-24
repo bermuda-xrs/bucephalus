@@ -72,6 +72,8 @@ class ModelResponse(BaseModel):
     backend: str
     wall_ms: int
     raw: dict[str, Any] = Field(default_factory=dict)
+    lost_call: Literal["", "cut", "broken"] = ""  # the tool call in `text` did not arrive whole: never run it
+    unreported_output: int | None = None  # our own count, when the server did not say what the call used
 
 
 class VerifyResult(BaseModel):

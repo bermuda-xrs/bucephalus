@@ -9,7 +9,7 @@ from ..config import BackendConfig
 from ..cost import price
 from ..kernel.types import ModelResponse, TokenUsage
 from . import tiers
-from .base import BackendBase, BackendError, Retryable, retry_after
+from .base import CUT, BackendBase, BackendError, Retryable, retry_after
 from .stall import StallWatch, injected_stall, injecting_timeout, next_call_index
 
 
@@ -187,11 +187,23 @@ class AnthropicBackend(BackendBase):
             t0,
             {"stop_reason": resp.stop_reason,
              "model": getattr(resp, "model", self.model)},
+            lost_call=_lost(resp),
         )
 
 
+def _call_in(resp):
+    return next((b for b in getattr(resp, "content", []) or [] if getattr(b, "type", None) == "tool_use"), None)
+
+
+def _lost(resp) -> str:
+    # the library fills a cut call with the part that arrived, so the arguments look whole
+    if _call_in(resp) is None:
+        return ""
+    return "cut" if resp.stop_reason in CUT else "broken" if resp.stop_reason == "schema_enforcement_failed" else ""
+
+
 def action_or_text(resp) -> str:
-    call = next((b for b in getattr(resp, "content", []) or [] if getattr(b, "type", None) == "tool_use"), None)
+    call = _call_in(resp)
     if call is None:
         return extract_text(resp)
     return json.dumps({"kind": "action", "tool": call.name, "args": call.input or {}})

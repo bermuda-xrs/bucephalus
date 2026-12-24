@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from ...config import fill_ratio
@@ -29,7 +30,8 @@ from .dispatch import _changes_something, _release_decided, execute_action
 from .notes import (STUCK_HALT, _any_change_since, _changed_since, _error_of, _last_receipt_seq, _stuck_patterns,
                     _update_carry, _update_progress, _warn_if_stuck, _with_checklist)
 from .outcome import TaskPaused, TaskResult, _final_sweep, _verify, finish, is_done, not_started
-from .protocol import _canonical, _envelope, _fetch_body, _needs_body, _tool_list, parse_action
+from .protocol import (ParsedAction, _canonical, _envelope, _fetch_body, _needs_body, _tool_list, _was_cut,
+                       parse_action)
 from .session import _checkpoint, _restore_park_seed, _session_boundary, _write_park_seed
 
 
@@ -230,7 +232,7 @@ def _work(ctx, task, retry: retries.Retry | None) -> TaskResult:
                 {"backend": backend.name, "output_tokens": resp.usage.output_tokens},
             )
 
-            parsed = _canonical(ctx, backend, parse_action(resp.text), resp.text)
+            parsed = _lost_call(ctx, resp) or _canonical(ctx, backend, parse_action(resp.text), resp.text)
             if _needs_body(ctx, backend, parsed):
                 parsed = _fetch_body(ctx, task, backend, prefix, tail, parsed, step)
             if parsed.thought or parsed.carry:
@@ -415,6 +417,23 @@ def _work(ctx, task, retry: retries.Retry | None) -> TaskResult:
         ctx.log.append(task.id, "task.crashed",
                        {"error": f"{type(e).__name__}: {e}"})
         return _final_sweep(ctx, task, "crashed", best_answer, 0)
+
+
+CALL_CUT = ("Your reply reached the output limit before its tool call{tool} was complete. Nothing was written or run. Send a "
+            "smaller call: a short first part of a long text or program now, then add the rest with further calls.")
+CALL_BROKEN = ("The arguments of your tool call{tool} did not arrive whole. Nothing was written or run. Send the call again "
+               "with complete arguments.")
+_CALL_RX = re.compile(r'<action\s+tool="|<code>|"kind"\s*:\s*"(?:action|code)"')
+
+
+def _lost_call(ctx, resp) -> ParsedAction | None:
+    parsed = parse_action(resp.text)
+    if not resp.lost_call and not (parsed.kind == "none" and _was_cut(resp) and _CALL_RX.search(resp.text)):
+        return None
+    tool = f" to {parsed.tool}" if parsed.tool else ""
+    # the same raw text each time, so that a model whose every call is cut is stopped as stuck
+    return ParsedAction("none", raw=f"lost call{tool}",
+                        error=say(ctx, (CALL_BROKEN if resp.lost_call == "broken" else CALL_CUT).format(tool=tool)))
 
 
 def _park(ctx, task, entries, p: TaskPaused) -> TaskResult:

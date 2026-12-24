@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 from ..config import BackendConfig
 from ..kernel.types import ModelResponse, TokenUsage
-from .base import BackendBase, BackendError, Retryable, retry_after
+from .base import CUT, BackendBase, BackendError, Retryable, retry_after
 from .stall import (
     ModelStall,
     StallWatch,
@@ -145,23 +145,26 @@ class OllamaBackend(BackendBase):
         watch.report(TokenUsage(input_tokens=final.get("prompt_eval_count", 0) or 0,
                                 output_tokens=final.get("eval_count", 0) or watch.n))
         text = "".join(parts)
-        if calls and isinstance(calls[0], dict) and not text.strip():
-            fn = calls[0].get("function") or {}
+        cut, lost = final.get("done_reason") in CUT, ""
+        fn = (calls[0].get("function") or {}) if calls and isinstance(calls[0], dict) else {}
+        if fn.get("name"):
+            lost = "cut" if cut else ""
             args = fn.get("arguments") or {}
             if isinstance(args, str):
                 try:
                     args = json.loads(args)
                 except ValueError:
-                    args = {}
-            text = json.dumps({"kind": "action", "tool": fn.get("name", ""), "args": args})
+                    args, lost = {}, lost or "broken"
+            text = json.dumps({"kind": "action", "tool": fn["name"], "args": args})
         else:
-            self._refuse_no_answer(text, tools, final.get("done_reason") == "length")
+            self._refuse_no_answer(text, tools, cut)
         watch.finish()
         return self._response(
             text,
             watch.usage,
             t0,
             {"done_reason": final.get("done_reason")},
+            lost_call=lost,
         )
 
     def available(self) -> bool:
