@@ -37,14 +37,17 @@ def _interpret(args: list[str]) -> None:
     import traceback
 
     os.environ[CHILD_ENV] = "1"
-    for stream in (sys.stdout, sys.stderr):
+    i, utf8 = 0, os.environ.get("PYTHONUTF8") == "1"
+    while i < len(args) and (args[i] in _ACCEPTED or args[i:i + 2] == ["-X", "utf8"]):
+        utf8 = utf8 or args[i] == "-X"
+        i += 2 if args[i] == "-X" else 1
+    speak = {"encoding": "utf-8", "errors": "surrogateescape"} if utf8 else {}
+    for stream, how in ((sys.stdin, speak), (sys.stdout, {**speak, "write_through": True}),
+                        (sys.stderr, {**speak, **({"errors": "backslashreplace"} if utf8 else {}), "write_through": True})):
         try:
-            stream.reconfigure(write_through=True)
+            stream.reconfigure(**how)
         except (AttributeError, ValueError):
             pass
-    i = 0
-    while i < len(args) and args[i] in _ACCEPTED:
-        i += 1
     rest = args[i:]
     try:
         if rest[:1] == ["-c"] and len(rest) > 1:
