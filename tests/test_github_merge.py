@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
 
 import pytest
 
@@ -29,6 +30,9 @@ class FakeGh:
         self.merge_rc = 0
 
     def at(self, cwd):
+        return self
+
+    def named(self, repo):
         return self
 
     def run(self, *args, stdin=None):
@@ -239,3 +243,199 @@ def test_the_checks_watcher_hands_its_result_to_the_merge_step(ctx, gh, monkeypa
                                                                          "conclusion": "success"}]})
     checks.start_watcher(ctx, t.id, f"bucephalus/{t.id}", gh, sleep=lambda s: None).join(5)
     assert seen == [t.id]
+
+
+GREEN = Resp(200, {}, {"total_count": 1, "check_runs": [{"name": "ci", "status": "completed", "conclusion": "success"}]})
+
+
+def with_checks(g, answer=GREEN):
+    api = g.api
+    g.api = lambda path, headers=None: answer if "check-runs" in path else api(path, headers)
+
+
+def fails(g, what, times):
+    left, real = [times], g.run
+
+    def run(*args, stdin=None):
+        if args[:2] == ("pr", what) and left[0]:
+            left[0] -= 1
+            raise subprocess.TimeoutExpired("gh", 120)
+        return real(*args, stdin=stdin)
+    g.run = run
+
+
+def told(ctx):
+    return [json.loads(r[0]).get("text", "") for r in ctx.conn.execute("SELECT detail_json FROM notifications ORDER BY created_at, rowid")]
+
+
+def follow(ctx, t, g):
+    checks.start_watcher(ctx, t.id, f"bucephalus/{t.id}", g, sleep=lambda s: None).join(30)
+
+
+def poll(ctx, g):
+    before = set(threading.enumerate())
+    runner.Poller(ctx, g).step()
+    for th in set(threading.enumerate()) - before:
+        th.join(30)
+
+
+@pytest.mark.parametrize("what", ["view", "ready", "merge"])
+def test_a_timeout_in_the_merge_step_is_told_and_tried_again(ctx, gh, what):
+    t = gtask(ctx)
+    with_checks(gh)
+    fails(gh, what, 1)
+    follow(ctx, t, gh)
+    assert len(gh.merged) == 1 and asked(ctx, t.id) == []
+    assert len([x for x in told(ctx) if "merge step" in x and "retry 1 of" in x]) == 1
+
+
+def test_a_merge_step_that_keeps_failing_becomes_a_question_after_the_retries(ctx, gh):
+    t = gtask(ctx)
+    with_checks(gh)
+    fails(gh, "view", 99)
+    follow(ctx, t, gh)
+    assert gh.merged == []
+    [row] = asked(ctx, t.id)
+    assert json.loads(row[2]) == {"url": URL, "head": HEAD}
+    assert len([x for x in told(ctx) if "merge step" in x]) == ctx.config.limits.max_retries + 1
+    poll(ctx, gh)
+    assert len(asked(ctx, t.id)) == 1
+
+
+def test_a_merge_that_timed_out_but_happened_is_not_made_again(ctx, gh):
+    t = gtask(ctx)
+    with_checks(gh)
+    real = gh.run
+
+    def run(*args, stdin=None):
+        out = real(*args, stdin=stdin)
+        if args[:2] == ("pr", "merge"):
+            gh.view = {**gh.view, "state": "MERGED"}
+            raise subprocess.TimeoutExpired("gh", 120)
+        return out
+
+    gh.run = run
+    follow(ctx, t, gh)
+    assert len(gh.merged) == 1 and asked(ctx, t.id) == [] and ctx.log.has(t.id, "pr.merged")
+
+
+def test_a_merge_step_lost_in_a_restart_is_taken_up_by_the_poller_once_and_told(ctx, gh):
+    t = gtask(ctx)
+    with_checks(gh)
+    poll(ctx, gh)
+    assert len(gh.merged) == 1 and [x for x in told(ctx) if "taken up again" in x]
+    poll(ctx, gh)
+    assert len(gh.merged) == 1 and len([x for x in told(ctx) if "taken up again" in x]) == 1
+    assert ctx.log.count(t.id, "github.checks") == 1
+
+
+@pytest.mark.parametrize("answer", [None, True, False])
+def test_a_person_who_was_asked_is_not_asked_again_after_a_restart(ctx, gh, answer):
+    ctx.config.github.merge = "ask"
+    t = gtask(ctx)
+    with_checks(gh)
+    follow(ctx, t, gh)
+    aid = ctx.conn.execute("SELECT id FROM approvals WHERE task_id=?", (t.id,)).fetchone()[0]
+    if answer is not None:
+        ctx.resolve_approval(aid, answer)
+    poll(ctx, gh)
+    poll(ctx, gh)
+    assert ctx.conn.execute("SELECT COUNT(*) FROM approvals WHERE task_id=?", (t.id,)).fetchone()[0] == 1
+    assert len(gh.merged) == (1 if answer else 0)
+
+
+def test_a_push_that_is_watched_by_one_program_is_not_watched_by_a_second(ctx, gh):
+    t = gtask(ctx)
+    inside, go = threading.Event(), threading.Event()
+    with_checks(gh, Resp(200, {}, {"check_runs": []}))
+
+    def sleep(s):
+        inside.set()
+        go.wait(20)
+        with_checks(gh)
+
+    first = checks.start_watcher(ctx, t.id, f"bucephalus/{t.id}", gh, sleep=sleep)
+    assert inside.wait(20)
+    try:
+        follow(ctx, t, gh)
+        assert checks.look(ctx, gh)[0]["checks"] == "still running"
+        assert gh.merged == []
+    finally:
+        go.set()
+        first.join(30)
+    assert len(gh.merged) == 1 and ctx.log.count(t.id, "github.checks") == 1
+
+
+@pytest.mark.parametrize("state", ["MERGED", "CLOSED"])
+def test_a_pull_request_that_a_person_ended_is_left_alone(ctx, gh, state):
+    t = gtask(ctx)
+    gh.view = {**gh.view, "state": state}
+    poll(ctx, gh)
+    poll(ctx, gh)
+    assert gh.merged == [] and asked(ctx, t.id) == [] and told(ctx) == []
+    assert len([c for c in gh.calls if c[:2] == ("pr", "view")]) == 1
+
+
+def test_a_push_made_while_merging_was_off_is_not_merged_after_the_setting_changed(ctx, gh):
+    ctx.config.github.merge = "never"
+    gtask(ctx)
+    poll(ctx, gh)
+    ctx.config.github.merge = "when-green"
+    with_checks(gh)
+    poll(ctx, gh)
+    assert gh.merged == [] and gh.calls == []
+
+
+def test_github_run_decides_the_merge_when_the_checks_have_ended(ctx, gh):
+    t = gtask(ctx)
+    with_checks(gh, Resp(200, {}, {"check_runs": [{"name": "ci", "status": "in_progress"}]}))
+    [r] = checks.look(ctx, gh)
+    assert r["checks"] == "still running" and "github poll" in r["next"] and gh.merged == []
+    with_checks(gh)
+    assert checks.look(ctx, gh) == [{"task_id": t.id, "merged": URL}] and checks.look(ctx, gh) == []
+
+
+def with_base(ctx, base="main"):
+    t = gtask(ctx)
+    ctx.log.append(t.id, "pr.opened", {"url": URL, "branch": f"bucephalus/{t.id}", "base": base, "head": HEAD})
+    return t
+
+
+def test_a_pull_request_on_its_own_target_branch_is_merged(ctx, gh):
+    t = with_base(ctx)
+    gh.view["baseRefName"] = "main"
+    assert merge.after_checks(ctx, t.id, gh) == {"merged": URL}
+
+
+def test_a_changed_target_branch_is_asked_about_by_name_and_merged_only_there(ctx, gh):
+    t = with_base(ctx)
+    gh.view["baseRefName"] = "production"
+    out = merge.after_checks(ctx, t.id, gh)
+    assert gh.merged == [] and any("production" in b and "main" in b for b in out["blocks"])
+    [p] = ctx.pending_approvals(t.id)
+    assert "into production" in p["preview"]
+    ctx.resolve_approval(out["approval_id"], True)
+    gh.view["baseRefName"] = "release"
+    assert "release" in runner.run_pending(ctx, gh)[-1]["merge_refused"] and gh.merged == []
+
+
+def test_an_approved_merge_into_the_named_branch_is_made(ctx, gh):
+    t = with_base(ctx)
+    gh.view["baseRefName"] = "production"
+    ctx.resolve_approval(merge.after_checks(ctx, t.id, gh)["approval_id"], True)
+    assert runner.run_pending(ctx, gh)[-1]["merged"] == URL
+
+
+def test_a_target_branch_that_changes_after_the_check_is_not_merged_by_itself(ctx, gh):
+    t = with_base(ctx)
+    gh.view["baseRefName"] = "main"
+    real = gh.api
+
+    def api(path, headers=None):
+        if path.endswith("/permission"):
+            gh.view = {**gh.view, "baseRefName": "production"}
+        return real(path, headers)
+
+    gh.api = api
+    out = merge.after_checks(ctx, t.id, gh)
+    assert gh.merged == [] and "production" in out["blocks"][0]

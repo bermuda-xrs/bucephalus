@@ -379,7 +379,7 @@ def test_a_workflow_run_from_the_repo_itself_reenters(opened):
     assert intake.handle(ctx, gh, "workflow_run", "w1", failed_run(ctx, tid))["action"] == "reopened"
 
 
-@pytest.mark.parametrize("status", ["failed", "halted", "running"])
+@pytest.mark.parametrize("status", ["failed", "halted"])
 def test_a_task_that_did_not_finish_is_not_revived(opened, status):
     ctx, tid, gh = opened
     ctx.conn.execute("UPDATE tasks SET status=? WHERE id=?", (status, tid))
@@ -388,6 +388,17 @@ def test_a_task_that_did_not_finish_is_not_revived(opened, status):
     assert out["action"] == "dropped" and status in out["why"]
     assert load_task(ctx.conn, tid).status.value == status and "github.repair" not in types(ctx, tid)
     assert any(status in n for n in notes(ctx, tid))
+
+
+def test_a_comment_for_a_task_whose_program_ended_is_kept_until_the_task_ran_again(opened):
+    ctx, tid, gh = opened
+    ctx.conn.execute("UPDATE tasks SET status='running' WHERE id=?", (tid,))
+    ctx.conn.commit()
+    assert intake.handle(ctx, gh, "pull_request_review_comment", "r1", review(tid))["action"] == "kept"
+    assert intake.start_kept(ctx, gh) == []
+    assert load_task(ctx.conn, tid).status.value == "running" and "github.repair" not in types(ctx, tid)
+    ctx.conn.execute("UPDATE tasks SET status='done' WHERE id=?", (tid,))
+    assert intake.start_kept(ctx, gh)[0]["action"] == "reopened"
 
 
 def test_a_done_task_without_a_pull_request_is_not_reopened(gh_ctx, monkeypatch):

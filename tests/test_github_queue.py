@@ -341,3 +341,49 @@ def test_a_comment_for_a_task_that_a_correction_replaced_is_dropped_and_told(ope
     set_status(ctx.conn, ctx.log, load_task(ctx.conn, tid), TaskStatus.PAUSED, "superseded by steer")
     out = intake.handle(ctx, gh, "pull_request_review_comment", "r1", review(tid))
     assert out["action"] == "dropped" and "correct" in out["why"]
+
+
+def left_running(ctx, n=1):
+    made, gh = start(ctx, n)
+    for m in made:
+        ctx.conn.execute("UPDATE tasks SET status='running' WHERE id=?", (m["task_id"],))
+    ctx.conn.commit()
+    return [m["task_id"] for m in made], gh
+
+
+def test_a_task_that_ran_when_the_program_stopped_is_taken_up_again_once(gh_ctx):
+    [tid], gh = left_running(gh_ctx)
+    gh_ctx.backends["cloud"].queue(FINAL)
+    with task_lock(gh_ctx, tid):
+        assert runner.run_pending(gh_ctx, gh) == [] and status(gh_ctx, tid) == "running", "another program still runs it"
+        assert told(gh_ctx) == []
+    [out] = runner.run_pending(gh_ctx, gh)
+    assert out["task_id"] == tid and status(gh_ctx, tid) == "done"
+    assert [t for t in told(gh_ctx) if "retry 1 of" in t and "program stopped" in t]
+    assert runner.run_pending(gh_ctx, gh) == []
+
+
+def test_a_left_task_that_the_other_program_ends_meanwhile_is_not_run_again(gh_ctx, monkeypatch):
+    from agent.execute import loop
+
+    [tid], gh = left_running(gh_ctx)
+    real = loop.run_task
+
+    def late(ctx, t, **k):
+        ctx.conn.execute("UPDATE tasks SET status='failed' WHERE id=?", (t,))
+        return real(ctx, t, **k)
+
+    monkeypatch.setattr(loop, "run_task", late)
+    assert runner.run_pending(gh_ctx, gh) == [] and status(gh_ctx, tid) == "failed" and told(gh_ctx) == []
+
+
+@pytest.mark.parametrize("mode", ["auto", "plan"])
+def test_a_left_task_without_retries_ends_and_the_user_is_told(gh_ctx, mode):
+    [tid], gh = left_running(gh_ctx)
+    gh_ctx.config.github.mode = mode
+    gh_ctx.config.limits.max_retries = 0
+    with task_lock(gh_ctx, tid):
+        assert runner.run_pending(gh_ctx, gh) == [] and status(gh_ctx, tid) == "running"
+    runner.run_pending(gh_ctx, gh)
+    assert status(gh_ctx, tid) == "failed" and any("limits.max_retries" in t for t in told(gh_ctx))
+    assert runner.run_pending(gh_ctx, gh, hurry=True) == []
