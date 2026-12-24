@@ -21,6 +21,9 @@ on:
       - "runs/**"
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     strategy:
@@ -31,14 +34,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - &checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           # The whole history: test_handover_is_current checks that the commit
           # docs/HANDOVER.md was verified against is an ancestor of HEAD, and a
           # depth-1 clone holds no commit but HEAD.
           fetch-depth: 0
+          persist-credentials: false
       - &python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         with:
           python-version: "3.11"
       - &install
