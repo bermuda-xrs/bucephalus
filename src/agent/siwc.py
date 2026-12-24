@@ -87,7 +87,7 @@ class _Server(ThreadingHTTPServer):
 class Listener:
     def __init__(self, state: str):
         self.state, self.result, self.error, self.refused = state, None, None, 0
-        self.done, self.answering = threading.Event(), threading.Lock()
+        self.done, self.closed, self.answering = threading.Event(), threading.Event(), threading.Lock()
         me = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -132,7 +132,7 @@ class Listener:
         return self
 
     def _serve(self):
-        while not self.done.is_set():
+        while not self.closed.is_set():
             self.server.handle_request()
 
     def wait(self, timeout: float) -> dict:
@@ -144,6 +144,7 @@ class Listener:
         return self.result
 
     def __exit__(self, *a):
+        self.closed.set()
         self.done.set()
         self._t.join(2)
         self.server.server_close()

@@ -43,11 +43,8 @@ def test_d10_the_user_facing_stop_goes_through_kill_tree():
     assert "Stop-Process -Id ([int]$running)" not in ps1
 
 
-def test_d3_the_robots_fetch_is_bounded():
+def test_d3_the_robots_fetch_is_bounded(monkeypatch):
     import agent.net.politeness as pol
-
-    src = (ROOT / "src" / "agent" / "net" / "politeness.py").read_text(encoding="utf-8")
-    assert "httpx.stream(" in src and "ROBOTS_MAX_BYTES" in src
 
     read = []
 
@@ -66,15 +63,11 @@ def test_d3_the_robots_fetch_is_bounded():
             return False
 
     pol.reset()
-    orig = pol.httpx.stream
-    pol.httpx.stream = lambda *a, **k: _R()
-    try:
-        pol._robots_for("https://example.test/page")  # noqa: SLF001
-    finally:
-        pol.httpx.stream = orig
-        pol.reset()
+    monkeypatch.setattr(pol.httpx.Client, "stream", lambda *a, **k: _R())
+    pol._robots_for("https://example.test/page")  # noqa: SLF001
+    pol.reset()
     megabytes = sum(read)
-    assert megabytes <= 2, f"read {megabytes} MB of robots.txt before stopping"
+    assert 1 <= megabytes <= 2, f"read {megabytes} MB of robots.txt before stopping"
 
 
 def test_d7_the_run_sheet_shows_what_was_never_scored():
