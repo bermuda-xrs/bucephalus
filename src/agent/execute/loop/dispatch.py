@@ -7,6 +7,7 @@ from ... import plan_limit
 from ...kernel.asks import answers, consume
 from ...kernel.events import sha256_hex
 from ...kernel.receipts import execute_once, idempotency_key, run_epoch
+from ...kernel.tasks import charge
 from ...kernel.types import GateDecision, Taint, join_taint
 from ...ledger.artifacts import project, write_artifact
 from ...ledger.entries import LedgerEntry
@@ -150,6 +151,14 @@ def _file_bytes(ctx, args: dict):
         return None
 
 
+def _time_left(ctx, task, tool_name: str, args: dict) -> dict:
+    if tool_name not in ("run_code", "run_command"):
+        return args
+    charge(ctx.conn, ctx.log, task)
+    asked = int(args.get("timeout_s", 30 if tool_name == "run_code" else 60))
+    return {**args, "timeout_s": max(1, min(asked, int(task.budget.remaining_seconds())))}
+
+
 def _perform(ctx, task, tool, tool_name: str, args: dict, step: int, approval: str | None = None) -> LedgerEntry:
     key = idempotency_key(task.id, approval or step + run_epoch(ctx.conn, task.id), tool_name, args)
     intent = {"tool": tool_name, "step": step, "key": key,
@@ -161,16 +170,16 @@ def _perform(ctx, task, tool, tool_name: str, args: dict, step: int, approval: s
     t0 = time.time()
     before = _file_bytes(ctx, args) if tool_name in WRITERS else None
     try:
+        limited = _time_left(ctx, task, tool_name, args)
         if tool_name == "run_code":
             from ..codeact import run_code_action
 
-            result = run_code_action(
-                ctx, task, args.get("code", ""),
-                timeout_s=int(args.get("timeout_s", 30)), step=step,
-            )
+            result = execute_once(
+                ctx.conn, key, tool_name, args,
+                lambda: run_code_action(ctx, task, args.get("code", ""), timeout_s=limited["timeout_s"], step=step))
         elif tool.side_effecting:
             result = execute_once(
-                ctx.conn, key, tool_name, args, lambda: tool.fn(ctx, task, **args)
+                ctx.conn, key, tool_name, args, lambda: tool.fn(ctx, task, **limited)
             )
         else:
             result = tool.fn(ctx, task, **args)
@@ -248,6 +257,7 @@ def _touched_record(touched: dict | None) -> dict:
 
 def _adjudicate(ctx, task, tool, args, decision: GateDecision, step: int, plan,
                 park: bool = True) -> GateDecision:
+    from ...plan.deviation import running_step
     from ...plan.review import ReviewRequest, auto_review, tier_of
 
     arg_taint = call_taint(tool, rate_args(ctx, task, tool, args))
@@ -272,7 +282,7 @@ def _adjudicate(ctx, task, tool, args, decision: GateDecision, step: int, plan,
             args=args,
             arg_taint=arg_taint,
             compact_transcript=ctx.compact_transcript(task.id),
-            plan_step=plan.steps[0] if plan and plan.steps else None,
+            plan_step=running_step(ctx, task, plan, tool.name, args),
             artifact_scope=list(task.contract.artifact_scope),
         )
         d = auto_review(ctx, req, task=task)

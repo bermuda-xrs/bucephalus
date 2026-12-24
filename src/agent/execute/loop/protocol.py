@@ -22,9 +22,10 @@ class ParsedAction:
     carry: str = ""
 
 
-_ACTION_RX = re.compile(r"<action\s+tool=\"([\w.]+)\"\s*>(.*?)</action>", re.S)
-_CODE_RX = re.compile(r"<code>(.*?)</code>", re.S)
-_FINAL_RX = re.compile(r"<final>(.*?)</final>", re.S)
+_OPEN_RX = re.compile(r"<action\s+tool=\"([\w.]+)\"\s*>|<(code|final)>|\{\s*\"(?:kind|thought|carry|tool|args|code|answer)\"\s*:")
+_CLOSE_RX = re.compile(r"\s*</action>")
+_SPACE_RX = re.compile(r"\s*")
+_LINE_END_RX = re.compile(r"[ \t]*\r?\n")
 
 ACTION_SCHEMA = {
     "type": "object",
@@ -72,7 +73,7 @@ def _parse_json_action(text: str) -> ParsedAction | None:
         return None
     try:
         obj = json.loads(s)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         return None
     if not isinstance(obj, dict) or "kind" not in obj:
         return None
@@ -88,10 +89,73 @@ def _parse_json_action(text: str) -> ParsedAction | None:
         args = obj.get("args") or {}
         if not tool:
             return ParsedAction("none", raw=s, error="action object has no 'tool'")
+        if not isinstance(tool, str):
+            return ParsedAction("none", raw=s, error="'tool' must be the name of one tool, as text")
         if not isinstance(args, dict):
             return ParsedAction("none", raw=s, error="'args' must be an object")
         return ParsedAction("action", tool=tool, args=args, raw=s, **extra)
     return None
+
+
+def _json_end(text: str, at: int) -> int:
+    try:
+        return json.JSONDecoder().raw_decode(text, at)[1]
+    except (ValueError, RecursionError):
+        return -1
+
+
+def _outer_blocks(text: str):
+    # a tag inside another block is that block's text: a file about this format must not end the task
+    last = {tag: text.rfind(tag) for tag in ("</action>", "</code>", "</final>")}
+    at = 0
+    while m := _OPEN_RX.search(text, at):
+        tool, tag, at = m.group(1), m.group(2), m.end()
+        if tag == "final":
+            if last["</final>"] < at:
+                continue
+            yield "final", "", text[at:text.find("</final>", at)]
+            return
+        if tag == "code":
+            if last["</code>"] >= at:
+                yield "code", "", text[at:text.find("</code>", at)]
+                at = last["</code>"] + len("</code>")
+            elif _LINE_END_RX.match(text, at):
+                return
+        elif tool:
+            start = _SPACE_RX.match(text, at).end()
+            end = _json_end(text, start) if text[start:start + 1] == "{" else -1
+            if end >= 0:
+                close = _CLOSE_RX.match(text, end)
+                if close:
+                    yield "action", tool, text[start:end]
+                at = close.end() if close else end
+            elif last["</action>"] >= at:
+                yield "action", tool, text[at:text.find("</action>", at)]
+                at = last["</action>"] + len("</action>")
+            elif text[start:start + 1] == "{":
+                return
+        else:
+            at = _json_end(text, m.start())
+            if at < 0:
+                return
+
+
+def _parsed_block(kind: str, tool: str, body: str) -> ParsedAction:
+    if kind == "code":
+        return ParsedAction("code", args={"code": body}, raw=body)
+    body = body.strip()
+    if kind == "final":
+        try:
+            return ParsedAction("final", payload=json.loads(body), raw=body)
+        except (json.JSONDecodeError, RecursionError):
+            return ParsedAction("final", payload={"answer": body}, raw=body)
+    try:
+        args = json.loads(body) if body else {}
+    except (json.JSONDecodeError, RecursionError) as e:
+        return ParsedAction("none", raw=body, error=f"action body was not valid JSON: {e}")
+    if not isinstance(args, dict):
+        return ParsedAction("none", raw=body, error="action body must be a JSON object")
+    return ParsedAction("action", tool=tool, args=args, raw=body)
 
 
 def parse_action(text: str) -> ParsedAction:
@@ -99,30 +163,15 @@ def parse_action(text: str) -> ParsedAction:
     if parsed is not None:
         return parsed
 
-    m = _FINAL_RX.search(text)
-    if m:
-        body = m.group(1).strip()
-        try:
-            return ParsedAction("final", payload=json.loads(body), raw=body)
-        except json.JSONDecodeError:
-            return ParsedAction("final", payload={"answer": body}, raw=body)
-
-    m = _ACTION_RX.search(text)
-    if m:
-        tool, body = m.group(1), m.group(2).strip()
-        try:
-            args = json.loads(body) if body else {}
-        except json.JSONDecodeError as e:
-            return ParsedAction(
-                "none", raw=body, error=f"action body was not valid JSON: {e}"
-            )
-        if not isinstance(args, dict):
-            return ParsedAction("none", raw=body, error="action body must be a JSON object")
-        return ParsedAction("action", tool=tool, args=args, raw=body)
-
-    m = _CODE_RX.search(text)
-    if m:
-        return ParsedAction("code", args={"code": m.group(1)}, raw=m.group(1))
+    found: dict[str, ParsedAction] = {}
+    for kind, tool, body in _outer_blocks(text):
+        if kind not in found:
+            found[kind] = _parsed_block(kind, tool, body)
+        if kind == "final":
+            break
+    for kind in ("final", "action", "code"):
+        if kind in found:
+            return found[kind]
 
     return ParsedAction(
         "none",
@@ -179,13 +228,49 @@ def _needs_body(ctx, backend, parsed) -> bool:
     return parsed.kind == "action" and parsed.tool in LONG_ARGS and LONG_ARGS[parsed.tool] not in parsed.args
 
 
-def _fenced(text: str) -> str:
-    m = re.search(r"```[^\n]*\n(.*?)```", text, re.S)
-    if m:
-        return m.group(1)
-    if "```" in text:
-        return text.split("```", 1)[1].split(chr(10), 1)[-1]
-    return text
+_FENCE_LINE = re.compile(r"[ \t]*(`{3,})[ \t]*([^`\n]*)$")
+_FENCE_OPEN = re.compile(r"(?:^[ \t]*(`{3,})[^`\n]*|(`{3,})[\w+#.-]*[ \t]*)\n", re.M)
+PROSE = (".md", ".markdown", ".mdx", ".rst", ".txt")
+
+
+def _fenced(text: str, path: str = "") -> str:
+    m = _FENCE_OPEN.search(text)
+    if not m:
+        return text.strip().strip("`") if text.strip().startswith("```") else text
+    ticks = len(m.group(1) or m.group(2))
+    lines, open_, bare = text[m.end():].splitlines(keepends=True), [ticks], []
+    for i, line in enumerate(lines):
+        f = _FENCE_LINE.match(line.rstrip())
+        if not f:
+            continue
+        if f.group(2):
+            open_.append(len(f.group(1)))
+        elif len(f.group(1)) >= open_[-1]:
+            bare.append(i)
+            open_.pop()
+            if not open_:
+                break
+    end = bare[-1] if bare and not open_ else None
+    tail = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].strip()), -1)
+    f = _FENCE_LINE.match(lines[tail].rstrip()) if tail >= 0 else None
+    if f and not f.group(2) and len(f.group(1)) >= ticks and (end is None or path.lower().endswith(PROSE)):
+        end = tail  # a document may hold bare fences of its own, and nothing but the body was asked for
+    if end is not None:
+        return "".join(lines[:end])
+    if not bare:
+        for i, line in enumerate(lines):
+            if line.rstrip().endswith("```"):
+                return "".join(lines[:i]) + line.rstrip()[:-3]
+    return "".join(lines)
+
+
+def _was_cut(resp) -> bool:
+    return any(resp.raw.get(k) in ("length", "max_tokens", "max_output_tokens", "model_context_window_exceeded")
+               for k in ("stop_reason", "finish_reason", "done_reason"))
+
+
+BODY_CUT = ("The reply that held {what} reached the output limit before it was complete. Nothing was written or run. "
+            "Send it again in smaller parts: a short first part now, then add the rest with further calls.")
 
 
 def _fetch_body(ctx, task, backend, prefix: str, tail: str, parsed, step: int):
@@ -196,7 +281,11 @@ def _fetch_body(ctx, task, backend, prefix: str, tail: str, parsed, step: int):
     resp = ctx.call_model(task, backend, "action_body", prefix=prefix,
                           tail=tail + chr(10) + chr(10) + say(ctx, BODY_NOTE.format(what=what)), tools=None,
                           max_tokens=backend.default_max_tokens(), temperature=0.0, schema=None)
-    body = _fenced(resp.text)
+    if _was_cut(resp):
+        ctx.log.append(task.id, "action.body_fetched", {"step": step, "tool": tool, "chars": len(resp.text), "cut": True})
+        return ParsedAction("none", raw=parsed.raw, error=say(ctx, BODY_CUT.format(what=what)),
+                            thought=parsed.thought, carry=parsed.carry)
+    body = _fenced(resp.text, str(parsed.args.get("path", "")))
     ctx.log.append(task.id, "action.body_fetched", {"step": step, "tool": tool, "chars": len(body)})
     return ParsedAction(parsed.kind, tool=parsed.tool, args={**parsed.args, arg: body}, raw=parsed.raw,
                         thought=parsed.thought, carry=parsed.carry)

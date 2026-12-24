@@ -271,7 +271,7 @@ class TelegramBot:
             self._ask(task_id, result.approval_id)
             return {"action": "parked", "approval_id": result.approval_id}
         if chat is not None:
-            self.tx.send_message(chat, f"{task_id} {result.status}\n\n{result.answer or ''}")
+            self.tx.send_message(chat, f"{task_id} {result.status}\n\n{result.answer or (result.reason if result.status == 'already_done' else '')}")
         return {"action": "finished", "status": result.status}
 
     def _ask(self, task_id: str, approval_id: str) -> None:

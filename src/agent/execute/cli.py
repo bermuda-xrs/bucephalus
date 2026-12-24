@@ -7,7 +7,7 @@ from pathlib import Path
 from ..kernel.tasks import create_task
 from ..kernel.types import Budget, TaskContract
 from ..plan.planner import approve_plan, draft_plan
-from .loop import run_task
+from .loop import is_done, run_task
 
 
 def cmd_say(ctx, args, console) -> int:
@@ -140,7 +140,7 @@ def cmd_exec(ctx, args, console) -> int:
         if result.status == "paused":
             return done("paused", EXIT_PARKED, approval_id=result.approval_id, reason=result.reason,
                         next=f"bucephalus approvals --decide {result.approval_id} --yes && bucephalus run {task.id}")
-        ok = result.status.startswith("done")
+        ok = is_done(result.status)
         return done(result.status, 0 if ok else 2, result.answer, steps=result.steps)
     except Exception as e:  # noqa: BLE001
         if task is None:

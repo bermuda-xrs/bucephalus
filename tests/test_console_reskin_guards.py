@@ -21,7 +21,7 @@ PINNED_CALLS = {
     ("GET", "/policy"), ("GET", "/skills"), ("GET", "/skills/{}"), ("GET", "/suites"), ("GET", "/suites/{}"),
     ("GET", "/tasks"), ("GET", "/tasks/{}"), ("GET", "/tasks/{}/call"), ("GET", "/tasks/{}/calls"),
     ("GET", "/tasks/{}/checkpoints"), ("GET", "/tasks/{}/diff"), ("GET", "/tasks/{}/files"),
-    ("GET", "/tasks/{}/plan"), ("GET", "/tasks/{}/stream"), ("GET", "/tasks/{}/trace"), ("GET", "/theme"),
+    ("GET", "/tasks/{}/plan"), ("GET", "/stream"), ("GET", "/tasks/{}/trace"), ("GET", "/theme"),
     ("PATCH", "/conversations/{}"), ("POST", "/approvals/{}"), ("POST", "/conversations"),
     ("POST", "/conversations/{}/messages"), ("POST", "/memory/accept"), ("POST", "/memory/forget"),
     ("POST", "/models/run"), ("POST", "/models/select"), ("POST", "/schedules"), ("POST", "/settings/long_files"),

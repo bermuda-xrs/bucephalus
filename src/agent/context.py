@@ -193,19 +193,25 @@ class AgentContext:
         return self._memory_frozen[task_id]
 
     def _snapshot_memory(self, task_id: str) -> dict:
-        from .memory.store import INTACT, check_fingerprint, tier1_snapshot
+        from .memory.store import INTACT, read_settled, tier1_snapshot
+        from .runlock import RunLockBusy
 
         isolated = bool(self.config.isolate_retrieval)
-        state = check_fingerprint(self.memory)
+        try:
+            state, texts = read_settled(self.memory)
+        except (RunLockBusy, OSError) as e:
+            self.log.append(task_id, "memory.busy",
+                            {"why": str(e), "action": "memory was not read; task continues without persistent memory"})
+            return tier1_snapshot(self.memory, isolated=True)
         if state != INTACT:
             self.log.append(task_id, "memory.tampered",
                             {"state": state,
                              "recorded_present": (self.memory.root / ".fingerprint").exists(),
-                             "current": self.memory.fingerprint(),
+                             "current": self.memory.fingerprint(texts),
                              "action": "tier 1 refused; task continues "
                                        "without persistent memory"})
             isolated = True
-        return tier1_snapshot(self.memory, isolated=isolated)
+        return tier1_snapshot(self.memory, isolated, texts)
 
     def rotate_session(self, task_id: str, seed_artifact: str | None,
                        detail: dict, keep: dict | None = None) -> dict:
@@ -306,6 +312,9 @@ class AgentContext:
                            Taint(taint), r.get("paths", ()), r.get("failed_paths", ()))
             for r in receipts.values():
                 tracker.trust_named(r.get("paths", ()))
+            if not self.config.grader_held_out:
+                for e in self.log.events(task_id, "verify.failed"):
+                    tracker.observe(str(e["payload"].get("detail", "")), Taint.UNTRUSTED)
             self._taint[task_id] = tracker
         return self._taint[task_id]
 
@@ -503,7 +512,11 @@ class AgentContext:
 
         from .kernel.asks import ask
 
-        return ask(self.conn, task.id, tool.name, args, preview or render_preview(tool, args), reason, step=step)
+        preview = preview or render_preview(tool, args)
+        same = self.conn.execute("SELECT id FROM approvals WHERE task_id=? AND tool=? AND args_json=? AND preview=? AND reason=? "
+                                 "AND status='pending' AND asker='model'",
+                                 (task.id, tool.name, json.dumps(args, default=str), preview, reason)).fetchone()
+        return same[0] if same else ask(self.conn, task.id, tool.name, args, preview, reason, step=step)
 
     def pending_approvals(self, task_id: str | None = None) -> list[dict]:
         q = """SELECT id, task_id, step_id, tool, preview, reason, created_at

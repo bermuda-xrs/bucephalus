@@ -4,20 +4,20 @@ import json
 import threading
 import time
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from ... import retries
 from ...assure.monitor import flags as monitor_flags
 from ...cost import spend_view, spent_usd
-from ...execute.loop import run_task
+from ...execute.loop import not_started, run_task
 from ...github.pr import pr_state
 from ...kernel.tasks import create_task, set_status
 from ...kernel.types import Budget, TaskContract, TaskStatus
 from ...plan.board import is_board
 from ...plan.planner import approve_plan, draft_plan, load_plan, reject_plan
-from ..events import stream_events
+from ..events import stream_events, stream_many
 from .shared import _runs, _runs_lock, task_or_404
 
 
@@ -98,6 +98,8 @@ def register(app: FastAPI, ctx) -> None:
             "task_id": task.id,
             "status": task.status.value,
             "goal": task.contract.goal,
+            "scope": task.contract.artifact_scope,
+            "created_at": ctx.conn.execute("SELECT created_at FROM tasks WHERE id=?", (task_id,)).fetchone()[0],
             "budget": json.loads(task.budget.model_dump_json()),
             **spend_view(ctx.conn, task.id),
             "current_step": step,
@@ -119,6 +121,15 @@ def register(app: FastAPI, ctx) -> None:
             stream_events(ctx, task_id, since_seq=since, live=True),
             media_type="text/event-stream",
         )
+
+    @app.get("/stream")
+    def stream_tasks(task: list[str] = Query()) -> StreamingResponse:
+        since = {}
+        for one in task:
+            task_id, _, seq = one.partition(":")
+            task_or_404(ctx, task_id)
+            since[task_id] = int(seq) if seq.isdecimal() else -1
+        return StreamingResponse(stream_many(ctx, since), media_type="text/event-stream")
 
     @app.post("/tasks/{task_id}/plan")
     def post_plan(task_id: str) -> dict:
@@ -142,6 +153,9 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(409, "autonomy.plan_required: approve a plan first")
         with _runs_lock:
             running = task_id in _runs and _runs[task_id].is_alive()
+        refused = None if running else not_started(ctx, task)
+        if refused is not None:
+            raise HTTPException(409, refused.reason)
         again = None if running else retries.failed_before(ctx, task, is_board(ctx, task_id))
         if again is not None and again.n > again.limit:
             raise HTTPException(409, f"This task already used its {again.limit} retries. Raise limits.max_retries to allow more.")
@@ -191,6 +205,8 @@ def register(app: FastAPI, ctx) -> None:
     @app.post("/tasks/{task_id}/pause")
     def post_pause(task_id: str) -> dict:
         task = task_or_404(ctx, task_id)
+        if task.status == TaskStatus.DONE:
+            raise HTTPException(409, "This task is finished, so there is nothing to pause.")
         set_status(ctx.conn, ctx.log, task, TaskStatus.PAUSED, "human requested")
         return {"task_id": task_id, "status": "paused"}
 

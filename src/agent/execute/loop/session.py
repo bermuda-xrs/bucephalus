@@ -122,6 +122,11 @@ def _checkpoint(ctx, task, step: int, entries: list[LedgerEntry]) -> None:
 
 
 _MAX_LISTED = 100
+RESUMED = "This task was resumed."
+
+
+def _is_plan(kind: str, content: str) -> bool:
+    return kind == "note" and content.startswith("Approved plan:")
 
 
 def _restore_park_seed(ctx, task, fresh: list[LedgerEntry]) -> list[LedgerEntry]:
@@ -136,9 +141,14 @@ def _restore_park_seed(ctx, task, fresh: list[LedgerEntry]) -> list[LedgerEntry]
                 f"park seed for {task.id} does not match the hash on its chain; "
                 "refusing to show the model a tail nobody can vouch for")
         already = {e.content for e in fresh}
+        planned = any(_is_plan(e.kind, e.content) for e in fresh)
+        history = next((e for e in fresh if e.label == "conversation"), None)
         tracker = ctx.taint_tracker(task.id)
         for d in json.loads(art["content"]):
-            if d["kind"] == "note" and d["content"] in already:
+            if d["kind"] == "note" and (d["content"] in already or d["content"].startswith(RESUMED)
+                                        or planned and _is_plan(d["kind"], d["content"])):
+                continue
+            if history is not None and d.get("label") == "conversation" and d.get("artifact_id") == history.artifact_id:
                 continue
             e = LedgerEntry(kind=d["kind"], content=d["content"],
                             artifact_id=d.get("artifact_id"), taint=Taint(d["taint"]),
@@ -159,7 +169,7 @@ def _restore_park_seed(ctx, task, fresh: list[LedgerEntry]) -> list[LedgerEntry]
         more = (f"\n  ({len(ids) - len(shown)} earlier not listed)"
                 if len(ids) > len(shown) else "")
         out.append(LedgerEntry.note(
-            f"This task was resumed. It made {len(ids)} observation(s) before; "
+            f"{RESUMED} It made {len(ids)} observation(s) before; "
             "each can be read back with expand(id):\n"
             + "\n".join(f"  {aid}  {tool or '?'}" for aid, tool in shown) + more))
     if seed is not None or shown:

@@ -73,7 +73,7 @@ MEMORY_WRITE = ToolSpec(
 
 
 def tool_memory_consolidate(ctx, task, tier: str = "memory") -> dict:
-    from ...memory.store import MemoryChangedOutside, MemoryStore
+    from ...memory.store import MemoryChangedOutside, MemoryStore, MemoryTooLarge
     from ...runlock import RunLockBusy
 
     if tier not in MemoryStore.FILES:
@@ -83,7 +83,7 @@ def tool_memory_consolidate(ctx, task, tier: str = "memory") -> dict:
                                       "measurement runs"}
     try:
         out = ctx.memory.consolidate(tier)
-    except (MemoryChangedOutside, RunLockBusy) as e:
+    except (MemoryChangedOutside, MemoryTooLarge, RunLockBusy) as e:
         return {"ok": False, "error": str(e)}
     from ...kernel.search import sync_memory
 

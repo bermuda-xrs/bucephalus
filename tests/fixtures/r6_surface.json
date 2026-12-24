@@ -2595,6 +2595,15 @@
    [
     "GET"
    ],
+   "/stream",
+   null,
+   "stream_tasks",
+   true
+  ],
+  [
+   [
+    "GET"
+   ],
    "/suites",
    null,
    "list_suites",

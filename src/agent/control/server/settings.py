@@ -66,9 +66,12 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.post("/memory/accept")
     def post_memory_accept() -> dict:
+        from ...kernel.search import sync_memory
         from ..panels import accept_memory
 
-        return accept_memory(ctx)
+        out = accept_memory(ctx)
+        sync_memory(ctx.conn, ctx.memory)
+        return out
 
     def _local(body: ModelIn):
         from ...models import local
@@ -197,11 +200,13 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.post("/memory/forget")
     def post_memory_forget(body: Forget) -> dict:
+        from ...kernel.search import sync_memory
         from ...memory.store import check_fingerprint, forget
 
         if not body.text.strip():
             raise HTTPException(400, "say what to forget")
         removed = forget(ctx.memory, body.text)
+        sync_memory(ctx.conn, ctx.memory)
         return {"removed": removed, "blessing": check_fingerprint(ctx.memory)}
 
     @app.get("/mcp")

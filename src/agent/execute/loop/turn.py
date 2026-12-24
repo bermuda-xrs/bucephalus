@@ -11,7 +11,7 @@ from ...models.base import PlanLimit
 from ...kernel.events import canonical, sha256_hex
 from ...kernel.integrity import IntegrityError, checkpoint, resume
 from ...models.ollama import ModelStall
-from ...kernel.tasks import load_task, set_status, spend
+from ...kernel.tasks import charge, load_task, set_status
 from ...kernel.types import Taint, TaskStatus
 from ...ledger.compact import enforce_ceiling
 from ...ledger.entries import LedgerEntry, render_tail, sum_tokens
@@ -28,7 +28,7 @@ from .checks import (EVALUATOR_RETURN, MAX_PAGE_HOLDS, MAX_STOP_BLOCKS, MAX_VERI
 from .dispatch import _changes_something, _release_decided, execute_action
 from .notes import (STUCK_HALT, _any_change_since, _changed_since, _error_of, _last_receipt_seq, _stuck_patterns,
                     _update_carry, _update_progress, _warn_if_stuck, _with_checklist)
-from .outcome import TaskPaused, TaskResult, _final_sweep, _verify, finish
+from .outcome import TaskPaused, TaskResult, _final_sweep, _verify, finish, is_done, not_started
 from .protocol import _canonical, _envelope, _fetch_body, _needs_body, _tool_list, parse_action
 from .session import _checkpoint, _restore_park_seed, _session_boundary, _write_park_seed
 
@@ -46,6 +46,8 @@ def run_task(ctx, task_id: str) -> TaskResult:
 
     with task_lock(ctx, task_id):
         task, board = load_task(ctx.conn, task_id), is_board(ctx, task_id)
+        if (refused := not_started(ctx, task)) is not None:
+            return refused
         retry = retries.failed_before(ctx, task, board)
         if retry is not None and not retries.begin(ctx, task, retry):
             return TaskResult(task_id, "retry_limit", reason=retries.shown(ctx, task_id)[-1])
@@ -65,36 +67,26 @@ def open_run(ctx, task) -> None:
 
 def _run_task(ctx, task_id: str, retry: retries.Retry | None = None) -> TaskResult:
     task = load_task(ctx.conn, task_id)
-    open_run(ctx, task)
-    _check_window(ctx, task)
-
-    stable = ctx.config.mechanisms.prefix_stability
-    guard = PrefixGuard() if stable else None
+    task.charged_to = time.time()
     try:
-        skills = ctx.freeze_skills(task)
-    except SkillSetChanged:
-        set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "skill_set_changed")
+        return _work(ctx, task, retry)
+    except Exception as e:
+        # the ways out below can fail too, and a task nobody runs must not stay "running"
+        if load_task(ctx.conn, task.id).status == TaskStatus.RUNNING:
+            ctx.log.append(task.id, "task.crashed", {"error": f"{type(e).__name__}: {e}"})
+            charge(ctx.conn, ctx.log, task)
+            set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "crashed")
         raise
-    memory = ctx.freeze_memory(task.id)
-    notes = ctx.freeze_project_notes(task)
-    exe = ctx.backends.get("cloud")
-    cal = calibration(ctx.conn, "cloud", exe.cfg.model) if exe else Calibration()
-    ctx.log.append(task.id, "tokens.calibration",
-                   {"backend": "cloud", "model": exe.cfg.model if exe else None,
-                    "n": cal.n, "slope": round(cal.slope, 4),
-                    "intercept": round(cal.intercept, 1), "fitted": cal.fitted})
-    from ...plan.planner import observe_survey
 
-    observe_survey(ctx, task)
-    entries: list[LedgerEntry] = list(ctx.seed_entries(task))
-    plan = ctx.approved_plan(task)
-    started = time.time()
 
+def _work(ctx, task, retry: retries.Retry | None) -> TaskResult:
+    open_run(ctx, task)
+
+    entries: list[LedgerEntry] = []
     best_answer: Any = None
     best_score: float = -1.0
     score_history: list[float] = []
     failed: dict[str, int] = {}  # answer text -> last receipt seq when it failed
-    charged_s = 0.0
     seen: dict[str, int] = {}
     history: list[dict] = []
     warned: set = set()
@@ -102,7 +94,23 @@ def _run_task(ctx, task_id: str, retry: retries.Retry | None = None) -> TaskResu
     try:
         from ..mcp import attach
         from ...plan.board import LeaseLost, keep_lease
+        from ...plan.planner import observe_survey
 
+        _check_window(ctx, task)
+        stable = ctx.config.mechanisms.prefix_stability
+        guard = PrefixGuard() if stable else None
+        skills = ctx.freeze_skills(task)
+        memory = ctx.freeze_memory(task.id)
+        notes = ctx.freeze_project_notes(task)
+        exe = ctx.backends.get("cloud")
+        cal = calibration(ctx.conn, "cloud", exe.cfg.model) if exe else Calibration()
+        ctx.log.append(task.id, "tokens.calibration",
+                       {"backend": "cloud", "model": exe.cfg.model if exe else None,
+                        "n": cal.n, "slope": round(cal.slope, 4),
+                        "intercept": round(cal.intercept, 1), "fitted": cal.fitted})
+        observe_survey(ctx, task)
+        entries.extend(ctx.seed_entries(task))
+        plan = ctx.approved_plan(task)
         attach(ctx, task)
         if plan is not None:
             from ...plan.planner import verify_plan_pin
@@ -118,10 +126,7 @@ def _run_task(ctx, task_id: str, retry: retries.Retry | None = None) -> TaskResu
             exe = ctx.backends.get("cloud")
             if exe is not None and exe.cfg.on("stuck_patterns"):
                 _stuck_patterns(ctx, task, entries, history, warned, step)
-            elapsed = time.time() - started
-            if elapsed > charged_s:
-                spend(ctx.conn, ctx.log, task, seconds=elapsed - charged_s)
-                charged_s = elapsed
+            charge(ctx.conn, ctx.log, task)
             if task.budget.exhausted():
                 return _final_sweep(ctx, task, "budget_exhausted",
                                     best_answer, step)
@@ -317,22 +322,21 @@ def _run_task(ctx, task_id: str, retry: retries.Retry | None = None) -> TaskResu
                     return finish(ctx, task, "plateau", answer=best_answer,
                                   steps=step + 1)
 
-                if plan is not None:
-                    from ...plan.deviation import on_deviation
+                # a check can quote a page or a program's output; under a held-out grader the words are only ours
+                taint = Taint.TRUSTED if ctx.config.grader_held_out else Taint.UNTRUSTED
+                feedback = ctx.mesh.feedback_for_model(report)
+                ctx.taint_tracker(task.id).observe(feedback, taint)
+                entries.append(LedgerEntry.observation(feedback + note, taint=taint, label="verifier"))
 
-                    step_id = plan.steps[0].id if plan.steps else "1"
-                    dev = on_deviation(ctx, task, plan, step_id, report.observation)
+                if plan is not None:
+                    from ...plan.deviation import on_deviation, running_step
+
+                    at = running_step(ctx, task, plan)
+                    dev = on_deviation(ctx, task, plan, at.id if at else "1", report.observation)
                     if dev.action == "park_for_replan":
+                        _write_park_seed(ctx, task, entries)
                         return finish(ctx, task, "needs_replan", answer=best_answer,
                                       steps=step + 1)
-
-                entries.append(
-                    LedgerEntry.observation(
-                        ctx.mesh.feedback_for_model(report) + note,
-                        taint=Taint.TRUSTED,
-                        label="verifier",
-                    )
-                )
                 continue
 
             if parsed.kind == "none":
@@ -356,34 +360,39 @@ def _run_task(ctx, task_id: str, retry: retries.Retry | None = None) -> TaskResu
                 seen.clear()
             else:
                 _warn_if_stuck(ctx, task, entries, step, repeats, parsed)
-            if parsed.tool == "update_plan" and obs.label == "update_plan":
+            if parsed.tool == "update_plan" and ctx.log.has(task.id, "tool.receipt", since=seq0, match={"ok": True}):
                 entries = _with_checklist(ctx, task, entries, parsed.args)
 
         return _final_sweep(ctx, task, "max_steps", best_answer,
                             ctx.config.limits.max_steps)
 
     except IntegrityError:
+        charge(ctx.conn, ctx.log, task)
         set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "integrity_halt")
+        raise
+
+    except SkillSetChanged:
+        charge(ctx.conn, ctx.log, task)
+        set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "skill_set_changed")
         raise
 
     except BudgetStop as e:
         ctx.log.append(task.id, "budget.stopped", {"error": str(e)})
-        spend(ctx.conn, ctx.log, task, seconds=time.time() - started)
         try:
             return _final_sweep(ctx, task, "budget_exhausted", best_answer, 0)
         except BudgetStop:
             return finish(ctx, task, "budget_exhausted", answer=best_answer)
 
     except TaskPaused as p:
-        return _park(ctx, task, entries, started, p)
+        return _park(ctx, task, entries, p)
 
     except LeaseLost as e:
-        spend(ctx.conn, ctx.log, task, seconds=time.time() - started - charged_s)
+        charge(ctx.conn, ctx.log, task)
         set_status(ctx.conn, ctx.log, task, TaskStatus.HALTED, "lease_lost")
         return TaskResult(task.id, "lease_lost", reason=str(e))
 
     except PlanLimit as e:
-        return _park(ctx, task, entries, started,
+        return _park(ctx, task, entries,
                      TaskPaused(plan_limit.ask_switch(ctx, task, e.backend, str(e)), f"plan limit on {e.backend}"))
 
     except ModelStall as e:
@@ -391,10 +400,9 @@ def _run_task(ctx, task_id: str, retry: retries.Retry | None = None) -> TaskResu
                        {"error": f"{type(e).__name__}: {e}",
                         "observed_tok_s": e.observed_rate,
                         "median_tok_s": e.median_rate})
-        spend(ctx.conn, ctx.log, task, seconds=time.time() - started)
 
         swept = _final_sweep(ctx, task, "model_stalled", best_answer, 0)
-        if swept.status in ("done", "done_unannounced"):
+        if is_done(swept.status):
             return swept
 
         raise
@@ -402,15 +410,14 @@ def _run_task(ctx, task_id: str, retry: retries.Retry | None = None) -> TaskResu
     except Exception as e:  # noqa: BLE001
         ctx.log.append(task.id, "task.crashed",
                        {"error": f"{type(e).__name__}: {e}"})
-        spend(ctx.conn, ctx.log, task, seconds=time.time() - started)
         return _final_sweep(ctx, task, "crashed", best_answer, 0)
 
     finally:
         ctx.executing_backend = None
 
 
-def _park(ctx, task, entries, started: float, p: TaskPaused) -> TaskResult:
-    spend(ctx.conn, ctx.log, task, seconds=time.time() - started)
+def _park(ctx, task, entries, p: TaskPaused) -> TaskResult:
+    charge(ctx.conn, ctx.log, task)
     _write_park_seed(ctx, task, entries)
     set_status(ctx.conn, ctx.log, task, TaskStatus.PAUSED, p.reason)
     checkpoint(ctx.log, ctx.anchor, task.id)

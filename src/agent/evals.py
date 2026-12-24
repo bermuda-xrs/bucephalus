@@ -74,7 +74,7 @@ COUNTED = ("read_first.held", "pages.unread_held", "verify.continued", "stuck.wa
 
 
 def run_instance(raw: dict, spec: dict, root: Path, backends_factory=None, profile: str | None = "local") -> dict:
-    from .execute.loop import run_task
+    from .execute.loop import is_done, run_task
     from .kernel.tasks import create_task
     from .security.origin import BENCH
     from .kernel.types import Budget, TaskContract
@@ -100,7 +100,7 @@ def run_instance(raw: dict, spec: dict, root: Path, backends_factory=None, profi
         tokens = ctx.conn.execute("SELECT COALESCE(SUM(est_input_tokens), 0), COUNT(*) FROM calls WHERE task_id=?",
                                   (task.id,)).fetchone()
         counts = dict(rows)
-        out.update(status=status, passed=status == "done", wall_s=round(time.time() - t0, 2),
+        out.update(status=status, passed=is_done(status), wall_s=round(time.time() - t0, 2),
                    events={k: counts.get(k, 0) for k in COUNTED}, prompt_tokens=tokens[0], model_calls=tokens[1])
     finally:
         ctx.close()

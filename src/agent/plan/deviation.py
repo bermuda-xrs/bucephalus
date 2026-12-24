@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
 import time
 from dataclasses import dataclass
 from typing import Literal
+
+from ..security.capabilities import within_scope
 
 DeviationAction = Literal["proceed", "local_replan", "park_for_replan"]
 
@@ -24,6 +27,29 @@ class Deviation:
     @classmethod
     def park_for_replan(cls, drift: float, reason: str = "") -> "Deviation":
         return cls("park_for_replan", drift, reason)
+
+
+def _fits(ctx, step, tool: str, args: dict) -> bool:
+    tools = [*step.tools, "run_code"] if step.action_mode == "code" else step.tools
+    if tools and tool not in tools:
+        return False
+    return not step.artifact_scope or within_scope(args, step.artifact_scope, ctx.config.root)[0]
+
+
+def running_step(ctx, task, plan, tool: str = "", args: dict | None = None):
+    if not plan or not plan.steps:
+        return None
+    at, steps = 0, plan.steps
+    for (origin,) in ctx.conn.execute("SELECT origin_json FROM artifacts WHERE task_id=? AND kind='tool_output' "
+                                      "ORDER BY created_at, rowid", (task.id,)):
+        o = json.loads(origin)
+        spec = ctx.tools.get(o.get("tool"))
+        if spec is not None and spec.side_effecting:
+            at = next((i for i in range(at, len(steps)) if _fits(ctx, steps[i], o["tool"], o.get("args") or {})), at)
+    if tool:
+        order = [*range(at, len(steps)), *reversed(range(at))]
+        at = next((i for i in order if _fits(ctx, steps[i], tool, args or {})), at)
+    return steps[at]
 
 
 def estimate_plan_drift(plan, step_id: str, discovery: str) -> float:

@@ -113,9 +113,15 @@ def checkpoint(log: EventLog, anchor: Anchor, task_id: str) -> None:
 
 
 def verify_memory(store) -> dict | None:
-    from ..memory.store import INTACT, TAMPERED, check_fingerprint
+    from ..memory.store import INTACT, TAMPERED, check_fingerprint, read_settled
+    from ..runlock import RunLockBusy
 
     state = check_fingerprint(store)
+    if state != INTACT:
+        try:
+            state, _ = read_settled(store)
+        except (RunLockBusy, OSError):
+            pass
     if state == INTACT:
         return None
     detail = (
