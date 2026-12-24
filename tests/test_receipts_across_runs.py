@@ -21,8 +21,10 @@ def free(ctx):
 
 
 def test_a_later_run_repeats_an_action_the_first_run_made(free, task, scripted, workspace):
-    scripted("cloud", _write("v1"), FINAL)
-    run_task(free, task.id)
+    free.config.limits.max_steps = 1
+    scripted("cloud", _write("v1"))
+    assert run_task(free, task.id).status == "max_steps"
+    free.config.limits.max_steps = 6
     (workspace / "a.txt").write_text("changed by a person", encoding="utf-8")
     scripted("cloud", _write("v1"), FINAL)
     run_task(free, task.id)
@@ -31,15 +33,16 @@ def test_a_later_run_repeats_an_action_the_first_run_made(free, task, scripted, 
 
 def test_an_approved_action_asked_for_again_runs_again(ctx, task, scripted, workspace):
     ctx.config.autonomy.auto_review = False
-    for _ in range(2):
-        scripted("cloud", _write("v1"))
-        parked = run_task(ctx, task.id)
+    scripted("cloud", _write("v1"))
+    parked = run_task(ctx, task.id)
+    for again in (_write("v1"), FINAL):
         assert parked.status == "paused"
-        ctx.resolve_approval(parked.approval_id, True)
-        scripted("cloud", FINAL)
-        run_task(ctx, task.id)
-        assert (workspace / "a.txt").read_text(encoding="utf-8") == "v1"
         (workspace / "a.txt").write_text("changed by a person", encoding="utf-8")
+        ctx.resolve_approval(parked.approval_id, True)
+        scripted("cloud", again)
+        parked = run_task(ctx, task.id)
+        assert (workspace / "a.txt").read_text(encoding="utf-8") == "v1"
+    assert parked.status == "done"
 
 
 def test_the_same_action_can_follow_its_approved_twin_in_one_run(free, task, workspace):

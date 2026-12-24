@@ -16,7 +16,7 @@ from .context import AgentContext
 from .control import cli as control_cli
 from .control.cli import cmd_serve
 from .execute import cli as execute_cli
-from .execute.loop import run_task
+from .execute.loop import is_done, run_task
 from .github import cli as github_cli
 from .instrument import cli as instrument_cli
 from .kernel import cli as kernel_cli
@@ -118,6 +118,9 @@ def cmd_run(ctx, args, console) -> int:
         unsubscribe()
     if result.status == "retry_limit":
         return 2
+    if result.status == "already_done":
+        console.print(result.reason, style=theme["warning"], markup=False)
+        return 2
     for e in ctx.log.events(args.task_id, "model.window_short"):
         console.print(f"[yellow]{e['payload']['warning']}[/yellow]")
 
@@ -132,7 +135,7 @@ def cmd_run(ctx, args, console) -> int:
         )
         return 0
 
-    style = theme["success"] if result.status == "done" else theme["warning"]
+    style = theme["success"] if is_done(result.status) else theme["warning"]
     answer = result.answer if isinstance(result.answer, str) else json.dumps(result.answer, indent=2)
     console.print(
         Panel(
@@ -143,7 +146,7 @@ def cmd_run(ctx, args, console) -> int:
     )
     _print_budget(ctx, console, args.task_id, theme)
     _offer_pr(ctx, console, args.task_id)
-    return 0 if result.status == "done" else 2
+    return 0 if is_done(result.status) else 2
 
 
 def _fmt(value, spec: str) -> str:

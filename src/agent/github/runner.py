@@ -88,7 +88,7 @@ def run_pending(ctx, gh: Gh, run_isolated: repair.RunIsolated | None = None) -> 
             entry.update(repair.finish_round(ctx, task, r, iso))
             if "committed" in entry:
                 entry.update(_deliver(ctx, gh, task))
-        elif r.status == "done" and pr_state(ctx.conn, tid).committed:
+        elif loop.is_done(r.status) and pr_state(ctx.conn, tid).committed:
             entry.update(_deliver(ctx, gh, task))
         out.append(entry)
     for a in answers(ctx.conn, asker="harness", question="pr_push", origin=GITHUB):

@@ -15,7 +15,7 @@ from agent.models.ollama import ModelStall  # noqa: E402
 def test_the_handler_sits_ahead_of_the_generic_catch():
     src = (ROOT / "src" / "agent" / "execute" / "loop" / "turn.py").read_text(encoding="utf-8")
     stall = src.index("    except ModelStall as e:")
-    generic = src.index("    except Exception as e:", src.index("def run_task"))
+    generic = src.index("    except Exception as e:", src.index("def _work"))
     assert stall < generic, (
         "the ModelStall handler must precede `except Exception`, or the "
         "generic branch swallows it into `crashed` and the suite scores a "
@@ -58,12 +58,12 @@ def test_model_stall_propagates_out_of_run_task(monkeypatch):
 
     stall_branch = src[src.index("    except ModelStall as e:"):
                        src.index("    except Exception as e:",
-                                 src.index("def run_task"))]
+                                 src.index("def _work"))]
     assert "_final_sweep" in stall_branch, (
         "a stall must sweep the artifact before giving up on the task")
     assert "raise" in stall_branch, (
         "an unfinished stalled task must re-raise so the caller can re-run it")
-    assert 'done_unannounced' in stall_branch, (
+    assert 'is_done(' in stall_branch, (
         "a stall that landed after the work was complete must return the "
         "swept pass, not be re-run")
 

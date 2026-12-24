@@ -89,6 +89,12 @@ SUMMARY_TOKEN_CAP = 200
 HEARD = ("hook.ran", "hook.denied", "hook.stop_blocked", "evaluator.returned")
 
 
+def heard_taint(ctx, task_id: str) -> Taint:
+    if ctx.log.has(task_id, *HEARD):  # their text is not kept, so a rebuilt tracker cannot know it
+        return Taint.UNTRUSTED
+    return ctx.taint_tracker(task_id).context_taint
+
+
 def run_delegated(ctx, parent_task, subtask_plan: SubtaskPlan, child_id: str | None = None,
                   start: str = "HEAD", run=None) -> DelegationResult:
     from ..execute.loop import run_task
@@ -170,6 +176,7 @@ def _open_child(ctx, parent_task, subtask_plan: SubtaskPlan, child_id: str, star
 
 
 def _close_child(ctx, parent_task, child, result) -> DelegationResult:
+    from ..execute.loop import is_done
     from ..ledger.artifacts import write_artifact
 
     answer_text = (
@@ -177,9 +184,7 @@ def _close_child(ctx, parent_task, child, result) -> DelegationResult:
         if isinstance(result.answer, str)
         else json.dumps(result.answer or {}, indent=2)
     )
-    taint = ctx.taint_tracker(child.id).context_taint
-    if ctx.log.has(child.id, *HEARD):  # their text is not kept, so a rebuilt tracker cannot know it
-        taint = Taint.UNTRUSTED
+    taint = heard_taint(ctx, child.id)
     aid = write_artifact(
         ctx.conn, parent_task.id, "answer", answer_text, taint,
         {"from_child": child.id},
@@ -195,14 +200,14 @@ def _close_child(ctx, parent_task, child, result) -> DelegationResult:
         {
             "child_task_id": child.id,
             "artifact_id": aid,
-            "verified": result.status == "done",
+            "verified": is_done(result.status),
             "tokens": metrics.paid_tokens + metrics.free_tokens,
         },
     )
     return DelegationResult(
         artifact_id=aid,
         summary=summary,
-        verified=result.status == "done",
+        verified=is_done(result.status),
         tokens_used=metrics.paid_tokens + metrics.free_tokens,
         child_task_id=child.id,
         status=result.status,

@@ -17,7 +17,7 @@ from agent.kernel.integrity import (  # noqa: E402
     checkpoint,
     classify_anchor,
 )
-from agent.kernel.tasks import create_task, load_task  # noqa: E402
+from agent.kernel.tasks import create_task, load_task, set_status  # noqa: E402
 from agent.kernel.types import Budget, TaskContract, TaskStatus  # noqa: E402
 
 
@@ -50,10 +50,20 @@ def run_once(ctx, task):
     return run_task(ctx, task.id)
 
 
+def run_and_pause(ctx, task):
+    def respond(prefix, tail):
+        set_status(ctx.conn, ctx.log, load_task(ctx.conn, task.id), TaskStatus.PAUSED, "human requested")
+        ctx.backends["cloud"]._responder = None
+        return '<action tool="list_dir">{"path": "work"}</action>'
+
+    ctx.backends["cloud"]._responder = respond
+    assert run_task(ctx, task.id).status == "paused"
+
+
 def test_a_broken_chain_halts_the_resume(tmp_path):
     ctx = make_ctx(tmp_path)
     t = new_task(ctx)
-    run_once(ctx, t)
+    run_and_pause(ctx, t)
 
     ctx.conn.execute(
         "UPDATE events SET payload_json='{\"tampered\":1}' "
@@ -75,7 +85,7 @@ def test_a_broken_chain_halts_the_resume(tmp_path):
 def test_an_anchor_merely_behind_resumes_normally(tmp_path):
     ctx = make_ctx(tmp_path)
     t = new_task(ctx)
-    run_once(ctx, t)
+    run_and_pause(ctx, t)
 
     checkpoint(ctx.log, ctx.anchor, t.id)
     for i in range(3):
@@ -92,7 +102,7 @@ def test_an_anchor_merely_behind_resumes_normally(tmp_path):
 def test_a_rewritten_history_halts_even_though_the_chain_verifies(tmp_path):
     ctx = make_ctx(tmp_path)
     t = new_task(ctx)
-    run_once(ctx, t)
+    run_and_pause(ctx, t)
     checkpoint(ctx.log, ctx.anchor, t.id)
 
     anchored = ctx.anchor.latest_chain(t.id)
@@ -148,7 +158,7 @@ def test_every_continuation_path_goes_through_run_task():
 def test_a_plan_pin_does_not_read_as_a_rewritten_chain(tmp_path):
     ctx = make_ctx(tmp_path)
     t = new_task(ctx)
-    run_once(ctx, t)
+    run_and_pause(ctx, t)
     checkpoint(ctx.log, ctx.anchor, t.id)
 
     ctx.anchor.record(t.id, "plan:deadbeef")

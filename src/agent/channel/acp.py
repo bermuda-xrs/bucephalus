@@ -9,7 +9,7 @@ from acp import schema as s
 
 from .. import __version__, stream
 from ..control import conversations
-from ..execute.loop import run_task
+from ..execute.loop import is_done, run_task
 from ..github.pr import pr_state
 from ..kernel.tasks import load_task, set_status
 from ..kernel.types import TaskStatus
@@ -158,7 +158,7 @@ class BucephalusAgent:
             ctx.resolve_approval(ask["id"], ok)
         if result.status == "paused":
             return await end("end_turn", f"paused: {result.reason}")
-        if result.status.startswith("done"):
+        if is_done(result.status):
             offer = f"\n\nopen a draft PR: bucephalus pr {tid}" if pr_state(ctx.conn, tid).offerable else ""
             return await end("end_turn", _answer(result.answer) + offer)
         return await end("end_turn", f"{result.status}: {result.reason or _answer(result.answer)}")

@@ -18,6 +18,7 @@ class Task:
     status: TaskStatus
     budget: Budget
     origin: str = "local"
+    charged_to: float | None = None  # wall time up to here is on the budget; None while no run has it
 
     @property
     def goal(self) -> str:
@@ -118,6 +119,15 @@ def spend(conn: sqlite3.Connection, log: EventLog, task: Task, seconds: float) -
     log.append(task.id, "task.budget_spent", {"seconds": round(seconds, 3)})
 
 
+def charge(conn: sqlite3.Connection, log: EventLog, task: Task) -> None:
+    if task.charged_to is None:
+        return
+    now = time.time()
+    seconds, task.charged_to = now - task.charged_to, now
+    if seconds > 0:
+        spend(conn, log, task, seconds)
+
+
 def reopen(conn: sqlite3.Connection, log: EventLog, task: Task, note: str, budget: Budget) -> Task:
     task.contract = task.contract.model_copy(update={"goal": f"{task.contract.goal}\n\n{note}"})
     task.budget = budget
@@ -133,5 +143,6 @@ def steer(conn: sqlite3.Connection, log: EventLog, task_id: str, correction: str
     log.append(task_id, "human.steered", {"correction": correction})
     contract = parent.contract.model_copy(update={"goal": parent.contract.goal + f"\n\n[steered] {correction}"})
     child = create_task(conn, log, contract, parent.budget.model_copy(), parent_id=task_id)
-    set_status(conn, log, parent, TaskStatus.PAUSED, "superseded by steer")
+    if parent.status != TaskStatus.DONE:
+        set_status(conn, log, parent, TaskStatus.PAUSED, "superseded by steer")
     return child
