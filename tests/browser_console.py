@@ -58,6 +58,7 @@ class Console:
     def open(self, **where):
         self.page.goto(self.url + "".join(f"&{k}={v}" for k, v in where.items()))
         self.until("document.querySelector('#health').hidden && document.querySelector('#modelPick').options.length")
+        self.until("S.unsafe !== 'unknown'", 20)  # until the page has checked the record, it refuses to sign and to allow
 
     def until(self, js, timeout=8.0):
         # polls from here: Playwright's own wait needs eval, which the console's security policy forbids
