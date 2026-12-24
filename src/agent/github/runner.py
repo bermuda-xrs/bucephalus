@@ -13,9 +13,12 @@ from ..kernel.asks import answers, ask, consume
 from ..security.capabilities import render_preview
 from .app import AppSetupError
 from ..kernel.receipts import WAIT_S, execute_once, idempotency_key
-from ..retries import notice
+from ..kernel.integrity import IntegrityError
+from ..kernel.types import TaskStatus
+from ..retries import begin, failed_before, notice
+from ..runlock import RunLockBusy
 from .client import Gh, GitHubUnreachable, Resp, limited, read_pages
-from .intake import epoch, handle, listed
+from .intake import epoch, grown, handle, listed, start_kept
 from .merge import merge
 from .notify import plain
 from .pr import pr_push, pr_state, task_repo
@@ -27,10 +30,6 @@ FAILS = (GitHubUnreachable, AppSetupError, OSError, subprocess.SubprocessError)
 POLL_EVENTS = {"IssuesEvent": "issues", "IssueCommentEvent": "issue_comment",
                "PullRequestReviewEvent": "pull_request_review",
                "PullRequestReviewCommentEvent": "pull_request_review_comment"}
-
-
-def grown(n: int) -> float:
-    return min(3600.0, 60.0 * 2 ** min(n, 6))
 
 
 class Waits:
@@ -191,36 +190,87 @@ class Poller:
             sleep(wait)
 
 
-def run_pending(ctx, gh: Gh, run_isolated: repair.RunIsolated | None = None,
-                hurry: bool = False) -> list[dict]:
+def _to_run(ctx, hurry: bool) -> list[str]:
+    out, limit = [], ctx.config.limits.max_retries
+    for tid, status in ctx.conn.execute("SELECT id, status FROM tasks WHERE origin=? AND status IN ('pending', 'failed') "
+                                        "ORDER BY created_at, id", (GITHUB,)).fetchall():
+        if status == "failed":
+            failed = repair.awaiting_retry(ctx.log, tid)
+            n = len(ctx.log.events(tid, "retry.started", match={"what": "The task"})) + 1 if failed else 0
+            if not failed or not hurry and n <= limit and failed["created_at"] + grown(n) > time.time():
+                continue
+        out.append(tid)
+    return out
+
+
+def _run_one(ctx, gh: Gh, iso, tid: str) -> dict | None:
     from .. import schedule as sched
     from ..execute import loop
-    from ..kernel.tasks import load_task
+    from ..kernel.tasks import load_task, set_status
     from ..plan import planner
+
+    task = load_task(ctx.conn, tid)
+    if ctx.config.github.policy.plan_first and ctx.approved_plan(task) is None:
+        if (retry := failed_before(ctx, task)) is not None:
+            if not begin(ctx, task, retry):
+                return {"task_id": tid, "status": "retry_limit"}
+            set_status(ctx.conn, ctx.log, task, TaskStatus.PENDING, "retry")
+        if ctx.log.has(tid, "github.plan_drafted"):
+            return None
+        planner.draft_plan(ctx, task)
+        ctx.log.append(tid, "github.plan_drafted", {})
+        return {"task_id": tid, "status": "plan_waiting"}
+    r = loop.run_task(ctx, tid)
+    entry, task = {"task_id": tid, "status": r.status}, load_task(ctx.conn, tid)
+    if r.status == "crashed":
+        ctx.log.append(tid, "github.retry", {})
+    elif r.status == "paused" and r.approval_id:
+        entry["notification"] = sched.notify_parked(ctx, tid, r.approval_id)
+    elif repair.round_open(ctx.log, tid):
+        entry.update(repair.finish_round(ctx, task, r, iso))
+        if "committed" in entry:
+            entry.update(_deliver(ctx, gh, task))
+    elif loop.is_done(r.status) and pr_state(ctx.conn, tid).committed:
+        entry.update(_deliver(ctx, gh, task))
+    return entry
+
+
+def _broke(ctx, tid: str, e: Exception) -> dict:
+    from ..kernel.tasks import load_task, set_status
+
+    why, task = plain(str(e) or type(e).__name__, 300), load_task(ctx.conn, tid)
+    log.warning("GitHub task %s: %s", tid, why)
+    if isinstance(e, IntegrityError):
+        text = f"{tid} was stopped and is not tried again: {why}"
+    elif task.status == TaskStatus.PAUSED or task.status == TaskStatus.DONE and not repair.round_open(ctx.log, tid):
+        text = f"{tid} is {task.status.value}, but the step after it failed: {why}"
+        if pr_state(ctx.conn, tid).offerable:
+            text += f". Its pull request can be opened with: bucephalus pr {tid}"
+    else:
+        if task.status != TaskStatus.FAILED:
+            ctx.log.append(tid, "task.crashed", {"error": why})
+            set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "crashed")
+        ctx.log.append(tid, "github.retry", {})
+        return {"task_id": tid, "status": "crashed", "error": why}
+    notice(ctx, tid, "github.trouble", {"text": text})
+    return {"task_id": tid, "status": task.status.value, "error": why}
+
+
+def run_pending(ctx, gh: Gh, run_isolated: repair.RunIsolated | None = None,
+                hurry: bool = False) -> list[dict]:
     from ..who import local_user
 
-    policy, out = ctx.config.github.policy, []
+    policy, out = ctx.config.github.policy, start_kept(ctx, gh, hurry)
     iso = run_isolated if run_isolated is not None else repair.isolator(ctx)
-    for (tid,) in ctx.conn.execute("SELECT id FROM tasks WHERE origin=? AND status='pending' ORDER BY created_at, id",
-                                   (GITHUB,)).fetchall():
-        task = load_task(ctx.conn, tid)
-        if policy.plan_first and ctx.approved_plan(task) is None:
-            if not ctx.log.has(tid, "github.plan_drafted"):
-                planner.draft_plan(ctx, task)
-                ctx.log.append(tid, "github.plan_drafted", {})
-                out.append({"task_id": tid, "status": "plan_waiting"})
+    for tid in _to_run(ctx, hurry):
+        try:
+            entry = _run_one(ctx, gh, iso, tid)
+        except RunLockBusy:
             continue
-        r = loop.run_task(ctx, tid)
-        entry = {"task_id": tid, "status": r.status}
-        if r.status == "paused" and r.approval_id:
-            entry["notification"] = sched.notify_parked(ctx, tid, r.approval_id)
-        elif repair.round_open(ctx.log, tid):
-            entry.update(repair.finish_round(ctx, task, r, iso))
-            if "committed" in entry:
-                entry.update(_deliver(ctx, gh, task))
-        elif loop.is_done(r.status) and pr_state(ctx.conn, tid).committed:
-            entry.update(_deliver(ctx, gh, task))
-        out.append(entry)
+        except Exception as e:  # noqa: BLE001
+            entry = _broke(ctx, tid, e)
+        if entry is not None:
+            out.append(entry)
     for a in answers(ctx.conn, asker="harness", question="pr_push", origin=GITHUB):
         entry = {"task_id": a.task_id, "status": "approved" if a.approved else "denied"}
         if a.approved:
@@ -248,7 +298,7 @@ def _approved(ctx, a, what: str, hurry: bool, act) -> dict:
         return {f"{what}_waits": round(left)}
     try:
         out = act()
-    except FAILS as e:
+    except Exception as e:  # noqa: BLE001
         why = plain(str(e) or type(e).__name__, 300)
         n, limit = len(tried) + 1, ctx.config.limits.max_retries
         name = f"The approved {what} of bucephalus/{a.task_id}"

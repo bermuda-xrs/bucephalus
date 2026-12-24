@@ -442,8 +442,8 @@ def notify_parked(ctx, task_id: str, approval_id: str) -> str:
         (approval_id,)).fetchone()
     if r:
         return r[0]
-    a = next((x for x in ctx.pending_approvals(task_id) if x["id"] == approval_id),
-             {})
+    # looked up by its own id: it can belong to a child of this task
+    a = next((x for x in ctx.pending_approvals() if x["id"] == approval_id), {})
     detail = {"approval_id": approval_id, "tool": a.get("tool", "?"),
               "preview": a.get("preview", ""), "reason": a.get("reason", "")}
     nid = "n_" + uuid.uuid4().hex[:12]

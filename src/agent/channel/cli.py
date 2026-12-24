@@ -15,8 +15,9 @@ def cmd_channel(ctx, args, console) -> int:
         return 2
     if not allowed_senders(ctx.conn, cfg):
         console.print(
-            "channels.telegram.allowed_senders is empty, which means NOBODY. "
-            "Add your own Telegram user id before starting the bot.")
+            "No Telegram sender is allowed, which means NOBODY. Add your own Telegram user id to "
+            "channels.telegram.allowed_senders before starting the bot; one you revoked in the console is allowed again there."
+            )
         return 2
     if not keystore.get(cfg.token_env):
         console.print(

@@ -4,9 +4,11 @@ import base64
 import hashlib
 import json
 import logging
+import socket
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -275,3 +277,160 @@ def test_status_and_login_commands(monkeypatch):
     assert calls == ["in", "out"]
     with pytest.raises(SystemExit):
         cli.build_parser().parse_args(["login", "claude"])
+
+
+class Calls(FakeHttp):
+    def __init__(self, during, *responses):
+        super().__init__(*responses)
+        self.during = during
+
+    def post(self, url, data=None, **kw):
+        r = super().post(url, data, **kw)
+        during, self.during = self.during, None
+        if during:
+            during()
+        return r
+
+
+@pytest.mark.parametrize("write", [1, 2, 3])
+def test_a_crash_while_the_new_sign_in_is_saved_leaves_a_whole_one(monkeypatch, write):
+    stored(time.time() - 1)
+    real, n = keystore._write, []
+
+    def crash(p, d):
+        if d.get(siwc.ACCESS_KEY) == ACCESS2 or d.get(siwc.REFRESH_KEY) == REFRESH2:
+            n.append(1)
+            if len(n) == write:
+                raise KeyboardInterrupt
+        real(p, d)
+
+    monkeypatch.setattr(keystore, "_write", crash)
+    try:
+        siwc.bearer(http=FakeHttp(tokens(ACCESS2, REFRESH2)))
+    except KeyboardInterrupt:
+        pass
+    kept = (keystore.get(siwc.ACCESS_KEY), keystore.get(siwc.REFRESH_KEY), int(keystore.get(siwc.EXPIRES_KEY)) > time.time())
+    assert kept in ((ACCESS, REFRESH, False), (ACCESS2, REFRESH2, True))
+
+
+def test_nothing_is_asked_when_the_answer_could_not_be_saved(monkeypatch):
+    stored(time.time() - 1)
+    monkeypatch.setattr(keystore, "_write", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+    http = FakeHttp(tokens(ACCESS2, REFRESH2))
+    with pytest.raises(BackendError, match="kept"):
+        siwc.bearer(http=http)
+    assert http.posts == [], "the server would have replaced the old sign-in"
+
+
+def test_a_refresh_that_ends_after_sign_out_does_not_bring_the_sign_in_back():
+    stored(time.time() - 1)
+    out = FakeHttp(Resp(200, {}))
+    http = Calls(lambda: siwc.logout(http=out), tokens(ACCESS2, REFRESH2), Resp(200, {}))
+    with pytest.raises(NotLoggedIn):
+        siwc.bearer(http=http)
+    assert siwc.status()["logged_in"] is False and keystore.get(siwc.ACCESS_KEY) is None
+    assert out.posts[0][1]["token"] == REFRESH
+    assert http.posts[1] == (siwc.REVOKE_URL, {"token": REFRESH2, "token_type_hint": "refresh_token", "client_id": "oaiapp_123"})
+
+
+def test_a_refused_refresh_does_not_remove_a_newer_sign_in():
+    stored(time.time() - 1)
+
+    def sign_in_again():
+        stored(time.time() + 3000)
+        keystore.put(siwc.REFRESH_KEY, REFRESH2, limit=siwc.TOKEN_LEN)
+
+    http = Calls(sign_in_again, Resp(400, {"error": "refresh_token_reused"}))
+    assert siwc.bearer(http=http) == ACCESS
+    assert keystore.get(siwc.REFRESH_KEY) == REFRESH2
+
+
+def test_two_programs_refresh_one_after_the_other(monkeypatch):
+    stored(time.time() - 1)
+    inside, go, got = threading.Event(), threading.Event(), []
+    first = Calls(lambda: (inside.set(), go.wait(20)), tokens(ACCESS2, REFRESH2))
+    second = FakeHttp(tokens("never", "never"))
+
+    def refresh(http, lock):
+        monkeypatch.setattr(siwc, "_lock", lock)
+        got.append(siwc.bearer(http=http))
+
+    a = threading.Thread(target=refresh, args=(first, threading.Lock()))
+    a.start()
+    assert inside.wait(20)
+    b = threading.Thread(target=refresh, args=(second, threading.Lock()))  # another program has a lock of its own
+    b.start()
+    b.join(0.5)
+    go.set()
+    a.join(20)
+    b.join(20)
+    assert got == [ACCESS2, ACCESS2] and second.posts == []
+
+
+@pytest.mark.parametrize("status", [408, 429])
+def test_a_server_that_asks_us_to_wait_does_not_end_the_sign_in(status):
+    stored(time.time() - 1)
+    with pytest.raises(BackendError):
+        siwc.bearer(http=FakeHttp(Resp(status, {})))
+    assert keystore.get(siwc.REFRESH_KEY) == REFRESH
+
+
+@pytest.mark.parametrize("body, refresh", [({"access_token": ACCESS2}, REFRESH), ({"refresh_token": REFRESH2}, None), (["odd"], None)])
+def test_a_refresh_answer_with_parts_missing(body, refresh):
+    stored(time.time() - 1)
+    if refresh:
+        assert siwc.bearer(http=FakeHttp(Resp(200, body))) == ACCESS2
+    else:
+        with pytest.raises(BackendError):
+            siwc.bearer(http=FakeHttp(Resp(200, body)))
+    assert keystore.get(siwc.REFRESH_KEY) == REFRESH
+
+
+def _answer(ln, query):
+    try:
+        with urllib.request.urlopen(f"{ln.redirect_uri}?{query}", timeout=5) as r:
+            return r.status, r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, ""
+
+
+def test_a_program_that_holds_the_sign_in_page_open_does_not_block_it():
+    with siwc.Listener("s") as ln:
+        host, port = ln.server.server_address[:2]
+        with socket.create_connection((host, port)), socket.create_connection((host, port)) as half:
+            half.sendall(b"GET /auth/callback?code=x")
+            time.sleep(0.3)
+            assert _answer(ln, "code=c&state=s")[0] == 200
+            assert ln.wait(5)["code"] == "c"
+
+
+@pytest.mark.parametrize("query", ["error=access_denied", "error=access_denied&state=other", "code=x&state=%C3%A9", ""])
+def test_a_cancel_from_another_program_does_not_end_the_sign_in(query):
+    with siwc.Listener("s") as ln:
+        assert _answer(ln, query)[0] == 400
+        assert not ln.done.is_set()
+        assert "Signed in" in _answer(ln, "code=c&state=s")[1]
+        time.sleep(0.3)
+        assert _answer(ln, "error=late&state=s")[0] == 400
+        assert ln.wait(5)["code"] == "c"
+
+
+def test_a_sign_in_that_times_out_says_that_foreign_answers_were_refused():
+    with siwc.Listener("s") as ln:
+        _answer(ln, "code=x&state=other")
+        with pytest.raises(siwc.SiwcError, match="in time.*did not belong"):
+            ln.wait(0.1)
+
+
+def test_the_reason_of_a_stopped_sign_in_holds_no_control_characters():
+    with pytest.raises(siwc.SiwcError) as e:
+        siwc.parse_callback("127.0.0.1", "/auth/callback?error=no%1b%5B2J%0Away&state=s", "s")
+    assert str(e.value).isprintable()
+
+
+def test_another_program_cannot_take_over_the_port_of_the_sign_in_page():
+    with siwc.Listener("s") as ln, socket.socket() as other:
+        other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        with pytest.raises(OSError):
+            other.bind(ln.server.server_address[:2])
+            other.listen()

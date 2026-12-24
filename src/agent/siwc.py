@@ -8,11 +8,12 @@ import threading
 import time
 import uuid
 import webbrowser
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from . import keystore
 from .models.base import BackendError, NotLoggedIn
+from .runlock import RunLock, RunLockBusy
 
 AUTHORIZE_URL = "https://auth.openai.com/api/accounts/authorize"
 TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token"
@@ -25,14 +26,20 @@ APP_NAME = "Bucephalus"
 CALLBACK_PATH = "/auth/callback"
 USAGE_URL = "https://chatgpt.com/settings/usage"
 ACCESS_KEY, REFRESH_KEY, EXPIRES_KEY = "SIWC_ACCESS_TOKEN", "SIWC_REFRESH_TOKEN", "SIWC_EXPIRES_AT"
+TOKENS = (ACCESS_KEY, REFRESH_KEY, EXPIRES_KEY)
 CLIENT_KEY, HOST_KEY = "SIWC_CLIENT_ID", "SIWC_HOST_ID"
 TOKEN_LEN = 16384
 SKEW_S = 300
 LOGIN = "not signed in to ChatGPT: run `bucephalus login chatgpt`, then try again"
-_lock = threading.Lock()  # ponytail: per-process; two processes refreshing at once can race the rotating token
+REFRESH_WAIT_S = 90
+_lock = threading.Lock()
 
 
 class SiwcError(RuntimeError):
+    pass
+
+
+class NotThisSignIn(SiwcError):
     pass
 
 
@@ -64,42 +71,58 @@ def parse_callback(peer: str, target: str, state: str) -> dict:
     if parts.path != CALLBACK_PATH:
         raise SiwcError(f"callback path {parts.path!r} is not {CALLBACK_PATH}")
     q = {k: v[0] for k, v in parse_qs(parts.query).items()}
-    if not secrets.compare_digest(q.get("state", ""), state):
-        raise SiwcError("callback state does not match this sign-in; refused")
+    if not secrets.compare_digest(q.get("state", "").encode(), state.encode()):
+        raise NotThisSignIn("callback state does not match this sign-in; refused")
     if "error" in q:
-        raise SiwcError(f"sign-in stopped: {q['error']}")
+        raise SiwcError(f"sign-in stopped: {''.join(c if c.isprintable() else ' ' for c in q['error'])[:200]}")
     if not q.get("code"):
         raise SiwcError("callback carried no code")
     return {k: q[k] for k in ("code", "state", "client_id") if k in q}
 
 
+class _Server(ThreadingHTTPServer):
+    allow_reuse_address = False  # on Windows it lets another program listen on the same port
+
+
 class Listener:
     def __init__(self, state: str):
-        self.state, self.result, self.error = state, None, None
-        self.done = threading.Event()
+        self.state, self.result, self.error, self.refused = state, None, None, 0
+        self.done, self.closed, self.answering = threading.Event(), threading.Event(), threading.Lock()
         me = self
 
         class Handler(BaseHTTPRequestHandler):
+            timeout = 10
+
             def do_GET(self):
                 peer = self.client_address[0]
                 if not _loopback(peer) or urlsplit(self.path).path != CALLBACK_PATH:
                     self.send_error(404)
                     return
+                with me.answering:
+                    try:
+                        if me.result or me.error:
+                            raise NotThisSignIn("this sign-in was already answered")
+                        me.result = parse_callback(peer, self.path, me.state)
+                        msg = "Signed in to ChatGPT. You can close this tab."
+                    except NotThisSignIn:
+                        me.refused, msg = me.refused + 1, None
+                    except SiwcError as e:
+                        me.error, msg = e, "Sign-in failed. Return to Bucephalus."
+                if msg is None:
+                    self.send_error(400)
+                    return
                 try:
-                    me.result = parse_callback(peer, self.path, me.state)
-                    msg = "Signed in to ChatGPT. You can close this tab."
-                except SiwcError as e:
-                    me.error, msg = e, "Sign-in failed. Return to Bucephalus."
-                self.send_response(200)
-                self.send_header("Content-Type", "text/plain; charset=utf-8")
-                self.end_headers()
-                self.wfile.write(msg.encode())
-                me.done.set()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.end_headers()
+                    self.wfile.write(msg.encode())
+                finally:
+                    me.done.set()
 
             def log_message(self, *a):
                 pass
 
-        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.server = _Server(("127.0.0.1", 0), Handler)
         self.server.timeout = 0.2
         self.redirect_uri = f"http://127.0.0.1:{self.server.server_address[1]}{CALLBACK_PATH}"
 
@@ -109,17 +132,19 @@ class Listener:
         return self
 
     def _serve(self):
-        while not self.done.is_set():
+        while not self.closed.is_set():
             self.server.handle_request()
 
     def wait(self, timeout: float) -> dict:
         if not self.done.wait(timeout):
-            raise SiwcError("no answer from the browser in time; sign-in abandoned")
+            foreign = f" ({self.refused} that did not belong to this sign-in refused)" if self.refused else ""
+            raise SiwcError(f"no answer from the browser in time; sign-in abandoned{foreign}")
         if self.error:
             raise self.error
         return self.result
 
     def __exit__(self, *a):
+        self.closed.set()
         self.done.set()
         self._t.join(2)
         self.server.server_close()
@@ -141,15 +166,17 @@ def _code(r) -> str:
     return str((e.get("code") or e.get("type")) if isinstance(e, dict) else e or "")
 
 
-def _store(tok: dict) -> None:
-    keystore.put(ACCESS_KEY, tok["access_token"], limit=TOKEN_LEN)
-    keystore.put(REFRESH_KEY, tok["refresh_token"], limit=TOKEN_LEN)
-    keystore.put(EXPIRES_KEY, str(int(time.time() + int(tok.get("expires_in") or 3600))))
+def _tokens(tok: dict, refresh: str = "") -> dict[str, str]:
+    return {ACCESS_KEY: str(tok["access_token"]), REFRESH_KEY: str(tok.get("refresh_token") or refresh),
+            EXPIRES_KEY: str(int(time.time() + int(tok.get("expires_in") or 3600)))}
 
 
-def _clear() -> None:
-    for k in (ACCESS_KEY, REFRESH_KEY, EXPIRES_KEY):
-        keystore.remove(k)
+def _revoke(http, refresh: str, client: str) -> bool:
+    try:
+        return _http(http).post(REVOKE_URL, data={"token": refresh, "token_type_hint": "refresh_token",
+                                                  "client_id": client}, timeout=30).status_code == 200
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def login(open_browser=webbrowser.open, http=None, timeout: float = 300, show=None) -> None:
@@ -182,43 +209,72 @@ def login(open_browser=webbrowser.open, http=None, timeout: float = 300, show=No
     tok = r.json()
     if PLAN_SCOPE not in str(tok.get("scope", "")).split():
         raise SiwcError(f"ChatGPT plan usage was not granted ({PLAN_SCOPE} missing); nothing stored")
-    _store(tok)
+    try:
+        keystore.put_all(_tokens(tok), TOKEN_LEN)
+    except (KeyError, ValueError):
+        raise SiwcError("ChatGPT's answer held no complete sign-in; nothing stored") from None
+
+
+def _saved() -> tuple[str | None, str]:
+    access, refresh = keystore.get(ACCESS_KEY), keystore.get(REFRESH_KEY)
+    if not refresh or not access:
+        raise NotLoggedIn(LOGIN)
+    return access if int(keystore.get(EXPIRES_KEY) or 0) - time.time() > SKEW_S else None, refresh
 
 
 def bearer(http=None) -> str:
+    access, _ = _saved()
+    if access:
+        return access
     with _lock:
-        access, refresh = keystore.get(ACCESS_KEY), keystore.get(REFRESH_KEY)
-        if not refresh or not access:
-            raise NotLoggedIn(LOGIN)
-        if int(keystore.get(EXPIRES_KEY) or 0) - time.time() > SKEW_S:
-            return access
         try:
-            r = _http(http).post(TOKEN_URL, data={"grant_type": "refresh_token",
-                                                  "client_id": keystore.get(CLIENT_KEY) or "",
-                                                  "refresh_token": refresh, "resource": RESOURCE}, timeout=30)
-        except Exception as e:  # noqa: BLE001
-            raise BackendError(f"ChatGPT token refresh failed ({type(e).__name__}); tokens kept") from None
-        if 400 <= r.status_code < 500:
-            _clear()
+            with RunLock(keystore.path().with_name(".siwc.lock"), label="ChatGPT sign-in", wait_s=REFRESH_WAIT_S):
+                return _refresh(http)
+        except RunLockBusy:
+            raise BackendError("another program is renewing the ChatGPT sign-in; try again") from None
+
+
+def _refresh(http) -> str:
+    access, refresh = _saved()
+    if access:
+        return access
+    client, mine = keystore.get(CLIENT_KEY) or "", (REFRESH_KEY, refresh)
+    try:
+        keystore.put_all({})  # the server replaces the old sign-in when it answers, so the file has to take the new one
+    except (keystore.Refused, OSError) as e:
+        raise BackendError(f"ChatGPT token refresh not started, its answer could not be saved: {e}; tokens kept") from None
+    try:
+        r = _http(http).post(TOKEN_URL, data={"grant_type": "refresh_token", "client_id": client,
+                                              "refresh_token": refresh, "resource": RESOURCE}, timeout=30)
+    except Exception as e:  # noqa: BLE001
+        raise BackendError(f"ChatGPT token refresh failed ({type(e).__name__}); tokens kept") from None
+    if 400 <= r.status_code < 500 and r.status_code not in (408, 429):
+        if keystore.take(*TOKENS, only_if=mine):
             raise NotLoggedIn(f"ChatGPT sign-in expired ({_code(r) or r.status_code}): "
                               "run `bucephalus login chatgpt`, then try again")
-        if r.status_code != 200:
-            raise BackendError(f"ChatGPT token refresh failed: HTTP {r.status_code}; tokens kept")
-        _store(r.json())
-        return keystore.get(ACCESS_KEY) or ""
+    elif r.status_code != 200:
+        raise BackendError(f"ChatGPT token refresh failed: HTTP {r.status_code}; tokens kept")
+    else:
+        try:
+            new = _tokens(r.json(), refresh)
+            if keystore.put_all(new, TOKEN_LEN, only_if=mine):
+                return new[ACCESS_KEY]
+        except (KeyError, TypeError, ValueError, AttributeError):
+            raise BackendError("ChatGPT token refresh failed: the answer held no complete sign-in; tokens kept") from None
+        except (keystore.Refused, OSError) as e:
+            raise BackendError(f"the renewed ChatGPT sign-in could not be saved: {e}") from None
+        _revoke(http, new[REFRESH_KEY], client)
+    # signed out, or signed in again, while the server answered: what is saved now counts
+    access, _ = _saved()
+    if not access:
+        raise BackendError("the ChatGPT sign-in changed while it was renewed; try again")
+    return access
 
 
 def logout(http=None) -> bool:
-    refresh, client = keystore.get(REFRESH_KEY), keystore.get(CLIENT_KEY)
-    ok = not refresh
-    if refresh and client:
-        try:
-            ok = _http(http).post(REVOKE_URL, data={"token": refresh, "token_type_hint": "refresh_token",
-                                                    "client_id": client}, timeout=30).status_code == 200
-        except Exception:  # noqa: BLE001
-            ok = False
-    _clear()
-    return ok
+    refresh = keystore.take(*TOKENS).get(REFRESH_KEY)
+    client = keystore.get(CLIENT_KEY)
+    return not refresh or bool(client and _revoke(http, refresh, client))
 
 
 def status() -> dict:

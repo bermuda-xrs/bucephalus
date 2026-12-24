@@ -250,3 +250,93 @@ def test_the_documented_vscode_command_line_starts_bucephalus_acp(tmp_path):
             return await asyncio.wait_for(conn.initialize(protocol_version=acp.PROTOCOL_VERSION), 60)
 
     assert asyncio.run(go()).agent_info.name == "bucephalus"
+
+
+async def _blocks(conn, cwd, *blocks):
+    sid = (await conn.new_session(cwd=str(cwd))).session_id
+    return sid, await conn.prompt(session_id=sid, prompt=list(blocks))
+
+
+IMAGE = s.ImageContentBlock(type="image", data="aGk=", mime_type="image/png")
+SOUND = s.AudioContentBlock(type="audio", data="aGk=", mime_type="audio/wav")
+LINK = s.ResourceContentBlock(type="resource_link", name="notes.txt", uri="file:///x/work/notes.txt")
+SHOWN = s.EmbeddedResourceContentBlock(type="resource", resource=s.TextResourceContents(uri="file:///x/b.txt", text="inside"))
+
+
+def _goals(ctx):
+    return [json.loads(r[0])["goal"] for r in ctx.conn.execute("SELECT contract_json FROM tasks ORDER BY created_at")]
+
+
+def test_parts_of_a_prompt_that_are_not_used_are_named(ctx, workspace):
+    ctx.backends["cloud"].queue(FINAL)
+    ed = Editor()
+    drive(ctx, ed, lambda c: _blocks(c, workspace, s.TextContentBlock(type="text", text="read this"), IMAGE, SOUND, LINK, SHOWN))
+    said = ed.updates[0].content.text
+    assert ed.updates[0].session_update == "agent_message_chunk" and "not used" in said
+    assert "image" in said and "audio" in said and "embedded file" in said
+    assert ed.updates[-1].content.text == "all done"
+    assert _goals(ctx) == ["read this\nnotes.txt (file:///x/work/notes.txt)"], "a link to a file is passed on"
+
+
+def test_a_prompt_of_only_an_image_starts_nothing_and_says_why(ctx, workspace):
+    ed = Editor()
+    _, r = drive(ctx, ed, lambda c: _blocks(c, workspace, IMAGE))
+    assert r.stop_reason == "end_turn" and "not used" in ed.updates[-1].content.text and _goals(ctx) == []
+
+
+@pytest.mark.parametrize("where", ["the plan", "the run", "the question"])
+def test_the_session_is_free_again_after_an_error(ctx, workspace, monkeypatch, where):
+    from agent.channel import acp as acp_channel
+
+    agents, real = [], acp_channel.BucephalusAgent.__init__
+    monkeypatch.setattr(acp_channel.BucephalusAgent, "__init__", lambda self, c: agents.append(self) or real(self, c))
+    ed = Editor("allow_once")
+    boom = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("broken pipe"))  # noqa: E731
+    with monkeypatch.context() as m:
+        if where == "the plan":
+            ctx.config.autonomy.plan_required = True
+            m.setattr(acp_channel, "draft_plan", boom)
+        elif where == "the run":
+            m.setattr(acp_channel, "run_task", boom)
+        else:
+            _park(ctx)
+            ctx.backends["cloud"].queue(WRITE)
+            m.setattr(ed, "request_permission", boom)
+
+        async def script(conn):
+            sid = (await conn.new_session(cwd=str(workspace))).session_id
+            text = [s.TextContentBlock(type="text", text="go")]
+            first = await conn.prompt(session_id=sid, prompt=text)
+            stuck = dict(agents[0].running)
+            m.undo()
+            ctx.config.autonomy.plan_required = False
+            ctx.backends["cloud"].queue(FINAL)
+            return first, stuck, await conn.prompt(session_id=sid, prompt=text)
+
+        first, stuck, second = drive(ctx, ed, script)
+    said = [u.content.text for u in ed.updates if u.session_update == "agent_message_chunk"]
+    assert first.stop_reason == "end_turn" and stuck == {} and "failed" in said[0]
+    assert second.stop_reason == "end_turn" and said[-1] == "all done"
+
+
+def test_the_question_of_a_child_task_reaches_the_editor(ctx, workspace, monkeypatch):
+    from agent.channel import acp as acp_channel
+    from agent.execute.loop import TaskResult
+    from agent.kernel.tasks import create_task
+    from agent.kernel.types import Budget, TaskContract
+
+    runs = []
+
+    def run(c, tid):
+        runs.append(tid)
+        if len(runs) > 1:
+            return TaskResult(tid, "done", answer="all done")
+        child = create_task(c.conn, c.log, TaskContract(goal="part", artifact_scope=["work"]), Budget(usd=0.1, seconds=60), parent_id=tid)
+        aid = c.request_approval(child, c.tools.get("write_file"), {"path": "work/c.txt", "content": "x"}, "needs you", 0)
+        return TaskResult(tid, "paused", reason="its child waits", approval_id=aid)
+
+    monkeypatch.setattr(acp_channel, "run_task", run)
+    ed = Editor("allow_once")
+    drive(ctx, ed, lambda c: _prompt(c, workspace))
+    assert len(ed.asked) == 1 and "work/c.txt" in ed.asked[0][0].title
+    assert runs[0] == runs[1] and ed.updates[-1].content.text == "all done"

@@ -19,7 +19,7 @@ def plain(s: str, n: int = TEXT_MAX) -> str:
 
 
 def line(n: dict) -> str | None:
-    if not n["kind"].startswith("github"):
+    if not n["kind"].startswith(("github", "telegram", "web")):
         return None
     d = n["detail"]
     return f"{n['id']}  {n['kind']}  " + "  ".join(str(d.get(k, "")) for k in LINE_FIELDS if d.get(k) not in (None, ""))

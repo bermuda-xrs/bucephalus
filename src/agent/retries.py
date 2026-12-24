@@ -42,7 +42,8 @@ def notice(ctx, task_id: str | None, kind: str, detail: dict) -> None:
     insert(ctx, "n_" + uuid.uuid4().hex[:12], kind, detail, time.time(), task_id)
     if task_id:
         publish(task_id, "notice", {"text": detail["text"]})
-    send_to_allowed(ctx, f"{task_id or ('Schedules' if kind == 'schedule' else 'GitHub')}: {detail['text']}")
+    who = {"telegram": "Telegram", "schedule": "Schedules"}.get(kind.split(".")[0], "GitHub")
+    send_to_allowed(ctx, f"{task_id or who}: {detail['text']}")
 
 
 def tell(ctx, task_id: str, what: str, n: int, why: str, stopped: bool = False) -> str:
@@ -64,8 +65,8 @@ def shown(ctx, task_id: str) -> list[str]:
 
 def recent(ctx, since: float) -> list[dict]:
     return [{"id": r[0], "task_id": r[1], "text": r[2], "kind": r[3]} for r in ctx.conn.execute(
-        "SELECT id, task_id, json_extract(detail_json, '$.text'), kind FROM notifications WHERE kind IN ('retry', 'price', 'budget', 'schedule', 'github.trouble') AND created_at>=? "
-        "ORDER BY created_at, rowid", (since,)).fetchall()]
+        "SELECT id, task_id, json_extract(detail_json, '$.text'), kind FROM notifications WHERE kind IN ('retry', 'price', 'budget', "
+        "'schedule', 'github.trouble', 'telegram.trouble', 'web.wait') AND created_at>=? ORDER BY created_at, rowid", (since,)).fetchall()]
 
 
 def failed_before(ctx, task, board: bool = False) -> Retry | None:
