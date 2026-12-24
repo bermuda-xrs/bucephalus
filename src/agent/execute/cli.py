@@ -120,7 +120,7 @@ def cmd_exec(ctx, args, console) -> int:
         task = create_task(
             ctx.conn, ctx.log,
             TaskContract(goal=args.goal, success_criterion=args.criterion, artifact_scope=args.scope or []),
-            Budget(usd=args.usd or ctx.config.limits.default_task_budget_usd,
+            Budget(usd=ctx.config.limits.default_task_budget_usd if args.usd is None else args.usd,
                    seconds=args.seconds or ctx.config.limits.default_task_budget_seconds))
         emit({"type": "task.created", "task_id": task.id})
         if ctx.config.autonomy.plan_required:
