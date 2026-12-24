@@ -705,7 +705,8 @@ class _Shared(_Connection):
 
 def connect(db_path: str | Path, factory=_Connection) -> sqlite3.Connection:
     path = Path(db_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(
         str(path), timeout=BUSY_WAIT_S, isolation_level=None, check_same_thread=False,
         cached_statements=0, factory=factory,
