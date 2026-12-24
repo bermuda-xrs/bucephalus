@@ -70,6 +70,7 @@ def test_code_cannot_change_them_through_a_link(work, other, link_mode):  # noqa
     assert _untouched(other)
 
 
+@pytest.mark.skipif(os.utime not in os.supports_follow_symlinks, reason="this system changes what a link points to, not the link")
 def test_code_cannot_change_a_link_that_lies_outside(work, tmp_path, real_links):  # noqa: F811
     os.symlink(work / "a.txt", tmp_path / "to_a")
     before = os.lstat(tmp_path / "to_a").st_mtime
