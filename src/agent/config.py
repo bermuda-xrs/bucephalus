@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import os
 import re
 from pathlib import Path
@@ -128,7 +129,7 @@ class BackendConfig(_Section):
     @classmethod
     def _fold(cls, data):
         kind = data.get("kind") if isinstance(data, dict) else None
-        if kind not in CLI_KINDS:
+        if not isinstance(kind, str) or kind not in CLI_KINDS:
             return data
         if kind == "grok_cli":
             data = {"model": "auto", **data}
@@ -136,6 +137,8 @@ class BackendConfig(_Section):
         nested = data.get(kind) or {}
         if isinstance(nested, BaseModel):
             nested = nested.model_dump(exclude_unset=True)
+        if not isinstance(nested, dict):
+            return data
         return {**{k: v for k, v in data.items() if k not in flat}, kind: {**flat, **nested}}
 
     @model_validator(mode="after")
@@ -431,10 +434,38 @@ def fill_ratio(cfg, ctx=None) -> float:
     return max(r, WHOLE_FILL_RATIO) if cfg.long_files == "whole" else r
 
 
+class _Loader(yaml.SafeLoader):
+    def construct_object(self, node, deep=False):
+        try:
+            return super().construct_object(node, deep)
+        except (ValueError, OverflowError):  # a date or a number that does not exist
+            raise yaml.constructor.ConstructorError(None, None, None, node.start_mark) from None
+
+
+def _read_yaml(path: Path) -> dict[str, Any]:
+    # the parser's own message quotes the broken line, and that line can hold a password
+    try:
+        raw = yaml.load(path.read_text(encoding="utf-8"), _Loader)  # noqa: S506  (a SafeLoader)
+    except UnicodeDecodeError as e:
+        line = e.object.count(b"\n", 0, e.start) + 1
+        raise ValueError(f"the config file {path} is not valid: line {line} is not UTF-8 text; save it as UTF-8") from None
+    except yaml.YAMLError as e:
+        at = [m.line + 1 for m in (getattr(e, "context_mark", None), getattr(e, "problem_mark", None)) if m]
+        where = f"line {at[-1]}" if at else "a character in it"
+        since = f", in a part that begins at line {at[0]}" if at and at[0] != at[-1] else ""
+        raise ValueError(f"the config file {path} is not valid: {where} cannot be read{since}. "
+                         "Check the quotes, colons and indentation there") from None
+    except RecursionError:
+        raise ValueError(f"the config file {path} is not valid: it is nested too deeply") from None
+    if raw is not None and not isinstance(raw, dict):
+        raise ValueError(f"the config file {path} is not valid: from line 1 on it must hold settings, written as `name: value`")
+    return raw or {}
+
+
 def load_config(path: str | Path = "config.yaml",
                 profile: str | None = None) -> Config:
     path = Path(path)
-    raw: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    raw = _read_yaml(path)
     from .paths import ensure_state_dirs, state_root
 
     raw["root"] = str(state_root(path))
@@ -493,7 +524,7 @@ def _synced_state_dir(raw: dict) -> str:
         state.mkdir(parents=True)
         (state / "runs").mkdir()
         old = [str(root / raw[k]) for k in ("db_path", "anchor_path")
-               if raw.get(k) and not Path(raw[k]).is_absolute() and (root / raw[k]).exists()]
+               if raw.get(k) and isinstance(raw[k], str) and not Path(raw[k]).is_absolute() and (root / raw[k]).exists()]
         print(clean(f"bucephalus: this checkout is inside a synced folder ({synced}), so its "
               f"database, anchor and run records now live in {state} and are not "
               "uploaded." + (" Existing state was NOT moved and is still synced: "
@@ -506,7 +537,9 @@ def load_dotenv(path: str | Path = ".env") -> None:
     p = Path(path)
     if not p.exists():
         return
-    for line in p.read_text(encoding="utf-8").splitlines():
+    data = p.read_bytes()  # Windows tools put a mark at the start; without this it becomes part of the first name
+    text = data.decode("utf-16" if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig")
+    for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
