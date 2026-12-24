@@ -13,8 +13,9 @@ from agent import retries
 from agent.channel import telegram
 from agent.channel.telegram import FakeTransport, TelegramBot, TransportError
 from agent.context import AgentContext
-from agent.kernel.tasks import create_task, load_task
-from agent.kernel.types import Budget, TaskContract
+from agent.kernel.tasks import create_task, load_task, set_status
+from agent.kernel.types import Budget, TaskContract, TaskStatus
+from agent.runlock import task_lock
 
 TOKEN = "123456:secret-bot-token"
 
@@ -115,11 +116,11 @@ def test_a_task_that_cannot_start_is_given_up_after_the_retries_and_the_next_one
     second = bot.handle_update(message(text="two", uid=2))["task_id"]
     real, tries = telegram.run_task, []
 
-    def run(ctx, tid):
+    def run(ctx, tid, **k):
         if tid == first:
             tries.append(tid)
             raise OSError("the lock folder is gone")
-        return real(ctx, tid)
+        return real(ctx, tid, **k)
 
     monkeypatch.setattr(telegram, "run_task", run)
     assert serve(bot, lambda: said(bot, f"{second} done") and load_task(bot.ctx.conn, first).status.value == "failed")
@@ -300,3 +301,95 @@ def test_a_stranger_or_a_note_of_the_chat_itself_gets_no_answer(bot):
     assert bot.handle_update(sends("new_chat_members", [{"id": 5}]))["action"] == "ignored"
     assert bot.handle_update(sends("pinned_message", {"message_id": 5}))["action"] == "ignored"
     assert bot.tx.sent == []
+
+
+def _left_running(bot, n=1):
+    ids = [bot.handle_update(message(text=f"task {i}", uid=i))["task_id"] for i in range(1, n + 1)]
+    for tid in ids:
+        set_status(bot.ctx.conn, bot.ctx.log, load_task(bot.ctx.conn, tid), TaskStatus.RUNNING)
+    return ids
+
+
+def test_tasks_that_ran_when_the_bot_stopped_are_taken_up_again_once_and_the_queue_is_free(bot):
+    ids = _left_running(bot, bot.cfg.max_queue)
+    again = TelegramBot(bot.ctx, FakeTransport())
+    assert serve(again, lambda: all(said(again, f"{t} done") for t in ids)), "nobody took them up"
+    for t in ids:
+        assert len([x for x in told(bot.ctx) if "being tried again, retry 1 of" in x]) == len(ids)
+        assert len([m for m in again.tx.sent if m["text"].startswith(f"{t} done")]) == 1
+    assert again.handle_update(message(text="new", uid=99))["action"] == "created"
+
+
+def test_the_model_is_told_that_the_program_stopped_in_the_last_run(bot):
+    _left_running(bot)
+    seen = []
+    bot.ctx.backends["cloud"]._responder = lambda prefix, tail: seen.append(tail) or '<final>{"answer": "ok"}</final>'
+    TelegramBot(bot.ctx, FakeTransport()).drain_once()
+    assert seen and "the program stopped before the task ended" in seen[0]
+
+
+def test_a_task_that_another_program_still_runs_is_left_alone(bot, monkeypatch):
+    [tid] = _left_running(bot)
+    monkeypatch.setattr(retries, "MAX_WAIT_S", 0)
+    again = TelegramBot(bot.ctx, FakeTransport())
+    with task_lock(bot.ctx, tid):
+        again.drain_once()
+        again.drain_once()
+        assert load_task(bot.ctx.conn, tid).status.value == "running"
+        assert again.tx.sent == [] and told(bot.ctx) == []
+        set_status(bot.ctx.conn, bot.ctx.log, load_task(bot.ctx.conn, tid), TaskStatus.FAILED, "max_steps")
+    again.drain_once()
+    assert load_task(bot.ctx.conn, tid).status.value == "failed", "the other program ended it, so it is not run again"
+    assert [m["text"].split()[:2] for m in again.tx.sent] == [[tid, "max_steps"]] and told(bot.ctx) == []
+
+
+def test_a_task_that_used_its_retries_ends_and_the_sender_hears_it(bot):
+    [tid] = _left_running(bot)
+    bot.ctx.config.limits.max_retries = 0
+    again = TelegramBot(bot.ctx, FakeTransport())
+    again.drain_once()
+    assert load_task(bot.ctx.conn, tid).status.value == "failed" and again._waiting() == []
+    [m] = again.tx.sent
+    assert tid in m["text"] and "limits.max_retries" in m["text"]
+
+
+def test_a_left_task_that_cannot_start_is_given_up_after_the_retries(bot, monkeypatch):
+    [tid] = _left_running(bot)
+    monkeypatch.setattr(telegram, "run_task", lambda *a, **k: (_ for _ in ()).throw(OSError("the lock folder is gone")))
+    again = TelegramBot(bot.ctx, FakeTransport())
+    assert serve(again, lambda: said(again, "failed") and load_task(bot.ctx.conn, tid).status.value == "failed")
+    assert len([m for m in again.tx.sent if "lock folder" in m["text"]]) == 1
+
+
+def test_a_delegated_part_is_never_taken_up_without_its_parent(bot):
+    [tid] = _left_running(bot)
+    child = create_task(bot.ctx.conn, bot.ctx.log, TaskContract(goal="part", artifact_scope=["work"]), Budget(usd=0.1, seconds=60),
+                        parent_id=tid)
+    bot.ctx.log.append(tid, "delegation.opened", {"child_task_id": child.id})
+    set_status(bot.ctx.conn, bot.ctx.log, child, TaskStatus.RUNNING)
+    again = TelegramBot(bot.ctx, FakeTransport())
+    assert again.drain_once() == tid and again.drain_once() is None
+
+
+def test_an_answer_that_was_not_sent_before_the_stop_is_sent_at_the_next_start(bot):
+    # a stop between the sending and its record sends the answer a second time: twice is better than never
+    tid = bot.handle_update(message(uid=1))["task_id"]
+    bot.ctx.backends["cloud"].queue('<final>{"answer": "forty-two"}</final>')
+    bot.tx.send_message = lambda *a, **k: (_ for _ in ()).throw(TransportError("no route"))
+    bot.run(tid)
+    assert load_task(bot.ctx.conn, tid).status.value == "done"
+    second = TelegramBot(bot.ctx, FakeTransport())
+    assert serve(second, lambda: said(second, "forty-two")) and second.tx.sent[0]["text"].startswith(f"{tid} done")
+    third = TelegramBot(bot.ctx, FakeTransport())
+    serve(third, lambda: False, timeout=1)
+    assert len(second.tx.sent) == 1 and third.tx.sent == [], "sent once"
+
+
+def test_an_answer_that_was_sent_or_is_older_than_the_record_is_not_sent_again(bot):
+    tid = bot.handle_update(message(uid=1))["task_id"]
+    bot.run(tid)
+    old = bot.handle_update(message(uid=2))["task_id"]
+    set_status(bot.ctx.conn, bot.ctx.log, load_task(bot.ctx.conn, old), TaskStatus.DONE, "done")
+    again = TelegramBot(bot.ctx, FakeTransport())
+    serve(again, lambda: False, timeout=1)
+    assert said(bot, f"{tid} done") and again.tx.sent == []

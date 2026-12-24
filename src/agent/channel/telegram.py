@@ -12,11 +12,12 @@ from typing import Protocol
 
 from .. import keystore, retries
 from ..execute.loop import run_task
-from ..kernel.asks import owner, to_resume
+from ..kernel.asks import answers, owner, to_resume
 from ..kernel.db import chain_lock, transaction
 from ..kernel.events import EventLog, sha256_hex
 from ..kernel.tasks import create_task, load_task, set_status
 from ..kernel.types import Budget, TaskContract, TaskStatus
+from ..runlock import RunLockBusy
 from ..security.origin import GITHUB, TELEGRAM, clamp_budget
 from ..shown import cut
 
@@ -34,6 +35,12 @@ MAX_SEEN_UPDATES = 1000
 QUIET_S = 5 * 86400.0
 
 REFUSED = f"{TELEGRAM}:refused"
+
+OWED = f"{TELEGRAM}:owed"
+
+# a delegated part goes on with the task that gave it away, never by itself
+ITS_OWN_TASK = ("NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id=tasks.parent_id AND e.type='delegation.opened' "
+                "AND json_extract(e.payload_json, '$.child_task_id')=tasks.id)")
 
 
 class Transport(Protocol):
@@ -225,6 +232,7 @@ class TelegramBot:
         self.queued = False
         self._resume: collections.deque = collections.deque()
         self._later: dict[str, float] = {}
+        self._unsent: collections.deque = collections.deque()
         self._album = None
         self._stop = threading.Event()
 
@@ -300,9 +308,46 @@ class TelegramBot:
 
     def _waiting(self) -> list[str]:
         rows = self.ctx.conn.execute(
-            "SELECT id FROM tasks WHERE origin=? AND status IN ('pending', 'running') ORDER BY created_at, rowid",
-            (TELEGRAM,)).fetchall()
+            f"SELECT id FROM tasks WHERE origin=? AND status IN ('pending', 'running') AND {ITS_OWN_TASK} "
+            "ORDER BY created_at, rowid", (TELEGRAM,)).fetchall()
         return [r[0] for r in rows]
+
+    def _owe(self, task_id: str) -> None:
+        self.ctx.conn.execute("INSERT OR IGNORE INTO webhook_deliveries(hook, delivery_id, task_id, created_at) VALUES (?,?,?,?)",
+                              (OWED, task_id, task_id, time.time()))
+        self.ctx.conn.commit()
+
+    def _tell_result(self, task_id: str, text: str) -> None:
+        chat = self._chat(task_id)
+        if chat is not None and not self._send(chat, text, task_id):
+            return
+        self.ctx.conn.execute("DELETE FROM webhook_deliveries WHERE hook=? AND delivery_id=? AND EXISTS "
+                              "(SELECT 1 FROM tasks WHERE id=? AND status IN ('done', 'failed', 'halted'))",
+                              (OWED, task_id, task_id))
+        self.ctx.conn.commit()
+
+    def _owed(self) -> list[str]:
+        return [r[0] for r in self.ctx.conn.execute(
+            "SELECT t.id FROM webhook_deliveries d JOIN tasks t ON t.id=d.delivery_id WHERE d.hook=? "
+            "AND t.status IN ('done', 'failed', 'halted') ORDER BY d.created_at, d.rowid", (OWED,)).fetchall()]
+
+    def _tell_owed(self, task_id: str) -> None:
+        if task_id not in self._owed():
+            return
+        row = self.ctx.conn.execute(
+            "SELECT content FROM artifacts WHERE task_id=? AND kind='answer' AND json_extract(origin_json, '$.source')='final' "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
+        last = self.ctx.log.last(task_id, "task.status_changed")
+        status = last and last["payload"].get("reason") or load_task(self.ctx.conn, task_id).status.value
+        self._tell_result(task_id, f"{task_id} {status}\n\n{row[0] if row else ''}")
+
+    def _due(self, task_id: str) -> bool:
+        # asked under the run lock: another program may have ended the task since it was listed
+        answered = {self._owner(a.task_id) for a in answers(self.ctx.conn, origin=TELEGRAM)}
+        if load_task(self.ctx.conn, task_id).status not in (TaskStatus.PENDING, TaskStatus.RUNNING) and task_id not in answered:
+            return False
+        self._owe(task_id)
+        return True
 
     def allowed(self, sender) -> bool:
         return str(sender) in {a["sender"] for a in allowed_senders(self.ctx.conn, self.cfg)}
@@ -365,24 +410,30 @@ class TelegramBot:
         return {"action": "created", "task_id": task.id, "chat_id": chat}
 
     def run(self, task_id: str) -> dict:
-        chat = self._chat(task_id)
         try:
-            result = run_task(self.ctx, task_id)
+            result = run_task(self.ctx, task_id, due=lambda: self._due(task_id))
+        except RunLockBusy:
+            self._owe(task_id)
+            self._later[task_id] = time.monotonic() + retries.MAX_WAIT_S
+            return {"action": "busy"}
         except Exception as e:  # noqa: BLE001
             why = f"{type(e).__name__}: {e}"
-            if not self._again(task_id, why) and chat is not None:
-                self._send(chat, f"{task_id} failed: {why}", task_id)
+            if not self._again(task_id, why):
+                self._tell_result(task_id, f"{task_id} failed: {why}")
             return {"action": "failed", "error": why}
+        if result.status == "not_due":
+            self._tell_owed(task_id)
+            return {"action": "not_due"}
         if result.status == "paused" and result.approval_id:
             self._ask(task_id, result.approval_id)
             return {"action": "parked", "approval_id": result.approval_id}
-        if chat is not None:
-            self._send(chat, f"{task_id} {result.status}\n\n{result.answer or (result.reason if result.status == 'already_done' else '')}", task_id)
+        why = result.reason if result.status in ("already_done", "retry_limit") else ""
+        self._tell_result(task_id, f"{task_id} {result.status}\n\n{result.answer or why}")
         return {"action": "finished", "status": result.status}
 
     def _again(self, task_id: str, why: str) -> bool:
         task = load_task(self.ctx.conn, task_id)
-        if task.status not in (TaskStatus.PENDING, TaskStatus.PAUSED):
+        if task.status not in (TaskStatus.PENDING, TaskStatus.PAUSED, TaskStatus.RUNNING):
             return False
         n = len(self.ctx.log.events(task_id, "retry.started", match={"what": "The task"})) + 1
         stopped = n > self.ctx.config.limits.max_retries
@@ -519,11 +570,12 @@ class TelegramBot:
                 return task_id
         if self._resume:
             return self._resume.popleft()
-        rows = self.ctx.conn.execute(
-            "SELECT id FROM tasks WHERE origin=? AND status='pending' ORDER BY created_at, rowid", (TELEGRAM,))
-        return next((r[0] for r in rows.fetchall() if r[0] not in self._later), None)
+        return next((t for t in self._waiting() if t not in self._later), None)
 
     def drain_once(self) -> str | None:
+        if self._unsent:
+            self._tell_owed(task_id := self._unsent.popleft())
+            return task_id
         task_id = self._next()
         if task_id is not None:
             try:
@@ -553,6 +605,7 @@ class TelegramBot:
         self.queued, self._stop = True, stop
         self.resend_pending()
         self.resume_decided()
+        self._unsent.extend(self._owed())
 
         w = threading.Thread(target=self._keep_going, args=(stop, "The Telegram tasks stopped", self.drain_once, 0.05),
                              name="telegram-queue", daemon=True)
