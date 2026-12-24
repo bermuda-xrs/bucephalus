@@ -269,14 +269,14 @@ def test_the_planner_never_edits_code(ctx, task, monkeypatch):
 
     def work(c, cid):
         seen.append(c is ctx)
-        d = gate_tool_call(ctx, task, WRITE_FILE, {"path": "work/a/x.txt", "content": "x"}, phase=ctx.phase)
+        d = gate_tool_call(ctx, task, WRITE_FILE, {"path": "work/a/x.txt", "content": "x"}, phase=ctx.phase(task.id))
         seen.append(d.allowed)
         return _finish(c, cid)
 
     monkeypatch.setattr(board, "_work", work)
     assert run_task(ctx, task.id).status == "done"
     assert seen == [False, False, False, False]
-    assert ctx.phase == "execute"
+    assert ctx.phase(task.id) == "execute"
 
 
 @needs_git

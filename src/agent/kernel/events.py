@@ -71,6 +71,7 @@ EVENT_TYPES = frozenset(
         "review.skipped",
         "channel.approved_by",
         "channel.refused",
+        "approval.asked",
         "approval.consumed",
         "skills.frozen",
         "session.opened",

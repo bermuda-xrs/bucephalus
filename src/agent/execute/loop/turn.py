@@ -41,7 +41,7 @@ def _verified_state(ctx, task_id: str) -> dict:
 
 
 def run_task(ctx, task_id: str, due=None) -> TaskResult:
-    from ...plan.board import is_board, run_board
+    from ...plan.board import by_hand, is_board, run_board
     from ...runlock import task_lock
 
     with task_lock(ctx, task_id):
@@ -53,7 +53,10 @@ def run_task(ctx, task_id: str, due=None) -> TaskResult:
         retry = retries.failed_before(ctx, task, board)
         if retry is not None and not retries.begin(ctx, task, retry):
             return TaskResult(task_id, "retry_limit", reason=retries.shown(ctx, task_id)[-1])
-        return run_board(ctx, task_id) if board else _run_task(ctx, task_id, retry)
+        if board:
+            return run_board(ctx, task_id)
+        with by_hand(ctx, task):
+            return _run_task(ctx, task_id, retry)
 
 
 def open_run(ctx, task) -> None:
@@ -186,7 +189,6 @@ def _work(ctx, task, retry: retries.Retry | None) -> TaskResult:
 
             tail = render_tail(entries)
             backend = ctx.router.choose("step", task, step)
-            ctx.executing_backend = backend.name
 
             tail, step_schema = _envelope(ctx, backend, tail, _final_withheld(ctx, task, backend, step),
                                           observed=_observed(ctx, task))
@@ -413,9 +415,6 @@ def _work(ctx, task, retry: retries.Retry | None) -> TaskResult:
         ctx.log.append(task.id, "task.crashed",
                        {"error": f"{type(e).__name__}: {e}"})
         return _final_sweep(ctx, task, "crashed", best_answer, 0)
-
-    finally:
-        ctx.executing_backend = None
 
 
 def _park(ctx, task, entries, p: TaskPaused) -> TaskResult:

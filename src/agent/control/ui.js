@@ -128,7 +128,7 @@ async function loadAlerts() {
   if (was !== S.unsafe) redraw();
   if (!crit) return;
   try {
-    for (const r of a.retries || []) if (!S.toldRetries.has(r.id)) { S.toldRetries.add(r.id); toast(r.text); notify(({price: "Cost is an estimate", budget: "Most of the budget is spent", schedule: "A schedule is paused", "web.wait": "A page was skipped", "mcp.trouble": "Some MCP tools are off"})[r.kind] || "Trying again", r.text); }
+    for (const r of a.retries || []) if (!S.toldRetries.has(r.id)) { S.toldRetries.add(r.id); toast(r.text); notify(({price: "Cost is an estimate", budget: "Most of the budget is spent", schedule: "A schedule is paused", approval: "An approval was not used", "web.wait": "A page was skipped", "mcp.trouble": "Some MCP tools are off"})[r.kind] || "Trying again", r.text); }
     const box = $("#integrity");
     box.hidden = !crit.length;
     box.innerHTML = crit.length ? `<strong>The record does not verify.</strong>
@@ -637,8 +637,14 @@ async function savePreset() {
   const ex = MODELS && MODELS.executor, rv = MODELS && MODELS.reviewer;
   const body = {executor_model: ex && ex.local ? ex.model : null, reviewer_model: rv && rv.local ? rv.model : null,
                 scope: $("#scope").value.trim() || "work", budget_usd: usd === "" ? null : Number(usd), budget_seconds: null};
+  const put = extra => api(`/presets/${encodeURIComponent(name)}`, {method: "PUT", body: JSON.stringify({...body, ...extra})});
   try {
-    await api(`/presets/${encodeURIComponent(name)}`, {method: "PUT", body: JSON.stringify(body)});
+    try { await put({}); }
+    catch (e) {
+      if (e.status !== 409) throw e;
+      if (!confirm("The reviewer and the executor would be the same model. A model does not review its own actions, so every action it would review waits for you. Save it anyway?")) return;
+      await put({accept_same_model: true});
+    }
     toast(`Saved ${name}.`);
     if (S.preset === name) S.presetBody = body;
   } catch (e) { return toast(e.message, true); }
@@ -652,7 +658,7 @@ async function applyPreset(name) {
   $("#scope").value = p.scope;
   $("#budUsd").value = p.budget_usd == null ? "" : p.budget_usd;
   S.preset = name; S.presetBody = p; showPreset(); loadModels();
-  toast(`New tasks start from ${name}.`);
+  toast(`New tasks start from ${name}.` + (p.warning ? ` ${p.warning}.` : ""), !!p.warning);
 }
 async function deletePreset(name) {
   if (!confirm(`Delete the preset ${name}? Tasks that started from it keep the record.`)) return;
@@ -2038,7 +2044,7 @@ const PANES = {
         ${ex.warning ? `<p class="caveat">${esc(ex.warning)}</p>` : ""}` : '<p class="note">No executor is configured.</p>'}
       ${rv ? `<dl class="kv"><dt>Reviewer</dt><dd><code>${esc(rv.model)}</code></dd>
         <dt>Served by</dt><dd>${rv.local ? `<code>${esc(rv.endpoint)}</code>` : "not a local server; set in the config"}</dd></dl>
-        ${ex && rv.model === ex.model && rv.endpoint === ex.endpoint ? '<p class="caveat">The reviewer and the executor are the same model, so the reviewer can share its blind spots. A different model reviews more independently.</p>' : ""}` : ""}
+        ${ex && rv.model === ex.model ? '<p class="caveat">The reviewer and the executor are the same model. A model does not review its own actions, so every action it would review waits for you. Choose a different reviewer to have them reviewed.</p>' : ""}` : ""}
       ${d.servers.map(server).join("") || '<p class="note">No local model servers in the config.</p>'}`;
   },
   async analytics() {
@@ -2654,7 +2660,7 @@ async function runModel() {
 }
 $("#modelPick").addEventListener("change", async e => {
   const model = e.target.value;
-  try { await post("/models/select", {model}); toast(`New tasks run on ${model}.`); }
+  try { const r = await post("/models/select", {model}); toast(r.warning || `New tasks run on ${model}.`, !!r.warning); }
   catch (err) { toast(err.message, true); }
   loadModels();
 });

@@ -22,11 +22,15 @@ class ToolPolicy:
     def denies(self, tool_name: str) -> bool:
         return tool_name in self.denied or tool_name.startswith(self.denied_prefixes)
 
-    def narrowed_by(self, more: frozenset[str], reason: str) -> "ToolPolicy":
+    def lifted_by(self, other: "ToolPolicy") -> list[str]:
+        return sorted([n for n in self.denied if not other.denies(n)]
+                      + [f"{p}*" for p in self.denied_prefixes if not p.startswith(other.denied_prefixes)])
+
+    def narrowed_by(self, more: frozenset[str], reason: str, prefixes: tuple[str, ...] = ()) -> "ToolPolicy":
         return ToolPolicy(
             denied=frozenset(self.denied) | frozenset(more),
             reason="; ".join(x for x in (self.reason, reason) if x),
-            denied_prefixes=self.denied_prefixes,
+            denied_prefixes=tuple(dict.fromkeys((*self.denied_prefixes, *prefixes))),
         )
 
     @classmethod

@@ -85,7 +85,11 @@ def cmd_approve(ctx, args, console) -> int:
             f"current draft is {plan.id[:12]}[/red]"
         )
         return 1
-    approve_plan(ctx, task, plan)
+    try:
+        approve_plan(ctx, task, plan)
+    except ValueError as e:
+        console.print(str(e), style="red", markup=False)
+        return 1
     console.print(f"plan {plan.id[:12]} approved and pinned")
     return 0
 
@@ -96,7 +100,11 @@ def cmd_reject(ctx, args, console) -> int:
     if plan is None:
         console.print("[red]no plan to reject[/red]")
         return 1
-    reject_plan(ctx, task, plan, args.comment or "")
+    try:
+        reject_plan(ctx, task, plan, args.comment or "")
+    except ValueError as e:
+        console.print(str(e), style="red", markup=False)
+        return 1
     console.print("plan rejected; redraft with bucephalus plan")
     return 0
 
@@ -127,7 +135,7 @@ def cmd_run(ctx, args, console) -> int:
     if result.status == "paused":
         console.print(
             Panel(
-                f"{result.reason}\napproval id: {result.approval_id}\n"
+                f"{result.reason}\napproval id: {result.approval_id}\nread it whole: bucephalus approvals\n"
                 f"decide with: bucephalus approvals --decide {result.approval_id} --yes",
                 title="parked for you",
                 border_style=theme["warning"],
@@ -200,7 +208,9 @@ def cmd_approvals(ctx, args, console) -> int:
     theme = load_theme(ctx)
     if args.decide:
         out = ctx.resolve_approval(args.decide, approve=args.yes)
-        console.print(f"{args.decide} → {'approved' if out['approved'] else 'denied'}")
+        said = f"already {out['decision']}; your answer was not used" if out["already_decided"] else \
+            "approved" if out["approved"] else "denied"
+        console.print(f"{args.decide} → {said}")
         return 0
     pend = ctx.pending_approvals()
     if not pend:
@@ -213,8 +223,8 @@ def cmd_approvals(ctx, args, console) -> int:
         t.add_row(a["id"], a["task_id"][:12], a["tool"], a["preview"][:60], a["reason"][:40])
     console.print(t)
     for a in pend:
-        if len(a["preview"]) > 60:  # the table cut it
-            console.print(f"\n{a['id']}  {a['preview']}", markup=False, highlight=False)
+        if len(a["preview"]) > 60 or len(a["reason"]) > 40:  # the table cut it
+            console.print(f"\n{a['id']}  {a['preview']}\nwhy: {a['reason']}", markup=False, highlight=False, soft_wrap=True)
     return 0
 
 

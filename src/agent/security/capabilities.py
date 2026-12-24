@@ -516,16 +516,16 @@ def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateD
     if tool.required_capability == "trusted":
         return GateDecision.needs_approval(
             f"{tool.name} is a trusted-tier action and always parks for a human",
-            preview=render_preview(tool, args),
+            preview=whole_preview(tool, args),
         )
 
     if tool.always_ask:
-        return GateDecision.needs_approval(tool.always_ask, preview=render_preview(tool, args))
+        return GateDecision.needs_approval(tool.always_ask, preview=whole_preview(tool, args))
 
     gh = ctx.config.github.policy
     if tool.side_effecting and task.origin == GITHUB and gh.ask_each_step:
         return GateDecision.needs_approval(f"{tool.name}: github.mode is {gh.mode}, so every gated step asks",
-                                           preview=render_preview(tool, args))
+                                           preview=whole_preview(tool, args))
 
     if tool.side_effecting and arg_taint != Taint.TRUSTED:
         if (ctx.config.autonomy.approve_scoped_writes
@@ -538,7 +538,7 @@ def gate_tool_call(ctx, task, tool, args: dict, phase: str = "execute") -> GateD
             )
         return GateDecision.needs_approval(
             f"{tool.name} with {arg_taint.value} arguments",
-            preview=render_preview(tool, args),
+            preview=whole_preview(tool, args),
         )
 
     return GateDecision.allow_()
@@ -551,6 +551,12 @@ def _shown_whole(tool, args: dict, over: list[str]) -> str:
     text = tool.name + "".join(f"\n{k}: {v}" for k, v in sorted(args.items()) if k not in over)
     text += "".join(f"\n{k}:\n{args[k]}" for k in over)
     return "".join(c if c.isprintable() or c in "\n\t" else c.encode("unicode_escape").decode() for c in text.replace("\r\n", "\n"))
+
+
+def whole_preview(tool, args: dict) -> str:
+    short = render_preview(tool, args)
+    cut = sorted(k for k, v in args.items() if _short(v, 80) != repr(v))
+    return _shown_whole(tool, args, cut) if cut or len(short) >= 300 else short
 
 
 def render_preview(tool, args: dict, limit: int = 300) -> str:

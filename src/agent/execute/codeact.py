@@ -51,7 +51,7 @@ def make_tool_handler(ctx, task, step: int = 0):
         except ToolNotExposed as e:
             raise ToolCallDenied(str(e)) from None
 
-        decision = gate_tool_call(ctx, task, spec, args, phase=ctx.phase)
+        decision = gate_tool_call(ctx, task, spec, args, phase=ctx.phase(task.id))
         if decision.verdict == "deny":
             raise ToolCallDenied(decision.reason)
         if decision.verdict == "needs_approval":

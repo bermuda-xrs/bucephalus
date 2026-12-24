@@ -146,7 +146,10 @@ def register(app: FastAPI, ctx) -> None:
         plan = load_plan(ctx, task_id)
         if plan is None or plan.id != body.plan_id:
             raise HTTPException(409, "plan_id does not match the current draft")
-        approve_plan(ctx, task, plan, body.edits)
+        try:
+            plan = approve_plan(ctx, task, plan, body.edits)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from None
         return {"plan_id": plan.id, "status": "approved"}
 
     @app.post("/tasks/{task_id}/run")
@@ -294,5 +297,8 @@ def register(app: FastAPI, ctx) -> None:
         plan = load_plan(ctx, task_id)
         if plan is None or plan.id != body.plan_id:
             raise HTTPException(409, "plan_id does not match the current draft")
-        reject_plan(ctx, task, plan, body.comment)
+        try:
+            reject_plan(ctx, task, plan, body.comment)
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from None
         return {"plan_id": plan.id, "status": "rejected"}

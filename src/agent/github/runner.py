@@ -9,7 +9,7 @@ from email.utils import parsedate_to_datetime
 
 from ..gitmode import GitModeError
 from ..security.origin import GITHUB
-from ..kernel.asks import answers, ask, consume
+from ..kernel.asks import answers, ask, consume, unusable
 from ..security.capabilities import render_preview
 from .app import AppSetupError
 from ..kernel.receipts import WAIT_S, execute_once, idempotency_key
@@ -258,6 +258,7 @@ def _broke(ctx, tid: str, e: Exception) -> dict:
 
 def run_pending(ctx, gh: Gh, run_isolated: repair.RunIsolated | None = None,
                 hurry: bool = False) -> list[dict]:
+    from ..kernel.tasks import load_task
     from ..who import local_user
 
     policy, out = ctx.config.github.policy, start_kept(ctx, gh, hurry)
@@ -274,9 +275,10 @@ def run_pending(ctx, gh: Gh, run_isolated: repair.RunIsolated | None = None,
     for a in answers(ctx.conn, asker="harness", question="pr_push", origin=GITHUB):
         entry = {"task_id": a.task_id, "status": "approved" if a.approved else "denied"}
         if a.approved:
-            entry.update(_approved(ctx, a, "push", hurry, lambda: _approved_push(ctx, gh, a, a.by or local_user(ctx.config))))
+            entry.update(_approved(ctx, a, "push", hurry, lambda: _push(
+                ctx, gh, load_task(ctx.conn, a.task_id), a.by or local_user(ctx.config), asked_head=a.args.get("head") or "?")))
         else:
-            consume(ctx.conn, ctx.log, a, "denied")
+            consume(ctx.conn, a, "denied")
         out.append(entry)
     for a in answers(ctx.conn, asker="harness", question="pr_merge", origin=GITHUB):
         entry = {"task_id": a.task_id, "status": "approved" if a.approved else "denied"}
@@ -285,31 +287,35 @@ def run_pending(ctx, gh: Gh, run_isolated: repair.RunIsolated | None = None,
                 ctx, a.task_id, policy.client(gh, task_repo(ctx.conn, a.task_id), a.task_id), a.args.get("url", ""),
                 a.args.get("head", ""), a.by or local_user(ctx.config), auto=False)))
         else:
-            consume(ctx.conn, ctx.log, a, "denied")
+            consume(ctx.conn, a, "denied")
         out.append(entry)
     return out
 
 
 def _approved(ctx, a, what: str, hurry: bool, act) -> dict:
-    from .. import schedule as sched
-
+    if why := unusable(ctx.conn, a):
+        if not consume(ctx.conn, a, "void"):
+            return {}
+        notice(ctx, a.task_id, "github.trouble", {
+            "text": f"The approved {what} of bucephalus/{a.task_id} was not done: {why}. You are asked again"})
+        return _ask_again(ctx, a, what, _recorded(ctx, a), f"the approved {what} was not done: {why}")
     tried = ctx.log.events(a.task_id, "retry.started", match={"approval_id": a.id})
     if tried and not hurry and (left := tried[-1]["created_at"] + grown(len(tried)) - time.time()) > 0:
         return {f"{what}_waits": round(left)}
     try:
-        out = act()
+        out = _once(ctx, a, what, act)
     except Exception as e:  # noqa: BLE001
         why = plain(str(e) or type(e).__name__, 300)
         n, limit = len(tried) + 1, ctx.config.limits.max_retries
         name = f"The approved {what} of bucephalus/{a.task_id}"
         if n > limit:
+            if not consume(ctx.conn, a, "approved"):
+                return {f"{what}_failed": why}
             text = f"{name} was not tried again: {why}. You are asked again; raise limits.max_retries to allow more retries"
             ctx.log.append(a.task_id, "retry.stopped", {"what": f"The approved {what}", "approval_id": a.id, "why": why, "text": text})
             notice(ctx, a.task_id, "github.trouble", {"text": text})
-            aid = ask(ctx.conn, a.task_id, a.question, a.args, f"{what} bucephalus/{a.task_id} at {str(a.args.get('head'))[:12]}",
-                      f"the approved {what} failed {n} time{'s' if n > 1 else ''}: {why}", asker="harness")
-            consume(ctx.conn, ctx.log, a, "approved")
-            return {f"{what}_failed": why, "approval_id": aid, "notification": sched.notify_parked(ctx, a.task_id, aid)}
+            return {f"{what}_failed": why, **_ask_again(ctx, a, what, a.args,
+                                                        f"the approved {what} failed {n} time{'s' if n > 1 else ''}: {why}")}
         text = f"{name} is being tried again, retry {n} of {limit}, in {round(grown(n) / 60)} minutes: {why}. Your approval is kept"
         ctx.log.append(a.task_id, "retry.started", {"what": f"The approved {what}", "retry": n, "max": limit,
                                                     "approval_id": a.id, "why": why, "text": text})
@@ -317,29 +323,39 @@ def _approved(ctx, a, what: str, hurry: bool, act) -> dict:
         return {f"{what}_failed": why}
     if f"{what}_waits" in out:
         return out
-    consume(ctx.conn, ctx.log, a, "approved")
-    if why := out.get(f"{what}_refused"):
+    if consume(ctx.conn, a, "approved") and (why := out.get(f"{what}_refused")):
         notice(ctx, a.task_id, "github.trouble", {
             "text": f"The approved {what} of bucephalus/{a.task_id} was refused, and the approval is used up: {why}"})
     return out
 
 
-def _approved_push(ctx, gh: Gh, a, by: str) -> dict:
+def _ask_again(ctx, a, what: str, args: dict, why: str) -> dict:
     from .. import schedule as sched
+
+    aid = ask(ctx.conn, a.task_id, a.question, args,
+              f"{what} {args.get('url') or f'bucephalus/{a.task_id}'} at {str(args.get('head'))[:12]}", why, asker="harness")
+    return {"approval_id": aid, "notification": sched.notify_parked(ctx, a.task_id, aid)}
+
+
+def _recorded(ctx, a) -> dict:
     from ..kernel.tasks import load_task
 
-    key = idempotency_key(a.task_id, a.id, "pr_push", a.args)
-    out = execute_once(ctx.conn, key, "pr_push", a.args, lambda: _push(ctx, gh, load_task(ctx.conn, a.task_id), by,
-                                                                       asked_head=a.args.get("head") or "?"))
+    if a.question == "pr_push":
+        return {"head": _head(ctx, load_task(ctx.conn, a.task_id))}
+    pr = pr_state(ctx.conn, a.task_id)
+    return {"url": pr.url, "head": pr.head}
+
+
+def _once(ctx, a, what: str, act) -> dict:
+    key = idempotency_key(a.task_id, a.id, a.question, a.args)
+    out = execute_once(ctx.conn, key, a.question, a.args, act)
     if not out.get("outcome_unknown"):
         return out
     since = ctx.conn.execute("SELECT created_at FROM receipts WHERE idempotency_key=?", (key,)).fetchone()
     if since and time.time() < since[0] + WAIT_S:
-        return {"push_waits": round(since[0] + WAIT_S - time.time())}
-    aid = ask(ctx.conn, a.task_id, "pr_push", a.args, f"push bucephalus/{a.task_id} at {str(a.args.get('head'))[:12]}",
-              "the approved push stopped before its result was recorded, so it may or may not have happened; look at the "
-              "branch on GitHub, then approve to push again", asker="harness")
-    return {"approval_id": aid, "notification": sched.notify_parked(ctx, a.task_id, aid)}
+        return {f"{what}_waits": round(since[0] + WAIT_S - time.time())}
+    return _ask_again(ctx, a, what, a.args, f"the approved {what} stopped before its result was recorded, so it may or may not "
+                                            f"have happened; look at the branch on GitHub, then approve to {what} again")
 
 
 def _deliver(ctx, gh: Gh, task) -> dict:

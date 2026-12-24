@@ -101,7 +101,7 @@ class BucephalusTUI(App):
                             yield RichLog(id="output", wrap=True, markup=False)
                             yield Tree("tool trail", id="trail")
                     with TabPane("approvals", id="approvals"):
-                        yield RichLog(id="queue", markup=False)
+                        yield RichLog(id="queue", wrap=True, min_width=1, markup=False)
                     with TabPane("!! alerts", id="alerts_tab"):
                         yield RichLog(id="alerts", markup=False)
                 with Horizontal(id="ask"):
@@ -344,7 +344,11 @@ class BucephalusTUI(App):
             self.notify("No drafted plan to sign.")
             return
         task = load_task(self.ctx.conn, self.task_id)
-        approve_plan(self.ctx, task, self.plan, [])
+        try:
+            approve_plan(self.ctx, task, self.plan, [])
+        except ValueError as e:
+            self.notify(str(e), severity="error")
+            return
         self.plan = None
         self.notify("Signed. It's running.")
         self._run(task.id)
@@ -362,8 +366,13 @@ class BucephalusTUI(App):
         from ..kernel.tasks import load_task
         from ..plan.planner import reject_plan
 
-        reject_plan(self.ctx, load_task(self.ctx.conn, self.task_id), self.plan, why)
         self.mode = "ask"
+        try:
+            reject_plan(self.ctx, load_task(self.ctx.conn, self.task_id), self.plan, why)
+        except ValueError as e:
+            self.notify(str(e), severity="error")
+            self.attach(self.task_id)
+            return
         self.query_one("#goal", Input).placeholder = "what should it do? Enter drafts a plan"
         self.notify("Sent back. Write a new message to draft again.")
         self.attach(self.task_id)
@@ -380,7 +389,10 @@ class BucephalusTUI(App):
             self.notify("Nothing on this task is waiting. Open the one under Needs you.")
             return
         a = pending[0]
-        self.ctx.resolve_approval(a["id"], approve)
+        if (r := self.ctx.resolve_approval(a["id"], approve))["already_decided"]:
+            self.notify(f"Already {r['decision']}. Your answer was not used.")
+            self.attach(a["task_id"])
+            return
         self.notify("Allowed once. It carries on." if approve else "Refused. It carries on without it.")
         self.attach(a["task_id"])
         self._resume(a["task_id"])

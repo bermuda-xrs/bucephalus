@@ -42,6 +42,7 @@ class Transport(Protocol):
 
 
 MAX_MESSAGE = 4000  # HttpTransport cuts a longer one
+MAX_SHOWN = 6 * MAX_MESSAGE
 
 
 class HttpTransport:
@@ -262,12 +263,12 @@ class TelegramBot:
         log.warning(text)
         retries.notice(self.ctx, None, "telegram.trouble", {"text": text})
 
-    def _send(self, chat, text: str, task_id: str | None = None, buttons: list | None = None) -> None:
+    def _send(self, chat, text: str, task_id: str | None = None, buttons: list | None = None) -> bool:
         limit = self.ctx.config.limits.max_retries
         for n in range(1, limit + 2):
             try:
                 self.tx.send_message(chat, text, buttons=buttons)
-                return
+                return True
             except Exception as e:  # noqa: BLE001
                 why, last = _why(e), n > limit
             if task_id:
@@ -277,6 +278,7 @@ class TelegramBot:
                               + ("It is not tried again" if last else f"It is tried again, retry {n} of {limit}"))
             if not last:
                 self._stop.wait(retries.wait_s(min(n, 6), 0))
+        return False
 
     def _reply(self, callback_id: str, text: str) -> None:
         try:
@@ -379,12 +381,19 @@ class TelegramBot:
             return
         text = f"approval needed for {task_id}\ntool: {p['tool']}\n{p['preview']}\nwhy: {p['reason']}"
         buttons = [{"text": "deny", "callback_data": f"deny:{approval_id}"}]
-        if len(text) > MAX_MESSAGE:
+        if len(text) > MAX_SHOWN:
             text = (f"approval needed for {task_id}\ntool: {p['tool']}\nwhy: {p['reason']}\n\nIt is too long to show here. "
                     "Read it and decide in the console or with `bucephalus approvals`.")
         else:
             buttons.insert(0, {"text": "approve", "callback_data": f"approve:{approval_id}"})
-        self._send(chat, text, task_id, [buttons])
+        size = MAX_MESSAGE - 20
+        parts = [text] if len(text) <= MAX_MESSAGE else [text[i:i + size] for i in range(0, len(text), size)]
+        if len(parts) > 1:  # Telegram refuses a message that is only spaces, and the reader must see that none is missing
+            parts = [f"[{n} of {len(parts)}]\n{part}" for n, part in enumerate(parts, 1)]
+        if not all(self._send(chat, part, task_id) for part in parts[:-1]):
+            parts, buttons = [f"A part of the question for {task_id} could not be sent, so it can only be denied here. Read it "
+                              "whole and decide in the console or with `bucephalus approvals`."], buttons[-1:]
+        self._send(chat, parts[-1], task_id, [buttons])
 
     def _handle_callback(self, cb: dict) -> dict:
         sender = (cb.get("from") or {}).get("id", "")

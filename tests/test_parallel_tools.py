@@ -198,7 +198,7 @@ def test_the_capability_gate_also_refuses_the_whole_batch(tmp_path):
     t = new_task(ctx)
     ctx.taint_tracker(t.id).observe("secrets from a web page /etc/shadow",
                                     Taint.UNTRUSTED)
-    ctx.phase = "plan"
+    ctx.planning.add(t.id)
 
     out = tool_parallel(ctx, t, [
         {"tool": "read_file", "args": {"path": "work/f0.txt"}},

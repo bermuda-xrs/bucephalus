@@ -451,8 +451,9 @@ tests/         the spec's acceptance tests, per milestone, + source invariants
   cliffs well below the maximum.
 - **`autonomy.auto_review_backend: review`** is a separate backend on a
   different model from `cloud`. The spec's own config set this to `cloud`
-  while the executor is also `cloud`, which trips the anti-collusion assertion
-  on the first review the system performs.
+  while the executor is also `cloud`. A model never reviews its own actions: the
+  models that really answered are compared at each review, also after a plan-limit
+  switch, and when they are the same the action waits for you.
 - **`local_allowlist`** starts at five purposes. Expand it only from
   `skill_trials` data. `plan` and `review` are deliberately absent.
 

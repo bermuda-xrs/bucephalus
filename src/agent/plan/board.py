@@ -5,6 +5,7 @@ import json
 import os
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 
@@ -18,6 +19,7 @@ _PIN = "board.spec_pinned"
 _MOVES = ("board.item_taken", "board.item_renewed", "board.item_returned", "board.item_done", "board.item_blocked",
           "board.item_paused", "board.item_unpaused")
 _FINISHED = ("done", "blocked")
+_STOPS = ("human requested", "superseded by steer")
 
 
 class LeaseLost(RuntimeError):
@@ -98,7 +100,8 @@ def _lease(ctx) -> float:
 
 
 def _overlap(a: str, b: str) -> bool:
-    x, y = (PurePosixPath(os.path.normpath(p).replace(os.sep, "/")) for p in (a, b))
+    # Windows and macOS do not tell two names apart by case; elsewhere this only makes two items take turns
+    x, y = (PurePosixPath(os.path.normpath(p).replace(os.sep, "/").casefold()) for p in (a, b))
     return x == y or x in y.parents or y in x.parents
 
 
@@ -113,17 +116,47 @@ def coupling(plan) -> dict[str, set[str]]:
     return marks
 
 
-def _ready(its: list[Item], marks: dict[str, set[str]]) -> Item | None:
+def _in_turn(plan) -> tuple[list, list]:
+    # each step after the ones it depends on, and the steps that no order can place
+    left, turn, placed = list(plan.steps), [], set()
+    while free := next((s for s in left if placed.issuperset(s.depends_on)), None):
+        left.remove(free)
+        turn.append(free)
+        placed.add(free.id)
+    return turn, left
+
+
+def _ready(its: list[Item], marks: dict[str, set[str]], plan) -> Item | None:
     state = {i.id: i for i in its}
-    for n, i in enumerate(its):
-        if i.status != "todo":
+    steps = _in_turn(plan)[0]
+    for n, s in enumerate(steps):
+        if state[s.id].status != "todo" or any(state[j].status != "done" for j in s.depends_on):
             continue
-        ties = marks.get(i.id, set())
-        earlier = {j.id for j in its[:n]} & ties
-        if all(state[j].status in _FINISHED for j in earlier) and all(
-                state[j].status not in ("doing", "paused") for j in ties if j in state):
-            return i
+        ties = marks[s.id]
+        if all(state[j.id].status in _FINISHED for j in steps[:n] if j.id in ties) and all(
+                state[j].status not in ("doing", "paused") for j in ties):
+            return state[s.id]
     return None
+
+
+def _block_the_unreachable(ctx, task_id: str, plan) -> None:
+    if not any(s.depends_on for s in plan.steps):
+        return
+    turn, never = _in_turn(plan)
+    with chain_lock(), transaction(ctx.conn) as w:
+        state = {i.id: i for i in items(w, task_id, plan)}
+        log = EventLog(w)
+
+        def block(s, note: str) -> None:
+            if state[s.id].status == "todo":
+                state[s.id].status = "blocked"
+                log.append(task_id, "board.item_blocked", {"item": s.id, "child": state[s.id].child, "note": note})
+
+        for s in never:
+            block(s, f"it depends on {', '.join(s.depends_on)[:200]}, which can never be done first")
+        for s in turn:
+            if bad := next((j for j in s.depends_on if state[j].status == "blocked"), None):
+                block(s, f"it depends on step {bad[:200]}, which is blocked")
 
 
 def claim(ctx, task_id: str, plan, worker: str = "main") -> Item | None:
@@ -132,7 +165,7 @@ def claim(ctx, task_id: str, plan, worker: str = "main") -> Item | None:
     marks = coupling(plan)
     with chain_lock(), transaction(ctx.conn) as w:
         its = items(w, task_id, plan)
-        free = _ready(its, marks) or next((i for i in its if i.status == "doing" and i.until <= now()), None)
+        free = _ready(its, marks, plan) or next((i for i in its if i.status == "doing" and i.until <= now()), None)
         if free is not None:
             child = free.child if free.status == "todo" and free.child else new_task_id()
             free.status, free.child, free.worker, free.until = "doing", child, worker, _lease(ctx)
@@ -161,6 +194,26 @@ def _unpause(ctx, task_id: str, plan) -> None:
 
 def _held(its: list[Item], child_id: str) -> Item | None:
     return next((i for i in its if i.status == "doing" and i.child == child_id), None)
+
+
+@contextmanager
+def by_hand(ctx, child):
+    # a person can run the child of a paused item; the item is held meanwhile, and the board settles the result
+    def move(status: str, etype: str, **more) -> bool:
+        with chain_lock(), transaction(ctx.conn) as w:
+            item = next((i for i in _replay(w, child.parent_id, {}) if i.child == child.id and i.status == status), None)
+            if item is not None:
+                log = EventLog(w)
+                log.append(child.parent_id, etype, {"item": item.id, "child": child.id, **more})
+        return item is not None
+
+    held = child.parent_id is not None and ctx.log.has(child.parent_id, "board.item_paused", match={"child": child.id}) \
+        and move("paused", "board.item_taken", worker="by hand", until=_lease(ctx))
+    try:
+        yield
+    finally:
+        if held:
+            move("doing", "board.item_paused", reason="its task was run by hand")
 
 
 def keep_lease(ctx, child) -> None:
@@ -338,6 +391,17 @@ def _cycle(ctx, task, plan, item: Item, spec: str, branch: str | None):
     return "settled", None
 
 
+def _stopped(ctx, task) -> str | None:
+    from ..kernel.types import TaskStatus
+
+    if task.status != TaskStatus.PAUSED:
+        return None
+    # a worker of this board pauses it too, for its own item; the others then go on
+    last = ctx.log.last(task.id, "task.status_changed")
+    why = last["payload"].get("reason") if last else None
+    return why if why in _STOPS else None
+
+
 def _work_items(ctx, task_id: str, plan, worker: str, branch: str | None, idle=None, settled=None):
     from ..kernel.tasks import load_task
 
@@ -345,8 +409,11 @@ def _work_items(ctx, task_id: str, plan, worker: str, branch: str | None, idle=N
     while True:
         task = load_task(ctx.conn, task_id)
         spec = verify_spec_pin(ctx, task)
+        _block_the_unreachable(ctx, task_id, plan)
         if not any(i.status in ("todo", "doing") for i in items(ctx.conn, task_id, plan)):
             return "drained", n, paused
+        if _stopped(ctx, task):
+            return "stopped", n, paused
         if task.budget.exhausted():
             return "budget", n, paused
         item = held.pop(0) if held else claim(ctx, task_id, plan, worker)
@@ -419,7 +486,7 @@ def _fan_out(ctx, task_id: str, plan, worker: str, branch: str | None, cap: int)
             c.close()
             settled()
 
-    phase, ctx.phase = ctx.phase, "plan"
+    ctx.planning.add(task_id)
     try:
         threads = [threading.Thread(target=run, args=(wid,), name=f"board-{wid}") for wid in ids]
         for t in threads:
@@ -427,7 +494,7 @@ def _fan_out(ctx, task_id: str, plan, worker: str, branch: str | None, cap: int)
         for t in threads:
             t.join()
     finally:
-        ctx.phase = phase
+        ctx.planning.discard(task_id)
     if errors:
         raise errors[0]
     return outs
@@ -453,13 +520,16 @@ def _finish(ctx, task_id: str, plan, outs: list[tuple]):
     task, its = load_task(ctx.conn, task_id), _shown(ctx, task_id, plan)
     n = sum(o[1] for o in outs)
     paused = next((o[2] for o in outs if o[2] is not None), None)
+    still_open = any(i.status in ("todo", "doing", "paused") for i in its)
+    if still_open and (why := _stopped(ctx, task)):
+        return TaskResult(task.id, "paused", _progress(its), n, why)
     if paused is not None:
         set_status(ctx.conn, ctx.log, task, TaskStatus.PAUSED, paused.reason)
         return TaskResult(task.id, "paused", None, n, paused.reason, paused.approval_id)
     if any(o[0] == "budget" for o in outs):
         set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "budget_exhausted")
         return TaskResult(task.id, "budget_exhausted", _progress(its), n)
-    if any(i.status in ("todo", "doing", "paused") for i in its):
+    if still_open:
         return TaskResult(task.id, "running", _progress(its), n, "other workers hold the rest of the board")
     blocked = any(i.status == "blocked" for i in its)
     set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED if blocked else TaskStatus.DONE,
@@ -472,22 +542,31 @@ def run_board(ctx, task_id: str, worker: str = "main"):
     from ..execute.loop import open_run
     from ..kernel.tasks import load_task, set_status
     from ..kernel.types import TaskStatus
+    from ..runlock import RunLockBusy
     from .planner import verify_plan_pin
 
     with _worker_lock(ctx, task_id, worker):
-        task = load_task(ctx.conn, task_id)
-        open_run(ctx, task)
         try:
+            task = load_task(ctx.conn, task_id)
+            open_run(ctx, task)
             plan = verify_plan_pin(ctx, task)
             _unpause(ctx, task.id, plan)
             branch = _run_branch(ctx, task)
             cap = max(1, ctx.config.limits.board_workers)
             outs = ([_work_items(ctx, task.id, plan, worker, branch)] if cap == 1
                     else _fan_out(ctx, task.id, plan, worker, branch, cap))
-        except IntegrityError:
-            set_status(ctx.conn, ctx.log, load_task(ctx.conn, task_id), TaskStatus.FAILED, "integrity_halt")
+            return _finish(ctx, task.id, plan, outs)
+        except RunLockBusy:
             raise
-        return _finish(ctx, task.id, plan, outs)
+        except Exception as e:
+            task = load_task(ctx.conn, task_id)
+            if isinstance(e, IntegrityError):
+                if task.status != TaskStatus.FAILED:
+                    set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "integrity_halt")
+            elif task.status == TaskStatus.RUNNING:
+                ctx.log.append(task_id, "task.crashed", {"error": f"{type(e).__name__}: {e}"})
+                set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "crashed")
+            raise
 
 
 def unfinished(conn) -> list[str]:

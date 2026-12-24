@@ -113,7 +113,7 @@ def tool_parallel(ctx, task, calls: list | None = None, step: int = 0) -> dict:
                                {"tool": name, "step": step, "in_batch": True})
             return {"ok": False, "denied": name, "error": str(e),
                     "applied": False}
-        decision = gate_tool_call(ctx, task, spec, args, phase=ctx.phase)
+        decision = gate_tool_call(ctx, task, spec, args, phase=ctx.phase(task.id))
         if decision.verdict != "allow":
             if task is not None:
                 ctx.log.append(task.id, "human.denied",
