@@ -68,6 +68,17 @@ def write_first(bot):
                                     + "</action>", '<final>{"answer": "done"}</final>')
 
 
+def test_a_task_that_starts_at_once_still_answers_in_its_chat(bot, monkeypatch):
+    def slow(*a, **k):
+        task = create_task(*a, **k)
+        time.sleep(0.5)  # the worker looks for new tasks all this time
+        return task
+
+    monkeypatch.setattr(telegram, "create_task", slow)
+    bot.tx.updates = [message(text="quick one", uid=1)]
+    assert serve(bot, lambda: said(bot, " done"), timeout=8), "the answer was sent nowhere"
+
+
 def test_a_failed_poll_is_tried_again_and_the_user_is_told(bot):
     bot.tx.updates = [message(text="after the blip", uid=1)]
     bot.tx.get_updates = fails(bot.tx.get_updates, 2, TransportError("getUpdates failed: no route"))
