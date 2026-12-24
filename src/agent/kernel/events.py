@@ -174,11 +174,11 @@ class EventLog:
 
     def _link(self, task_id: str, etype: str, payload: dict) -> str:
         row = self.conn.execute(
-            "SELECT seq, hash FROM events WHERE task_id=? ORDER BY seq DESC LIMIT 1",
+            "SELECT seq, CAST(hash AS BLOB) FROM events WHERE task_id=? AND typeof(seq)='integer' ORDER BY seq DESC LIMIT 1",
             (task_id,),
         ).fetchone()
         seq = (row[0] + 1) if row else 0
-        prev_hash = row[1] if row else GENESIS
+        prev_hash = row[1].decode("latin-1") if row else GENESIS  # a damaged record must not keep a task from being stopped
 
         text = canonical(payload)
         h = sha256_hex(prev_hash + _body(task_id, seq, etype, text))
@@ -204,15 +204,16 @@ class EventLog:
                                            (task_id, seq0, prev)).fetchone():
             return self.verify_from(task_id, None)
         expected = seq0 + 1
-        # as bytes: one text that is not UTF-8 would stop the whole reading
-        for seq, is_text, *stored in self.conn.execute(
-                "SELECT seq, typeof(payload_json)='text', CAST(type AS BLOB), CAST(payload_json AS BLOB), "
+        # as bytes: one text that is not UTF-8 would stop the whole reading. The types count too: SQLite does not find a
+        # text that is stored as bytes, so such a record would verify and still be hidden from every search for it
+        for seq, as_written, *stored in self.conn.execute(
+                f"SELECT seq, {_AS_WRITTEN}, CAST(type AS BLOB), CAST(payload_json AS BLOB), "
                 "CAST(prev_hash AS BLOB), CAST(hash AS BLOB) FROM events WHERE task_id=? AND seq>? ORDER BY seq ASC",
                 (task_id, seq0)).fetchall():
             etype, text, prev_hash, h = (b.decode("latin-1") for b in stored)
-            if (seq != expected or prev_hash != prev or not is_text or not _is_json(text)
+            if (not as_written or seq != expected or prev_hash != prev or not _is_json(text)
                     or sha256_hex(prev_hash + _body(task_id, seq, etype, text)) != h):
-                return seq, None
+                return seq if isinstance(seq, int) else expected, None
             prev = h
             expected += 1
         return None, (expected - 1, prev) if expected else None
@@ -259,6 +260,9 @@ class EventLog:
                 {"seq": seq, "type": etype, "payload": json.loads(payload_json), "created_at": created_at}
                 for seq, etype, payload_json, created_at in rows
             ]
+
+
+_AS_WRITTEN = " AND ".join(["typeof(seq)='integer'", *(f"typeof({c})='text'" for c in ("type", "payload_json", "prev_hash", "hash"))])
 
 
 def _body(task_id: str, seq: int, etype: str, text: str) -> str:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 
 import pytest
 
@@ -17,14 +18,19 @@ DAMAGE = {
     "empty": "payload_json = ''",
     "cut short": "payload_json = substr(payload_json, 1, length(payload_json) - 1)",
     "not text": "payload_json = CAST(payload_json AS BLOB)",
+    "a type that is not text": "type = CAST(type AS BLOB)",
+    "a link that is not text": "prev_hash = CAST(prev_hash AS BLOB)",
+    "a hash that is not text": "hash = CAST(hash AS BLOB)",
     "bytes that are not UTF-8": "payload_json = CAST(x'7bff7d' AS TEXT)",
     "a type that is not UTF-8": "type = CAST(x'ff' AS TEXT)",
     "a link that is not UTF-8": "prev_hash = CAST(x'ff' AS TEXT)",
+    "a hash that is not UTF-8": "hash = CAST(x'ff' AS TEXT)",
 }
 SAME_MEANING = {
     "a second value under one name": '{"approval_id":"EVIL","approval_id":"a1","tool":"x"}',
     "spaces": '{"approval_id": "a1", "tool": "x"}',
     "another order": '{"tool":"x","approval_id":"a1"}',
+    "letters as they are": '{"approval_id":"a1","tool":"Ω"}',
     "an escape": '{"approval_id":"\\u00611","tool":"x"}',
 }
 
@@ -72,6 +78,27 @@ def test_a_task_with_an_unreadable_record_is_stopped_when_it_starts(ctx, two, ch
                             (task.id,)).fetchone()[0] == "integrity_halt"
 
 
+@pytest.mark.parametrize("number", ["CAST(CAST(seq AS TEXT) AS BLOB)", "'x'", "seq + 0.5"])
+@pytest.mark.parametrize("seq", [0, 1, 3])
+def test_a_record_whose_number_is_not_a_whole_number_is_a_break(ctx, two, number, seq):
+    task = two[0]
+    damage(ctx, task.id, f"seq = {number}", seq)
+    assert [f["task_id"] for f in critical(verify_all(ctx.conn, ctx.log, ctx.anchor))] == [task.id]
+    if seq == 3:
+        assert ctx.log.verify(task.id) == (False, 3)
+    with pytest.raises(IntegrityError):
+        run_task(ctx, task.id)
+    assert load_task(ctx.conn, task.id).status == TaskStatus.FAILED
+
+
+@pytest.mark.parametrize("seq", [0, 1, 3])
+def test_a_record_that_no_longer_names_its_task_as_text_is_found(ctx, two, seq):
+    other = sqlite3.connect(ctx.config.resolve_state(ctx.config.db_path), isolation_level=None)  # with no foreign keys
+    other.execute("UPDATE events SET task_id=CAST(task_id AS BLOB) WHERE task_id=? AND seq=?", (two[0].id, seq))
+    other.close()
+    assert [f["task_id"] for f in critical(verify_all(ctx.conn, ctx.log, ctx.anchor))] == [two[0].id]
+
+
 def test_a_new_unreadable_record_is_found_at_the_next_poll(ctx, two):
     assert critical(panels.integrity_findings(ctx)) == []
     ctx.log.append(two[0].id, "model.called", {})
@@ -107,10 +134,12 @@ def test_a_damaged_record_is_kept_as_evidence(ctx, two):
 
 @pytest.mark.parametrize("text", SAME_MEANING.values(), ids=SAME_MEANING)
 def test_a_record_must_be_the_very_text_that_was_written(ctx, two, text):
-    assert json.loads(text) == {"approval_id": "a1", "tool": "x"}
-    ctx.conn.execute("UPDATE events SET payload_json=? WHERE task_id=? AND seq=1", (text, two[0].id))
-    assert ctx.log.verify(two[0].id) == (False, 1)
-    assert critical(verify_all(ctx.conn, ctx.log, ctx.anchor))[0]["detail"] == "chain break at seq 1"
+    seq = ctx.log.count(two[0].id)
+    ctx.log.append(two[0].id, "human.approved", json.loads(text))
+    assert ctx.log.verify(two[0].id) == (True, None)
+    ctx.conn.execute("UPDATE events SET payload_json=? WHERE task_id=? AND seq=?", (text, two[0].id, seq))
+    assert ctx.log.verify(two[0].id) == (False, seq)
+    assert critical(verify_all(ctx.conn, ctx.log, ctx.anchor))[0]["detail"] == f"chain break at seq {seq}"
 
 
 ODD = [{}, {"text": "Βουκεφάλας 🐴 \ud83d \x00 \" \\ \u2028"}, {"n": [0.1, 1e22, 1e-7, -0.0, 10**30, float("inf")]},
