@@ -31,9 +31,8 @@ if (-not (Test-Path "$venv\Scripts\python.exe")) {
     & $py -m venv $venv
 }
 & "$venv\Scripts\python.exe" -m pip install --quiet --upgrade pip
-& "$venv\Scripts\python.exe" -m pip install --quiet `
-    pydantic httpx httpx2 anthropic pyyaml fastapi uvicorn scipy rich textual "platformdirs>=4.8" "cryptography>=42" "pytest<9.2" pytest-asyncio "pytest-xdist<3.9" pytest-timeout pytest-cov ruff pywebview "agent-client-protocol<2" "microsoft-copilot-sdk<3" `
-    "sympy==1.13.3"
+& "$venv\Scripts\python.exe" "$here\scripts\install_dependencies.py"
+if ($LASTEXITCODE -ne 0) { throw "the dependencies were not installed" }
 
 Write-Host "`nverifying..." -ForegroundColor Cyan
 & "$venv\Scripts\python.exe" -c "import pydantic, scipy, rich, fastapi, yaml, httpx, pytest; print('dependencies ok')"
