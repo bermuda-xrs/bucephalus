@@ -5,11 +5,8 @@ import sqlite3
 import time
 from pathlib import Path
 
-from .events import EventLog
-
-
-class IntegrityError(RuntimeError):
-    ...
+from .db import chain_lock
+from .events import EventLog, IntegrityError
 
 
 def _is_chain_hash(value: str) -> bool:
@@ -86,6 +83,8 @@ def _classify(conn: sqlite3.Connection, log: EventLog, task_id: str,
 def resume(
     conn: sqlite3.Connection, task_id: str, log: EventLog, anchor: Anchor
 ) -> None:
+    if not _exists(conn, task_id):
+        raise KeyError(f"no such task: {task_id}")
     ok, bad_seq = log.verify(task_id)
     if not ok:
         try:
@@ -141,6 +140,36 @@ def verify_memory(store) -> dict | None:
     return {"task_id": "__memory__", "severity": "critical", "detail": detail}
 
 
+def _exists(conn: sqlite3.Connection, task_id: str) -> bool:
+    return conn.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone() is not None
+
+
+def _unfinished_removal(conn: sqlite3.Connection, anchor: Anchor, task_id: str) -> bool:
+    if not _exists(conn, task_id) or anchor.latest(TOMBSTONE + task_id) == REVOKED:
+        return False
+    with chain_lock(conn):  # a removal that is going on now ends first
+        return _exists(conn, task_id) and anchor.latest(TOMBSTONE + task_id) != REVOKED
+
+
+def _gone(conn: sqlite3.Connection, anchor: Anchor, task_id: str) -> dict:
+    last = anchor.latest(TOMBSTONE + task_id)
+    try:  # a record from before removals has no table; this check never migrates what it reads
+        row = conn.execute("SELECT head FROM task_tombstones WHERE task_id=?", (task_id,)).fetchone()
+    except sqlite3.OperationalError:
+        row = None
+    if last and last != REVOKED and row and row[0] == last:
+        return {"task_id": task_id, "severity": "info",
+                "detail": f"removed on purpose from the console; the anchor holds its last hash "
+                          f"({last[:12]}) and nothing of its content"}
+    if anchor.latest(task_id) is None:
+        return {"task_id": task_id, "severity": "critical",
+                "detail": "the task and its record disappeared during this check, and nothing says that it was removed on purpose"}
+    return {"task_id": task_id, "severity": "critical",
+            "detail": "the anchor has a checkpoint for this task and the "
+                      "database has no record of it - deleted after it "
+                      "was checkpointed"}
+
+
 def verify_all(conn: sqlite3.Connection, log: EventLog, anchor: Anchor,
                memory=None, seen: dict | None = None) -> list[dict]:
     # seen holds the last link found good for each task; with it, only what came after is read
@@ -151,28 +180,13 @@ def verify_all(conn: sqlite3.Connection, log: EventLog, anchor: Anchor,
             findings.append(found)
     known = {r[0] for r in conn.execute("SELECT id FROM tasks").fetchall()}
     marked = anchor.all_tasks()
-    try:  # a record from before removals has no table; this check never migrates what it reads
-        removed = dict(conn.execute("SELECT task_id, head FROM task_tombstones").fetchall())
-    except sqlite3.OperationalError:
-        removed = {}
     for task_id in sorted(t[len(TOMBSTONE):] for t in marked if t.startswith(TOMBSTONE)):
-        if task_id in known and anchor.latest(TOMBSTONE + task_id) != REVOKED:
+        if task_id in known and _unfinished_removal(conn, anchor, task_id):
             findings.append({"task_id": task_id, "severity": "info",
                              "detail": "a removal of this task did not finish; it is still here, so delete it again"})
     for task_id in sorted(marked - known):
-        if task_id.startswith(TOMBSTONE):
-            continue
-        last = anchor.latest(TOMBSTONE + task_id)
-        if last and last != REVOKED and removed.get(task_id) == last:
-            findings.append({"task_id": task_id, "severity": "info",
-                             "detail": f"removed on purpose from the console; the anchor holds its last hash "
-                                       f"({last[:12]}) and nothing of its content"})
-            continue
-        if not task_id.startswith(("plan:", "schedule:")):
-            findings.append({"task_id": task_id, "severity": "critical",
-                             "detail": "the anchor has a checkpoint for this task and the "
-                                       "database has no record of it - deleted after it "
-                                       "was checkpointed"})
+        if not task_id.startswith((TOMBSTONE, "plan:", "schedule:")) and not _exists(conn, task_id):
+            findings.append(_gone(conn, anchor, task_id))
     from ..schedule import seal
 
     try:  # a record from before schedules has no table; this check never migrates what it reads
@@ -195,12 +209,15 @@ def verify_all(conn: sqlite3.Connection, log: EventLog, anchor: Anchor,
     for task_id in sorted(known):
         bad, link = log.verify_from(task_id, seen.get(task_id))
         seen[task_id] = link
+        state = None if bad is not None else _classify(conn, log, task_id, heads.get(task_id))
+        if (bad is not None or link is None or state == ANCHOR_REWRITTEN) and not _exists(conn, task_id):
+            findings.append(_gone(conn, anchor, task_id))
+            continue
         if bad is not None:
             findings.append(
                 {"task_id": task_id, "severity": "critical", "detail": f"chain break at seq {bad}"}
             )
             continue
-        state = _classify(conn, log, task_id, heads.get(task_id))
         if state == ANCHOR_REWRITTEN:
             findings.append(
                 {
