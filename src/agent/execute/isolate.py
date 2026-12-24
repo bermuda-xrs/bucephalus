@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import ipaddress
+import logging
 import os
 import re
 import secrets
@@ -19,6 +20,8 @@ from ..paths import user_data_dir
 from ..platform import current as _platform
 from .shadow import _is_link
 
+log = logging.getLogger("agent.isolate")
+
 PREFIX = "bucephalus-iso-"
 GITHUB_HOSTS = ("github.com", "api.github.com", "codeload.github.com", "raw.githubusercontent.com",
                 "objects.githubusercontent.com")
@@ -26,6 +29,7 @@ PORT = 443
 OUTPUT_CAP = 16000
 REFUSED = 199
 STEP_TIMEOUT = 120
+RETRY_TIMEOUT = 30
 IMPORT_TIMEOUT = 600
 SETUP = ("run `bucephalus isolation setup <alpine-minirootfs-x86_64.tar.gz>` once; "
          "docs/DEFERRED.md D102 has the download and the steps")
@@ -38,6 +42,8 @@ _SECRET = re.compile(r"^((.+)?\.env(rc|[._-].+)?|_?\.?netrc|\.git-credentials|\.
                      r"|service[_-]?account.*\.json|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|.+\.tfstate(\.backup)?|.+\.tfvars(\.json)?"
                      r"|.+\.(pem|key|p8|p12|pfx|ppk|jks|keystore|kdbx))$", re.I)
 _NOT_SECRET = re.compile(r"\.(example|sample|template|dist)\Z", re.I)
+
+_in_use: set[str] = set()
 
 Wsl = Callable[[list[str], Path | None, float | None], tuple[int, bytes]]
 
@@ -97,10 +103,32 @@ def decode(raw: bytes) -> str:
 def unregister(wsl: Wsl, name: str) -> None:
     if not _NAME.fullmatch(name):
         raise ValueError(f"{name!r} is not a distro this module made; it is never unregistered")
+    _in_use.discard(name)
+    why = _try(wsl, ["--unregister", name])
+    if why:
+        _try(wsl, ["--terminate", name], RETRY_TIMEOUT)
+        why = _try(wsl, ["--unregister", name], RETRY_TIMEOUT)
+    if why and name in _listed(wsl, name):
+        log.warning("the isolated system %s could not be removed (%s). The next isolated run tries again; to remove it yourself, "
+                    "run `wsl --unregister %s`", name, why, name)
+
+
+def _try(wsl: Wsl, args: list[str], timeout: float = STEP_TIMEOUT) -> str:
     try:
-        wsl(["--unregister", name], None, STEP_TIMEOUT)
+        code, out = wsl(args, None, timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return str(e)
+    return f"exit {code}: {decode(out).strip()[-300:]}" if code else ""
+
+
+def _listed(wsl: Wsl, unknown: str = "") -> list[str]:
+    try:
+        code, out = wsl(["--list", "--quiet"], None, STEP_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
-        pass
+        if not unknown:
+            raise
+        code, out = 1, b""
+    return decode(out).split() if code == 0 else [unknown]
 
 
 def setup(rootfs: Path, *, wsl: Wsl | None = None, image: Path | None = None) -> Path:
@@ -147,7 +175,9 @@ def _resolve(host: str) -> list[str]:
 
 
 def _new_name() -> str:
-    return f"{PREFIX}{os.getpid()}-{secrets.token_hex(4)}"
+    name = f"{PREFIX}{os.getpid()}-{secrets.token_hex(4)}"
+    _in_use.add(name)
+    return name
 
 
 def _must(got: tuple[int, bytes], what: str) -> None:
@@ -157,10 +187,9 @@ def _must(got: tuple[int, bytes], what: str) -> None:
 
 
 def _sweep(wsl: Wsl) -> None:
-    code, out = wsl(["--list", "--quiet"], None, STEP_TIMEOUT)
-    for name in decode(out).split() if code == 0 else []:
+    for name in _listed(wsl):
         m = _NAME.fullmatch(name)
-        if m and int(m[1]) != os.getpid() and not alive(int(m[1])):
+        if m and (name not in _in_use if int(m[1]) == os.getpid() else not alive(int(m[1]))):
             unregister(wsl, name)
 
 
