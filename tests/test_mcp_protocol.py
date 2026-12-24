@@ -67,7 +67,7 @@ def test_any_other_server_request_gets_method_not_found(server):
     assert "-32601" in s.stderr_tail and "this client offers no sampling/createMessage" in s.stderr_tail
 
 
-@pytest.mark.parametrize("err, want", [({"code": 1, "message": "M" * 400}, "M" * 300), ("plain words", "plain words")])
+@pytest.mark.parametrize("err, want", [({"code": 1, "message": "M" * 400}, "M" * 297 + "..."), ("plain words", "plain words")])
 def test_a_server_error_becomes_its_message(server, err, want):
     s = server(raw={"initialize": {"error": err}})
     with pytest.raises(McpError) as e:

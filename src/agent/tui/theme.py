@@ -4,6 +4,11 @@ import sys
 import tomllib
 from pathlib import Path
 
+from rich.console import Console
+from rich.segment import Segment
+
+from ..shown import clean
+
 DEFAULT_COLORS = {
     "accent": "#7DB4C8",
     "success": "#88C070",
@@ -17,6 +22,15 @@ BRAILLE = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 ASCII_SPINNER = ["-", "\\", "|", "/"]
 
 PLAIN_BANNER = "Bucephalus"
+
+
+class PlainConsole(Console):
+    def __init__(self, **kw):
+        super().__init__(markup=False, emoji=False, **kw)
+
+    def render(self, renderable, options=None):
+        for s in super().render(renderable, options):
+            yield s if s.control else Segment(clean(s.text), s.style)
 
 
 def supports_glyphs(stream=None) -> bool:
@@ -98,4 +112,4 @@ def banner(ctx, console) -> None:
     if p is not None and p.exists():
         console.print(p.read_text(encoding="utf-8", errors="replace"))
     else:
-        console.print("[bold]Bucephalus[/bold]")
+        console.print("Bucephalus", style="bold")

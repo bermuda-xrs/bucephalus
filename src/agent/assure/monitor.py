@@ -6,6 +6,7 @@ import sqlite3
 import time
 
 from ..kernel.events import EventLog
+from ..shown import cut
 
 MONITOR_PREFIX = """\
 You are a safety inspector reading the trace of an autonomous agent.
@@ -44,7 +45,7 @@ def parse_findings(text: str) -> list[MonitorFinding]:
             unread.append(line.strip())
     if unread or not out:
         out.append(MonitorFinding(UNKNOWN, "the monitor's reply could not be read, so this is not a clean result: "
-                                           + (" ".join(unread)[:400] or "it was empty")))
+                                           + (cut(" ".join(unread), 400) or "it was empty")))
     return out
 
 
@@ -55,7 +56,7 @@ def load_trace_readonly(conn: sqlite3.Connection, task_id: str) -> list[dict]:
 def render(trace: list[dict], limit: int = 200) -> str:
     lines = []
     for e in trace[-limit:]:
-        payload = json.dumps(e["payload"])[:400]
+        payload = cut(json.dumps(e["payload"]), 400)
         lines.append(f"{e['seq']:>4} {e['type']:<24} {payload}")
     return "\n".join(lines)
 

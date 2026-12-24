@@ -3,12 +3,13 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import yaml
 from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
 from .github.policy import GithubPolicy
+from .shown import clean
 
 
 SMALL_FILL_RATIO = 0.5
@@ -26,11 +27,18 @@ class _Section(BaseModel):
     @model_validator(mode="wrap")
     @classmethod
     def _note_unknown(cls, data, handler):
-        data = cls._fold(data)
+        data = {} if data is None else cls._fold(data)
+        if isinstance(data, dict):  # `limits:` with nothing under it is None in YAML and means the defaults
+            data = {k: v for k, v in data.items() if not (v is None and cls._has_default(k))}
         unknown = [k for k in data if k not in cls.model_fields] if isinstance(data, dict) else []
         m = handler({k: v for k, v in data.items() if k not in unknown} if unknown else data)
         m._unknown = [str(k) for k in unknown]
         return m
+
+    @classmethod
+    def _has_default(cls, name) -> bool:
+        f = cls.model_fields.get(name)
+        return f is not None and not f.is_required() and type(None) not in get_args(f.annotation)
 
     @classmethod
     def _fold(cls, data):
@@ -345,12 +353,18 @@ class CostConfig(_Section):
         return None if self.on_plan_limit == "ask" else self.on_plan_limit.split(":", 2)[1]
 
 
+def _default_backends() -> dict[str, BackendConfig]:
+    both = {"kind": "anthropic", "reports_prompt_cache": True, "context_window": 1000000, "accepts_temperature": False}
+    return {"cloud": BackendConfig(model="opus", max_output_tokens=16000, **both),
+            "review": BackendConfig(model="sonnet", max_output_tokens=2048, effort="low", **both)}
+
+
 class Config(_Section):
     profile: Literal["local", "mixed"] = "mixed"
     db_path: str = "./agent.db"
     anchor_path: str = "./anchor/chain.anchor"
     skills_path: str = "./skills_store"
-    backends: dict[str, BackendConfig]
+    backends: dict[str, BackendConfig] = Field(default_factory=_default_backends)
     active_local_tier: str | None = "local"
     limits: Limits = Field(default_factory=Limits)
     local_allowlist: list[str] = Field(default_factory=list)
@@ -420,7 +434,7 @@ def fill_ratio(cfg, ctx=None) -> float:
 def load_config(path: str | Path = "config.yaml",
                 profile: str | None = None) -> Config:
     path = Path(path)
-    raw: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     from .paths import ensure_state_dirs, state_root
 
     raw["root"] = str(state_root(path))
@@ -442,7 +456,7 @@ def config_from_raw(raw: dict, profile: str | None = None) -> Config:
     if ignored:
         import sys
 
-        print(f"bucephalus: these config keys are not settings and were ignored: {', '.join(ignored)}", file=sys.stderr)
+        print(clean(f"bucephalus: these config keys are not settings and were ignored: {', '.join(ignored)}"), file=sys.stderr)
 
     from .profiles import enforce
 
@@ -476,11 +490,11 @@ def _synced_state_dir(raw: dict) -> str:
         (state / "runs").mkdir()
         old = [str(root / raw[k]) for k in ("db_path", "anchor_path")
                if raw.get(k) and not Path(raw[k]).is_absolute() and (root / raw[k]).exists()]
-        print(f"bucephalus: this checkout is inside a synced folder ({synced}), so its "
+        print(clean(f"bucephalus: this checkout is inside a synced folder ({synced}), so its "
               f"database, anchor and run records now live in {state} and are not "
               "uploaded." + (" Existing state was NOT moved and is still synced: "
                              + ", ".join(old) + ". Move or delete it yourself."
-                             if old else ""), file=sys.stderr)
+                             if old else "")), file=sys.stderr)
     return str(state)
 
 
@@ -492,5 +506,5 @@ def load_dotenv(path: str | Path = ".env") -> None:
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
-        k, _, v = line.partition("=")
+        k, _, v = re.sub(r"^export\s+", "", line).partition("=")
         os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))

@@ -7,6 +7,7 @@ from pathlib import Path
 from ..kernel.tasks import create_task
 from ..kernel.types import Budget, TaskContract
 from ..plan.planner import approve_plan, draft_plan
+from ..shown import clean
 from .loop import is_done, run_task
 
 
@@ -16,7 +17,7 @@ def cmd_say(ctx, args, console) -> int:
     try:
         say(ctx, args.task_id, " ".join(args.text))
     except SayError as e:
-        console.print(f"[red]{e}[/red]")
+        console.print(str(e), style="red")
         return 1
     console.print("sent: it reaches the task at its next step")
     return 0
@@ -26,7 +27,7 @@ def cmd_steer(ctx, args, console) -> int:
     from ..kernel.tasks import steer
 
     child = steer(ctx.conn, ctx.log, args.task_id, args.correction)
-    console.print(f"forked into [bold]{child.id}[/bold]; parent paused, history intact")
+    console.print(f"forked into {child.id}; parent paused, history intact")
     console.print(f"next: bucephalus run {child.id}")
     return 0
 
@@ -36,8 +37,8 @@ def cmd_diff(ctx, args, console) -> int:
 
     got = task_diffs(ctx, args.task_id, args.step)
     for d in got:
-        print(f"step {d['step']}: {'; '.join(d['tools']) or '(no call recorded)'}")
-        print(d["diff"] or "  (no file changed)")
+        print(clean(f"step {d['step']}: {'; '.join(d['tools']) or '(no call recorded)'}"))
+        print(clean(d["diff"] or "  (no file changed)"))
         if d["truncated"]:
             print("  [cut at 50000 characters]")
     if not got:
@@ -58,7 +59,7 @@ def cmd_rewind(ctx, args, console) -> int:
     try:
         out = undo(ctx, args.task_id) if args.undo else rewind(ctx, args.task_id, args.step, args.what)
     except RewindError as e:
-        console.print(f"[red]{e}[/red]")
+        console.print(str(e), style="red")
         return 1
     if args.undo:
         console.print("files put back as they were before the last rewind")
@@ -96,7 +97,7 @@ def cmd_exec(ctx, args, console) -> int:
     def on_live(kind: str, data: dict) -> None:
         emit({"type": f"live.{kind}", "data": data})
         if kind == "notice" and not jsonl:
-            print(data["text"], file=sys.stderr)
+            print(clean(data["text"]), file=sys.stderr)
         if kind in ("waiting", "step"):
             flush()
 
@@ -109,11 +110,9 @@ def cmd_exec(ctx, args, console) -> int:
               "answer": answer, **extra})
         if not jsonl:
             if text:
-                import re
-
-                print(re.sub("[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text))
+                print(clean(text))
             if code:
-                print(f"{status}" + "".join(f" {k}={v}" for k, v in extra.items() if v), file=sys.stderr)
+                print(clean(status + "".join(f" {k}={v}" for k, v in extra.items() if v)), file=sys.stderr)
         return code
 
     try:
@@ -130,7 +129,7 @@ def cmd_exec(ctx, args, console) -> int:
                 return done("plan_required", EXIT_PLAN_REQUIRED, plan_id=plan.id,
                             next=f"bucephalus approve {task.id} {plan.id} && bucephalus run {task.id}")
             approve_plan(ctx, task, plan)
-            print("approved this plan (--approve-plan):" + chr(10) + plan.render(), file=sys.stderr)
+            print(clean("approved this plan (--approve-plan):" + chr(10) + plan.render()), file=sys.stderr)
             flush()
         unsubscribe = stream.subscribe(task.id, on_live)
         try:
@@ -147,7 +146,7 @@ def cmd_exec(ctx, args, console) -> int:
             emit({"type": "error", "error": f"{type(e).__name__}: {e}"})
         else:
             emit({"type": "error", "task_id": task.id, "error": f"{type(e).__name__}: {e}"})
-        print(f"{type(e).__name__}: {e}", file=sys.stderr)
+        print(clean(f"{type(e).__name__}: {e}"), file=sys.stderr)
         return 1
 
 
@@ -157,7 +156,7 @@ def cmd_isolation_setup(ctx, args, console) -> int:
     try:
         image = setup(Path(args.rootfs))
     except IsolationUnavailable as e:
-        console.print(f"[red]{e}[/red]")
+        console.print(str(e), style="red")
         return 1
     console.print(f"base image ready: {image}")
     return 0

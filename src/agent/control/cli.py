@@ -26,14 +26,14 @@ def cmd_restore(ctx, args, console) -> int:
     try:
         r = system.restore(ctx, args.backup)
     except system.Unsound as e:
-        console.print(f"[red]not restored:[/red] the backup fails its check: {e}")
+        console.print(f"not restored: the backup fails its check: {e}", style="red")
         return 1
     except RunLockBusy:
-        console.print("[red]not restored:[/red] the console is running; stop it first")
+        console.print("not restored: the console is running; stop it first", style="red")
         return 2
     except OSError as e:
-        console.print(f"[red]not restored:[/red] {e}. Stop anything else using the state folder and try again; "
-                      "what was already moved is in the newest replaced-* folder there.")
+        console.print(f"not restored: {e}. Stop anything else using the state folder and try again; "
+                      "what was already moved is in the newest replaced-* folder there.", style="red")
         return 1
     console.print(f"restored {r['restored']}: {r['tasks']} tasks, {r['events']} records. "
                   f"What it replaced is in {r['replaced']}")

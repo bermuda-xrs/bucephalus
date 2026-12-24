@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ..cost import BudgetStop
 from ..execute.evidence import schema_route, written_files
+from ..shown import cut
 from ..execute.isolate import looks_secret
 from ..gitmode import GitModeError, git, toplevel
 from ..kernel.types import TaskContract, VerifyResult
@@ -134,7 +135,7 @@ class JudgeVerifier:
                          for m in mechanical)
         n = secrets.token_hex(8)
         parts = {"task": contract.goal, "done_checks": f"- {contract.success_criterion}",
-                 "artifact": _THINK.sub("", artifact)[:4000],
+                 "artifact": cut(_THINK.sub("", artifact), 4000),
                  "diff": _diff(self.ctx, task, str(root or self.ctx.config.root), scope) or "none",
                  "files": chr(10).join(shown) or "none", "mechanical": checks.strip()}
         tail = "\n".join(f"<{k}-{n}>\n{v}\n</{k}-{n}>" for k, v in parts.items())

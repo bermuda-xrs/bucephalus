@@ -23,13 +23,13 @@ def cmd_skills(ctx, args, console) -> int:
         try:
             prov = ctx.skills.declare_drafted_from(sid, _parse_drafted_from(raw))
         except (KeyError, ValueError) as e:
-            console.print(f"[red]{e}[/red]")
+            console.print(str(e), style="red")
             return 1
-        console.print(f"skill [bold]{sid[:12]}[/bold] declares drafted_from="
+        console.print(f"skill {sid[:12]} declares drafted_from="
                       f"{prov['drafted_from']!r}")
         if prov["trials_before_declaration"]:
-            console.print(f"[yellow]declared after {prov['trials_before_declaration']} "
-                          "trials were recorded; that count is written beside it[/]")
+            console.print(f"declared after {prov['trials_before_declaration']} "
+                          "trials were recorded; that count is written beside it", style="yellow")
         return 0
 
     if args.from_arsenal:
@@ -38,16 +38,16 @@ def cmd_skills(ctx, args, console) -> int:
         try:
             sid = to_skill(ctx, args.from_arsenal)
         except ValueError as e:
-            console.print(f"[red]{e}[/red]")
+            console.print(str(e), style="red")
             return 1
-        console.print(f"stored [bold]{sid[:12]}[/bold] as a candidate. Its drafting set is undeclared: "
+        console.print(f"stored {sid[:12]} as a candidate. Its drafting set is undeclared: "
                       f"bucephalus skills --declare-drafted-from {sid} KEYS|none, then paired trials")
         return 0
 
     if args.add:
         path = Path(args.add)
         if not path.exists():
-            console.print(f"[red]no such file: {path}[/red]")
+            console.print(f"no such file: {path}", style="red")
             return 1
         body = path.read_text(encoding="utf-8")
         provenance = {"drafted_by": "human", "source_file": str(path)}
@@ -60,11 +60,11 @@ def cmd_skills(ctx, args, console) -> int:
             provenance=provenance,
             status="candidate",
         )
-        console.print(f"stored [bold]{sid[:12]}[/bold] as a candidate")
+        console.print(f"stored {sid[:12]} as a candidate")
         if args.drafted_from is None:
-            console.print("[yellow]no --drafted-from: the gate refuses every paired "
+            console.print("no --drafted-from: the gate refuses every paired "
                           "trial of this skill until its drafting set is declared "
-                          f"(bucephalus skills --declare-drafted-from {sid} KEYS|none)[/]")
+                          f"(bucephalus skills --declare-drafted-from {sid} KEYS|none)", style="yellow")
         console.print(
             f"next: run paired trials, then\n"
             f"  python bench/run.py paired {sid} --suite bench/tasks"
@@ -77,7 +77,7 @@ def cmd_skills(ctx, args, console) -> int:
                                        "detail": decision.detail}))
         if decision.verdict == "promote" and args.yes:
             promote(ctx, args.gate, decision, human_approved=True)
-            console.print("[green]promoted[/green]")
+            console.print("promoted", style="green")
         elif decision.verdict == "promote":
             console.print("gate passed. promotion needs a human: re-run with --yes")
         return 0

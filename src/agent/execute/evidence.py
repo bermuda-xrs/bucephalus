@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 
+from ..shown import cut
+
 WRITERS = ("write_file", "edit_file", "apply_patch", "edit_lines")
 
 
@@ -29,8 +31,10 @@ def written_files(ctx, task) -> tuple[list[str], str]:
             if path and path not in files:
                 files.append(path)
         if o.get("tool") in (*WRITERS, "run_command"):
-            diag = content[:1000]
+            diag = cut(content, 1000)
     shown, state, root = [], task_state_paths(ctx, task), str(ctx.config.root)
+    if len(files) > 3:
+        shown.append(f"--- {len(files) - 3} more written files are not shown")
     for path in files[-3:]:
         whole = os.path.abspath(path)
         if (str(Path(whole).resolve()) != whole or not within_scope({"path": whole}, task.contract.artifact_scope, root)[0]
@@ -38,7 +42,7 @@ def written_files(ctx, task) -> tuple[list[str], str]:
             shown.append(f"--- {path} (not shown: outside the scope, protected, or reached through a link)")
             continue
         try:
-            shown.append(f"--- {path}" + chr(10) + Path(whole).read_text(encoding="utf-8")[:1500])
+            shown.append(f"--- {path}" + chr(10) + cut(Path(whole).read_text(encoding="utf-8", errors="replace"), 1500))
         except OSError:
             shown.append(f"--- {path} (could not be read)")
     return shown, diag

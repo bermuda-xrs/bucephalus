@@ -17,6 +17,7 @@ from pathlib import Path
 from ...frozen import interpreter_argv
 from ...kernel.types import Taint
 from ...platform import current
+from ...shown import cut
 from .spec import _STR, ToolSpec, _s, reader, say
 
 
@@ -430,7 +431,7 @@ def tool_grep(ctx, task, pattern: str, path: str = ".",
                     f"the search was stopped in {name}: matching this pattern took more than {GREP_SECONDS} s. Use a "
                     "pattern with fewer repeats (* and +) inside or next to each other, or a narrower path or glob.")}
             lines = text.splitlines() if found else []
-            hits += [{"file": name, "line": n, "text": lines[n - 1].strip()[:300]} for n in found]
+            hits += [{"file": name, "line": n, "text": cut(lines[n - 1].strip(), 300)} for n in found]
             truncated = truncated or len(found) >= most
             if len(hits) >= MAX_GREP_HITS:
                 break
