@@ -50,6 +50,7 @@ EVENT_TYPES = frozenset(
         "memory.written",
         "memory.consolidated",
         "memory.tampered",
+        "memory.busy",
         "tool.search_failed",
         "tool.not_exposed",
         "tools.restricted",

@@ -193,19 +193,25 @@ class AgentContext:
         return self._memory_frozen[task_id]
 
     def _snapshot_memory(self, task_id: str) -> dict:
-        from .memory.store import INTACT, check_fingerprint, tier1_snapshot
+        from .memory.store import INTACT, read_settled, tier1_snapshot
+        from .runlock import RunLockBusy
 
         isolated = bool(self.config.isolate_retrieval)
-        state = check_fingerprint(self.memory)
+        try:
+            state, texts = read_settled(self.memory)
+        except (RunLockBusy, OSError) as e:
+            self.log.append(task_id, "memory.busy",
+                            {"why": str(e), "action": "memory was not read; task continues without persistent memory"})
+            return tier1_snapshot(self.memory, isolated=True)
         if state != INTACT:
             self.log.append(task_id, "memory.tampered",
                             {"state": state,
                              "recorded_present": (self.memory.root / ".fingerprint").exists(),
-                             "current": self.memory.fingerprint(),
+                             "current": self.memory.fingerprint(texts),
                              "action": "tier 1 refused; task continues "
                                        "without persistent memory"})
             isolated = True
-        return tier1_snapshot(self.memory, isolated=isolated)
+        return tier1_snapshot(self.memory, isolated, texts)
 
     def rotate_session(self, task_id: str, seed_artifact: str | None,
                        detail: dict, keep: dict | None = None) -> dict:

@@ -11,6 +11,7 @@ from ..runlock import RunLock
 
 USER_CAP = 1400
 MEMORY_CAP = 2200
+READ_WAIT_S = 2.0
 
 USER_FILE = "USER.md"
 MEMORY_FILE = "MEMORY.md"
@@ -39,17 +40,13 @@ class MemoryEntry:
         return f"- [{self.taint.value}] {self.text}"
 
 
-def _parse(text: str) -> list[MemoryEntry]:
+def parse_entries(text: str) -> list[MemoryEntry]:
     out = []
     for line in text.splitlines():
         m = _ENTRY_RX.match(line.strip())
         if m:
             out.append(MemoryEntry(m.group(2).strip(), Taint(m.group(1))))
     return out
-
-
-def _render(entries: list[MemoryEntry]) -> str:
-    return "\n".join(e.render() for e in entries) + ("\n" if entries else "")
 
 
 class MemoryStore:
@@ -73,13 +70,13 @@ class MemoryStore:
         return p.read_text(encoding="utf-8") if p.exists() else ""
 
     def entries(self, tier: str) -> list[MemoryEntry]:
-        return _parse(self.read_raw(tier))
+        return parse_entries(self.read_raw(tier))
 
     def other_lines(self, tier: str) -> list[str]:
-        return [ln.strip() for ln in self.read_raw(tier).splitlines() if ln.strip() and not _parse(ln)]
+        return [ln.strip() for ln in self.read_raw(tier).splitlines() if ln.strip() and not parse_entries(ln)]
 
-    def lock(self) -> RunLock:
-        return RunLock(self.root.with_name(self.root.name + ".lock"), label="memory", wait_s=10)
+    def lock(self, wait_s: float = 10) -> RunLock:
+        return RunLock(self.root.with_name(self.root.name + ".lock"), label="memory", wait_s=wait_s)
 
     @contextmanager
     def _changing(self):
@@ -110,54 +107,70 @@ class MemoryStore:
                 f"the {tier} cap of {self.cap(tier)}")
 
         with self._changing():
-            kept, dropped = self._consolidate([*self.entries(tier), entry], self.cap(tier))
-            self.path(tier).write_text(_render(kept), encoding="utf-8")
+            before = self.read_raw(tier)
+            gap = "\n" if before and not before.endswith("\n") else ""
+            after, dropped = self._consolidate(tier, f"{before}{gap}{entry.render()}\n", keep=text)
+            self.path(tier).write_text(after, encoding="utf-8")
         return {
             "tier": tier,
             "stored": entry.render(),
-            "entries": len(kept),
-            "chars": len(_render(kept)),
+            "entries": len(parse_entries(after)),
+            "chars": len(after),
             "cap": self.cap(tier),
             "consolidated": [d.render() for d in dropped],
         }
 
     def consolidate(self, tier: str) -> dict:
         with self._changing():
-            before = self.entries(tier)
-            kept, dropped = self._consolidate(before, self.cap(tier))
-            self.path(tier).write_text(_render(kept), encoding="utf-8")
-        return {"tier": tier, "before": len(before), "after": len(kept),
+            before = self.read_raw(tier)
+            after, dropped = self._consolidate(tier, before)
+            self.path(tier).write_text(after, encoding="utf-8")
+        return {"tier": tier, "before": len(parse_entries(before)), "after": len(parse_entries(after)),
                 "dropped": [d.render() for d in dropped],
-                "chars": len(_render(kept)), "cap": self.cap(tier)}
+                "chars": len(after), "cap": self.cap(tier)}
 
-    @staticmethod
-    def _consolidate(entries: list[MemoryEntry],
-                     cap: int) -> tuple[list[MemoryEntry], list[MemoryEntry]]:
+    def _consolidate(self, tier: str, text: str, keep: str = "") -> tuple[str, list[MemoryEntry]]:
         seen: set[str] = set()
-        deduped: list[MemoryEntry] = []
+        lines: list[tuple[str, MemoryEntry | None]] = []
         dropped: list[MemoryEntry] = []
-        for e in entries:
-            k = e.text.lower()
-            if k in seen:
+        for line in text.splitlines(keepends=True):
+            e = next(iter(parse_entries(line)), None)
+            if e and e.text.lower() in seen:
                 dropped.append(e)
                 continue
-            seen.add(k)
-            deduped.append(e)
-        while deduped and len(_render(deduped)) > cap:
-            dropped.append(deduped.pop(0))
-        return deduped, dropped
+            if e:
+                seen.add(e.text.lower())
+            lines.append((line, e))
+        size, kept = sum(len(line) for line, _ in lines), []
+        for line, e in lines:
+            if e and size > self.cap(tier) and e.text.lower() != keep.lower():
+                dropped.append(e)
+                size -= len(line)
+            else:
+                kept.append(line)
+        if size > self.cap(tier):
+            own = sum(len(line) for line, e in lines if not e)
+            raise MemoryTooLarge(
+                f"{self.FILES[tier][0]} holds {own} characters that are not memory lines. A person wrote them, so they "
+                f"are never dropped, and they leave too little room under the limit of {self.cap(tier)}: nothing was "
+                "changed. A person can shorten that text in the file, then run `bucephalus memory --accept`.")
+        return "".join(kept), dropped
 
-    def fingerprint(self) -> str:
+    def texts(self) -> dict[str, str]:
+        return {tier: self.read_raw(tier) for tier in sorted(self.FILES)}
+
+    def fingerprint(self, texts: dict[str, str] | None = None) -> str:
+        texts = self.texts() if texts is None else texts
         h = hashlib.sha256()
         for tier in sorted(self.FILES):
             h.update(tier.encode())
             h.update(b"\0")
-            h.update(self.read_raw(tier).encode("utf-8"))
+            h.update(texts[tier].encode("utf-8"))
             h.update(b"\0")
         return h.hexdigest()
 
-    def snapshot(self) -> dict:
-        return {tier: self.read_raw(tier).rstrip() for tier in sorted(self.FILES)}
+    def snapshot(self, texts: dict[str, str] | None = None) -> dict:
+        return {tier: text.rstrip() for tier, text in (self.texts() if texts is None else texts).items()}
 
 
 BLESSED_FILE = ".fingerprint"
@@ -173,11 +186,14 @@ def forget(store: MemoryStore, text: str) -> list[str]:
     with store.lock():
         accepted = check_fingerprint(store) == INTACT
         for tier in sorted(store.FILES):
-            entries = store.entries(tier)
-            gone = [e for e in entries if needle in e.text.lower()]
+            kept, gone = [], []
+            for line in store.read_raw(tier).splitlines(keepends=True):
+                hit = [e for e in parse_entries(line) if needle in e.text.lower()]
+                gone += hit
+                if not hit:
+                    kept.append(line)
             if gone:
-                store.path(tier).write_text(_render([e for e in entries if e not in gone]),
-                                            encoding="utf-8")
+                store.path(tier).write_text("".join(kept), encoding="utf-8")
                 removed += [f"{tier}: {e.text}" for e in gone]
         if removed and (accepted or not any(store.read_raw(t).strip() for t in store.FILES)):
             _bless(store)
@@ -195,19 +211,26 @@ def _bless(store: MemoryStore) -> str:
     return fp
 
 
-def check_fingerprint(store: MemoryStore) -> str:
+def check_fingerprint(store: MemoryStore, texts: dict[str, str] | None = None) -> str:
+    texts = store.texts() if texts is None else texts
     p = store.root / BLESSED_FILE
     recorded = p.read_text(encoding="utf-8").strip() if p.exists() else None
     if not recorded:
-        empty = all(not store.read_raw(t).strip() for t in store.FILES)
+        empty = not any(t.strip() for t in texts.values())
         return INTACT if empty else UNRECORDED
-    return INTACT if recorded == store.fingerprint() else TAMPERED
+    return INTACT if recorded == store.fingerprint(texts) else TAMPERED
 
 
-def tier1_snapshot(store: MemoryStore | None, isolated: bool) -> dict:
+def read_settled(store: MemoryStore) -> tuple[str, dict[str, str]]:
+    with store.lock(READ_WAIT_S):
+        texts = store.texts()
+        return check_fingerprint(store, texts), texts
+
+
+def tier1_snapshot(store: MemoryStore | None, isolated: bool, texts: dict[str, str] | None = None) -> dict:
     if store is None or isolated:
         return {tier: "" for tier in sorted(MemoryStore.FILES)}
-    return store.snapshot()
+    return store.snapshot(texts)
 
 
 def render_for_prefix(snapshot: dict) -> str:

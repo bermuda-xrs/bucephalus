@@ -6,6 +6,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 
+from .db import transaction
 from .events import EventLog
 from .types import Taint
 
@@ -103,13 +104,17 @@ def find(conn: sqlite3.Connection, query: str, layers=None, limit: int = DEFAULT
 
 
 def sync_memory(conn: sqlite3.Connection, store) -> None:
-    conn.execute("DELETE FROM search_index WHERE layer = 'memory'")
-    conn.executemany(
-        """INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
-           VALUES (?,?,?,'','memory',?,?,'memory')""",
-        [(e.text, fname, f"{tier}:{i}", time.time(), Taint(e.taint).value)
-         for tier, (fname, _) in store.FILES.items() for i, e in enumerate(store.entries(tier))])
-    conn.commit()
+    from ..memory.store import INTACT, check_fingerprint, parse_entries
+
+    with transaction(conn) as w:  # the files are read inside it, so the last sync to commit saw the newest text
+        texts = store.texts()
+        accepted = check_fingerprint(store, texts) == INTACT
+        w.execute("DELETE FROM search_index WHERE layer = 'memory'")
+        w.executemany(
+            """INSERT INTO search_index(body, source, ref, task_id, kind, created_at, taint, layer)
+               VALUES (?,?,?,'','memory',?,?,'memory')""",
+            [(e.text, fname, f"{tier}:{i}", time.time(), (e.taint if accepted else Taint.UNTRUSTED).value)
+             for tier, (fname, _) in store.FILES.items() for i, e in enumerate(parse_entries(texts[tier]))])
 
 
 def _session_of(conn: sqlite3.Connection, task_id: str) -> str:

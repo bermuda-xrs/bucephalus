@@ -11,10 +11,13 @@ def _print_other(ctx, tier: str, console) -> None:
 
 
 def cmd_memory(ctx, args, console) -> int:
-    from .store import INTACT, MemoryChangedOutside, MemoryStore, check_fingerprint, forget, record_fingerprint
+    from ..kernel.search import sync_memory
+    from .store import (INTACT, MemoryChangedOutside, MemoryStore, MemoryTooLarge, check_fingerprint, forget,
+                        record_fingerprint)
 
     if args.forget:
         removed = forget(ctx.memory, args.forget)
+        sync_memory(ctx.conn, ctx.memory)
         for line in removed:
             console.print(f"forgotten {_visible(line)}", markup=False)
         if not removed:
@@ -31,19 +34,28 @@ def cmd_memory(ctx, args, console) -> int:
                 console.print(f"  [{e.taint.value}] {_visible(e.text)}", markup=False)
             _print_other(ctx, tier, console)
         fp = record_fingerprint(ctx.memory)
+        sync_memory(ctx.conn, ctx.memory)
         console.print(f"[green]accepted[/green] (was {before}) {fp[:16]}")
         return 0
 
     if args.consolidate:
+        code = 0
         for tier in sorted(MemoryStore.FILES):
             try:
                 out = ctx.memory.consolidate(tier)
             except MemoryChangedOutside as e:
                 console.print(f"[red]refused:[/red] {e}")
                 return 1
+            except MemoryTooLarge as e:
+                console.print(f"[red]refused:[/red] {e}")
+                code = 1
+                continue
+            sync_memory(ctx.conn, ctx.memory)
             console.print(f"{tier}: {out['before']} -> {out['after']} entries, "
                           f"{out['chars']}/{out['cap']} chars")
-        return 0
+            for line in out["dropped"]:
+                console.print(f"  dropped {_visible(line)}", markup=False)
+        return code
 
     for tier in sorted(MemoryStore.FILES):
         entries = ctx.memory.entries(tier)
