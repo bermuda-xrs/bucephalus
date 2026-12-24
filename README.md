@@ -507,8 +507,8 @@ tests/         the spec's acceptance tests, per milestone, + source invariants
   it (inside the scope, a link, or a hard link); tasks cannot write it.
 - **New commands**: `bucephalus exec "goal" --scope work [--output-format stream-json] [--approve-plan]` runs one
   task headless (exit 0 done, 2 not done, 3 plan needed, 4 parked); `bucephalus say <task> text` speaks to a running
-  task; `bucephalus diff <task>` shows what each step changed; `bucephalus rewind <task> [--step N] [--what
-  code|conversation|both] [--undo]` puts it back. The console has the same as Changes, Rewind and `/say`.
+  task; `bucephalus diff <task>` shows what each step changed; `bucephalus rewind <task> [--list] [--step N | --at
+  NUMBER] [--what code|conversation|both] [--undo]` puts it back. The console has the same as Changes, Rewind and `/say`.
 
 `policy.md` is the deputy's rule book, in plain text, edited by you. Its
 default is deny: a category you have not written a rule for is refused, and a
