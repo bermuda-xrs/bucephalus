@@ -12,7 +12,7 @@ from typing import Protocol
 
 from .. import keystore, retries
 from ..execute.loop import run_task
-from ..kernel.asks import answers
+from ..kernel.asks import owner, to_resume
 from ..kernel.db import chain_lock, transaction
 from ..kernel.events import EventLog, sha256_hex
 from ..kernel.tasks import create_task, load_task, set_status
@@ -203,6 +203,19 @@ def _why(e: Exception) -> str:
     return str(e) or type(e).__name__
 
 
+# a video note and an animation come with a second field, so the more exact name is first
+UNREAD = (("photo", "picture"), ("animation", "animation"), ("video", "video"), ("video_note", "video"), ("voice", "voice message"),
+          ("audio", "sound file"), ("document", "file"), ("sticker", "sticker"), ("paid_media", "picture or video"),
+          ("story", "story"), ("contact", "contact"), ("venue", "place"), ("location", "location"), ("poll", "poll"),
+          ("checklist", "checklist"), ("dice", "dice"), ("game", "game"))
+
+
+def _unread(msg: dict) -> str | None:
+    known = next((name for key, name in UNREAD if key in msg), None)
+    # a kind that is newer than this list still names a file; a note of the chat itself (somebody joined) does not
+    return known or next(("message" for v in msg.values() if isinstance(v, dict) and "file_id" in v), None)
+
+
 class TelegramBot:
     def __init__(self, ctx, transport: Transport, cfg=None):
         self.ctx = ctx
@@ -212,6 +225,7 @@ class TelegramBot:
         self.queued = False
         self._resume: collections.deque = collections.deque()
         self._later: dict[str, float] = {}
+        self._album = None
         self._stop = threading.Event()
 
     def _resume_offset(self) -> int:
@@ -254,12 +268,7 @@ class TelegramBot:
         return None
 
     def _owner(self, task_id: str) -> str:
-        while parent := load_task(self.ctx.conn, task_id).parent_id:
-            last = self.ctx.log.last(parent, "delegation.paused", "delegation.closed", "task.rewound")
-            if last is None or last["payload"].get("child_task_id") != task_id or last["type"] != "delegation.paused":
-                break
-            task_id = parent
-        return task_id
+        return owner(self.ctx.conn, task_id)
 
     def _trouble(self, text: str) -> None:
         log.warning(text)
@@ -314,8 +323,13 @@ class TelegramBot:
             record_drop(self.ctx.conn, TELEGRAM, sender, "sender not allowlisted", text)
             return {"action": "dropped", "sender": str(sender)}
 
+        unread, album = _unread(msg), msg.get("media_group_id")
+        told, self._album = album is not None and album == self._album, album
         if not text.strip():
-            return {"action": "ignored", "why": "empty message"}
+            if unread and not told:
+                self._send(chat, f"Your {unread} was not read: this bot reads only text. Write the task as text, or as the "
+                                 "caption of a file")
+            return {"action": "ignored", "why": f"no text, only a {unread}" if unread else "empty message"}
 
         if len(self._waiting()) >= self.cfg.max_queue:
             self._send(chat, f"the queue is full ({self.cfg.max_queue} waiting); try again later")
@@ -343,7 +357,9 @@ class TelegramBot:
             chat,
             (f"queued {task.id}, {ahead} ahead\n" if ahead else f"started {task.id}\n") +
             f"budget ${budget.usd:.2f} / {budget.seconds}s\n"
-            f"restricted: {', '.join(sorted(self.ctx.tool_policy(task.id).denied))}",
+            f"restricted: {', '.join(sorted(self.ctx.tool_policy(task.id).denied))}"
+            + (f"\nThe {unread} itself was not read: this bot reads only text, so the task is only what you wrote with it"
+               if unread else ""),
             task.id,
         )
         return {"action": "created", "task_id": task.id, "chat_id": chat}
@@ -493,9 +509,7 @@ class TelegramBot:
         return asked
 
     def resume_decided(self) -> None:
-        for task_id in dict.fromkeys(self._owner(a.task_id) for a in answers(self.ctx.conn, origin=TELEGRAM)):
-            if load_task(self.ctx.conn, task_id).status == TaskStatus.PAUSED:
-                self._resume.append(task_id)
+        self._resume.extend(to_resume(self.ctx.conn, TELEGRAM))
 
     def _next(self) -> str | None:
         now = time.monotonic()

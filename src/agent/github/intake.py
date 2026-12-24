@@ -250,6 +250,7 @@ def _forget_kept(ctx, key: str) -> None:
 
 def start_kept(ctx, client, hurry: bool = False) -> list[dict]:
     from ..retries import notice
+    from .repair import still_waits
 
     out, limit = [], ctx.config.limits.max_retries
     for key, repo, event, delivery, raw, at, tries, next_at in ctx.conn.execute(
@@ -260,7 +261,9 @@ def start_kept(ctx, client, hurry: bool = False) -> list[dict]:
         if not hurry and next_at > time.time():
             continue
         try:
-            r = handle(ctx, client, event, delivery, json.loads(raw), at=at, kept=True)
+            if still_waits(ctx, payload := json.loads(raw)):  # looked up here first, so that waiting asks GitHub nothing
+                continue
+            r = handle(ctx, client, event, delivery, payload, at=at, kept=True)
         except Exception as e:  # noqa: BLE001
             n, unread = tries + 1, isinstance(e, GitHubUnreachable)
             stops = n > limit and not unread

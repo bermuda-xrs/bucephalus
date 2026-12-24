@@ -135,6 +135,11 @@ class BackendBase:
 
 _SECRET_NAME = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", re.I)
 MIN_SECRET = 8
+_ADDRESS = re.compile(r"""://(?:[^\s/?#]{0,2000}@)?([^\s?#'"<>]{0,4000})(?:[?#][^\s'"<>]*)?""")
+
+
+def bare(text: str) -> str:
+    return _ADDRESS.sub(r"://\1", text)
 
 
 def without_keys(text: str) -> str:
@@ -152,7 +157,7 @@ def without_keys(text: str) -> str:
 
 class BackendError(RuntimeError):
     def __init__(self, msg: str = ""):
-        super().__init__(without_keys(str(msg)))
+        super().__init__(without_keys(bare(str(msg))))
 
 
 class Retryable(BackendError):

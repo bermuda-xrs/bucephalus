@@ -7,7 +7,7 @@ from typing import NamedTuple
 
 from ..kernel.types import TokenUsage
 from ..tokens import count_tokens
-from .base import BackendError
+from .base import BackendError, bare
 
 _RATES: dict[str, list[float]] = {}
 
@@ -124,9 +124,9 @@ class StallWatch:
                          t0: float) -> ModelStall:
         if type(exc.__cause__ or exc).__name__ in NOT_SENT:
             self.sent = False
-        return ModelStall(
+        return ModelStall(bare(
             f"model call timed out at {endpoint} after producing {self.n} "
-            f"tokens - aborted as a machine fault, not a task outcome: {exc}",
+            f"tokens - aborted as a machine fault, not a task outcome: {exc}"),
             0.0, self.baseline or 0.0, self.n,
             time.time() - (self.first_token_at or t0))
 

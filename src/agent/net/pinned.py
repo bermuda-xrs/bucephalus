@@ -3,6 +3,8 @@ from __future__ import annotations
 import ipaddress
 import socket
 import ssl
+import threading
+import time
 import urllib.request
 
 import httpx
@@ -53,9 +55,41 @@ def _tls(host: str) -> ssl.SSLContext:
 
 
 class Pinned(httpx.BaseTransport):
-    def __init__(self, allow_private: bool = False):
+    def __init__(self, allow_private: bool = False, limit_s: float = 60.0):
         self.allow_private = allow_private
         self._open: list[httpx.HTTPTransport] = []
+        self._until = time.monotonic() + limit_s
+        self._sock: socket.socket | None = None
+        self._timer: threading.Timer | None = None
+
+    @property
+    def spent(self) -> bool:
+        return self._until - time.monotonic() < 0.05
+
+    # a timeout of httpx starts again at every byte that arrives, so at the limit the connection itself is ended
+    def _cut(self) -> None:
+        if self._sock is not None:
+            try:
+                socket.socket.shutdown(self._sock, socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def _opened(self, name: str, info: dict) -> None:
+        if name.endswith((".connect_tcp.complete", ".start_tls.complete")):
+            self._sock = info["return_value"].get_extra_info("socket")
+            if self.spent:
+                self._cut()
+
+    def _extensions(self, request: httpx.Request) -> dict:
+        left = self._until - time.monotonic()
+        if self.spent:
+            raise httpx.ReadTimeout("the time for this site is used up")
+        if self._timer is None:
+            self._timer = threading.Timer(left, self._cut)
+            self._timer.daemon = True
+            self._timer.start()
+        timeout = {k: left if v is None else min(v, left) for k, v in request.extensions.get("timeout", {}).items()}
+        return {**request.extensions, "timeout": timeout, "trace": self._opened}
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         host = request.url.raw_host.decode("ascii")
@@ -66,12 +100,14 @@ class Pinned(httpx.BaseTransport):
             self._open.append(inner)
             try:
                 return inner.handle_request(httpx.Request(request.method, request.url.copy_with(host=ip),
-                                                          headers=request.headers, extensions=request.extensions))
+                                                          headers=request.headers, extensions=self._extensions(request)))
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 if n == len(found):
                     raise
         raise httpx.ConnectError(f"no address for {host}")
 
     def close(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
         for inner in self._open:
             inner.close()

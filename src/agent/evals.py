@@ -87,9 +87,10 @@ def run_instance(raw: dict, spec: dict, root: Path, backends_factory=None, profi
         contract = TaskContract(goal=spec["goal"], success_criterion=spec["success_criterion"],
                                 output_schema=spec.get("output_schema", {}), artifact_scope=spec.get("artifact_scope", []),
                                 grader_dir=spec.get("grader_dir"))
-        task = create_task(ctx.conn, ctx.log, contract, Budget(usd=spec.get("budget_usd", 0.0),
-                                                               seconds=spec.get("budget_seconds", 600)),
-                           origin=BENCH)
+        usd = spec.get("budget_usd")
+        task = create_task(ctx.conn, ctx.log, contract,
+                           Budget(usd=ctx.config.limits.default_task_budget_usd if usd is None else usd,
+                                  seconds=spec.get("budget_seconds", 600)), origin=BENCH)
         ctx.set_frozen_skills(task.id, [])
         t0 = time.time()
         try:

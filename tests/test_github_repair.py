@@ -379,7 +379,7 @@ def test_a_workflow_run_from_the_repo_itself_reenters(opened):
     assert intake.handle(ctx, gh, "workflow_run", "w1", failed_run(ctx, tid))["action"] == "reopened"
 
 
-@pytest.mark.parametrize("status", ["failed", "halted", "paused", "running"])
+@pytest.mark.parametrize("status", ["failed", "halted", "running"])
 def test_a_task_that_did_not_finish_is_not_revived(opened, status):
     ctx, tid, gh = opened
     ctx.conn.execute("UPDATE tasks SET status=? WHERE id=?", (status, tid))
@@ -403,10 +403,14 @@ def test_an_unanswered_push_ask_blocks_reopening(opened):
     from agent.kernel.asks import ask
 
     ctx, tid, gh = opened
-    ask(ctx.conn, tid, "pr_push", {"head": pushed_head(ctx, tid)}, "push", "manual", asker="harness")
+    aid = ask(ctx.conn, tid, "pr_push", {"head": pushed_head(ctx, tid)}, "push", "manual", asker="harness")
     out = intake.handle(ctx, gh, "pull_request_review_comment", "r1", review(tid))
-    assert out["action"] == "dropped" and "github.repair" not in types(ctx, tid)
-    assert any("push" in n for n in notes(ctx, tid))
+    assert out["action"] == "kept" and "github.repair" not in types(ctx, tid)
+    [told] = [json.loads(r[0])["text"] for r in ctx.conn.execute("SELECT detail_json FROM notifications WHERE kind='github.trouble'")]
+    assert "push" in told and "kept" in told
+    assert intake.start_kept(ctx, gh) == [] and "github.repair" not in types(ctx, tid)
+    ctx.resolve_approval(aid, False)
+    assert intake.start_kept(ctx, gh)[0]["action"] == "reopened", "after the answer it starts the next round"
 
 
 def test_reopening_withdraws_a_waiting_merge_ask(opened):

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 
 import yaml
-from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError, field_validator, model_validator
 
 from .github.policy import GithubPolicy
 from .shown import clean
@@ -447,7 +447,11 @@ def load_config(path: str | Path = "config.yaml",
 def config_from_raw(raw: dict, profile: str | None = None) -> Config:
     if profile is not None:
         raw["profile"] = profile
-    cfg = Config.model_validate(raw)
+    try:
+        cfg = Config.model_validate(raw)
+    except ValidationError as e:  # its own text repeats the values, and an address can hold a password
+        raise ValueError("the config is not valid:\n" + "\n".join(
+            f"  {'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors(include_input=False, include_url=False))) from None
     cfg.validate_autonomy()
     from .plan_limit import validate
 

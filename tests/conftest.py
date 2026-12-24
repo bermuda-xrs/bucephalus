@@ -187,6 +187,22 @@ def make_config(tmp_path: Path, **overrides) -> Config:
     return cfg
 
 
+def child_asks(ctx, parent: str, depth: int = 1) -> str:
+    from agent.kernel.tasks import create_task, load_task, set_status
+    from agent.kernel.types import Budget, TaskContract, TaskStatus
+
+    chain = [load_task(ctx.conn, parent)]
+    for _ in range(depth):
+        chain.append(create_task(ctx.conn, ctx.log, TaskContract(goal="part", artifact_scope=["work"]),
+                                 Budget(usd=0.1, seconds=60), parent_id=chain[-1].id))
+        ctx.log.append(chain[-2].id, "delegation.paused", {"child_task_id": chain[-1].id, "status": "paused"})
+    aid = ctx.request_approval(chain[-1], ctx.tools.get("write_file"), {"path": "work/c.txt", "content": "of the child"},
+                               "needs you", 0)
+    for t in chain:
+        set_status(ctx.conn, ctx.log, t, TaskStatus.PAUSED, "approval required for write_file")
+    return aid
+
+
 @pytest.fixture
 def small(tmp_path, workspace):
     c = AgentContext(make_config(tmp_path))

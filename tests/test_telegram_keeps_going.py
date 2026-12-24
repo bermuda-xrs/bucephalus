@@ -250,3 +250,53 @@ def test_a_parked_run_names_the_question_of_its_child(bot):
     notify_parked(bot.ctx, parent, aid)
     d = next(n["detail"] for n in notifications(bot.ctx.conn) if n["kind"] == "parked")
     assert d["tool"] == "write_file" and "work/c.txt" in d["preview"]
+
+
+def sends(kind, value, uid=1, **more):
+    u = message(uid=uid)
+    del u["message"]["text"]
+    u["message"].update({kind: value}, **more)
+    return u
+
+
+UNREAD = [("photo", [{"file_id": "p"}], "picture"), ("voice", {"file_id": "v"}, "voice message"), ("document", {"file_id": "d"}, "file"),
+          ("video", {"file_id": "d"}, "video"), ("sticker", {"file_id": "s"}, "sticker"), ("location", {"latitude": 1}, "location"),
+          ("something_new", {"file_id": "n"}, "message")]
+
+
+@pytest.mark.parametrize("kind, value, name", UNREAD)
+def test_a_message_the_bot_cannot_read_is_answered(bot, kind, value, name):
+    assert bot.handle_update(sends(kind, value))["action"] == "ignored"
+    [m] = bot.tx.sent
+    assert name in m["text"] and "not read" in m["text"] and "text" in m["text"]
+
+
+@pytest.mark.parametrize("kind, value, name", UNREAD[:4])
+def test_a_caption_is_the_task_and_the_sender_is_told_that_the_rest_was_not_read(bot, kind, value, name):
+    tid = bot.handle_update(sends(kind, value, caption="sort the invoices"))["task_id"]
+    assert load_task(bot.ctx.conn, tid).contract.goal == "sort the invoices"
+    [m] = bot.tx.sent
+    assert tid in m["text"] and name in m["text"] and "not read" in m["text"]
+
+
+def test_an_album_is_answered_once(bot):
+    for uid in (1, 2, 3):
+        bot.handle_update(sends("photo", [{"file_id": "p"}], uid=uid, media_group_id="g1"))
+    assert len(bot.tx.sent) == 1
+    bot.handle_update(sends("photo", [{"file_id": "p"}], uid=4, media_group_id="g2"))
+    assert len(bot.tx.sent) == 2
+
+
+def test_the_rest_of_an_album_with_a_caption_gets_no_answer_of_its_own(bot):
+    bot.handle_update(sends("photo", [{"file_id": "p"}], media_group_id="g1", caption="sort them"))
+    bot.handle_update(sends("photo", [{"file_id": "p"}], uid=2, media_group_id="g1"))
+    assert len(bot.tx.sent) == 1
+
+
+def test_a_stranger_or_a_note_of_the_chat_itself_gets_no_answer(bot):
+    u = sends("photo", [{"file_id": "p"}])
+    u["message"]["from"]["id"] = 999
+    assert bot.handle_update(u)["action"] == "dropped"
+    assert bot.handle_update(sends("new_chat_members", [{"id": 5}]))["action"] == "ignored"
+    assert bot.handle_update(sends("pinned_message", {"message_id": 5}))["action"] == "ignored"
+    assert bot.tx.sent == []

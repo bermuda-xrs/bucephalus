@@ -21,9 +21,9 @@ from agent.control.server import create_app
 from agent.cost import BudgetStop
 from agent.execute import cli as execute_cli
 from agent.kernel.integrity import verify_all
-from agent.kernel.tasks import create_task, load_task, set_status
+from agent.kernel.tasks import create_task, load_task, set_status, steer
 from agent.kernel.types import Budget, TaskContract, TaskStatus, TokenUsage
-from conftest import make_config, record_call
+from conftest import child_asks, make_config, record_call
 
 CHILD_ENV = {**os.environ, "PYTHONPATH": str(Path(sched.__file__).parents[1])}
 FINAL = '<final>{"answer": "done"}</final>'
@@ -436,3 +436,52 @@ def test_the_80_percent_notice_reaches_the_console_and_telegram_once_per_run(ctx
     assert "80%" in told and len(sent) == 1
     assert [n["kind"] for n in retries.recent(ctx, 0)] == ["budget"], "the console reads these"
     sched.cmd_notifications(ctx, SimpleNamespace(all=False, seen=False), Console())
+
+
+# ---- a corrected run, and a run whose child asks
+
+def _fired(ctx, created):
+    [out] = [r for r in sched.tick(ctx, now=created + 65) if r["action"] == "fired"]
+    return out["task_id"]
+
+
+@pytest.mark.parametrize("times", [1, 2])
+def test_a_corrected_run_does_not_block_its_schedule(ctx, times):
+    base = _base()
+    _sched(ctx, created=base)
+    tid = _fired(ctx, base)
+    for _ in range(times):
+        tid = steer(ctx.conn, ctx.log, tid, "only one line").id
+    assert "fired" not in _actions(sched.tick(ctx, now=base + 125)), "the correction is the run, and it has not finished"
+    ctx.backends["cloud"].queue(FINAL)
+    assert [(r["task_id"], r["status"]) for r in sched.run_due(ctx)] == [(tid, "done")]
+    assert _actions(sched.tick(ctx, now=base + 185)) == ["fired"]
+
+
+def test_a_correction_of_a_finished_run_counts_as_the_run_too(ctx):
+    base = _base()
+    sid = _sched(ctx, created=base)
+    tid = _fired(ctx, base)
+    ctx.conn.execute("UPDATE tasks SET status='done' WHERE id=?", (tid,))
+    steer(ctx.conn, ctx.log, tid, "only one line")
+    with pytest.raises(sched.Busy):
+        sched.run_now(ctx, sid, now=base + 125)
+
+
+def test_a_run_a_person_paused_still_blocks_its_schedule(ctx):
+    base = _base()
+    _sched(ctx, created=base)
+    set_status(ctx.conn, ctx.log, load_task(ctx.conn, _fired(ctx, base)), TaskStatus.PAUSED, "human requested")
+    assert "fired" not in _actions(sched.tick(ctx, now=base + 125))
+
+
+@pytest.mark.parametrize("depth", [1, 2])
+@pytest.mark.parametrize("approve", [True, False])
+def test_a_scheduled_run_goes_on_when_the_question_of_its_child_is_answered(ctx, depth, approve):
+    base = _base()
+    _sched(ctx, created=base)
+    top = _fired(ctx, base)
+    aid = child_asks(ctx, top, depth)
+    assert sched.runnable(ctx.conn) == []
+    ctx.resolve_approval(aid, approve)
+    assert sched.runnable(ctx.conn) == [top], "the parent goes on, and takes its child with it"

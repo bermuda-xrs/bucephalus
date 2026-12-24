@@ -6,6 +6,7 @@ import ipaddress
 import socket
 import ssl
 import threading
+import time
 import urllib.robotparser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -231,3 +232,119 @@ def test_a_page_that_is_cut_is_hashed_up_to_the_cut(site, names, monkeypatch):
     site.pages["/"] = (b"a" * 50_000, {})
     got = F.fetch_with_provenance(f"http://ok.example:{site.port}/", polite=False, max_bytes=40_001)["provenance"]
     assert (got["content_sha256"], got["bytes"]) == (hashlib.sha256(b"a" * 40_001).hexdigest(), 40_001)
+
+
+@pytest.fixture
+def drip(monkeypatch):
+    def feed(conn):
+        try:
+            path = conn.recv(65536).split()[1].decode()
+            srv.paths.append(path)
+            head, body = srv.pages.get(path, ("", ""))
+            conn.sendall(head.encode())
+            for c in body:
+                time.sleep(0.1)
+                conn.sendall(c.encode())
+        except (OSError, IndexError):
+            pass
+        finally:
+            conn.close()
+
+    def serve():
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            threading.Thread(target=feed, args=(conn,), daemon=True).start()
+
+    class Server(socket.socket):
+        pass
+
+    srv = Server()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(20)
+    srv.pages, srv.paths, srv.port = {}, [], srv.getsockname()[1]
+    threading.Thread(target=serve, daemon=True).start()
+    here_is_public(monkeypatch)
+    monkeypatch.setattr(F, "TOTAL_S", 0.7, raising=False)
+    yield srv
+    srv.close()
+
+
+HEAD = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+SLOW = {
+    "body": {"/": (HEAD + "\r\n", "x" * 40)},
+    "body of a known length": {"/": (HEAD + "Content-Length: 40\r\n\r\n", "x" * 40)},
+    "headers": {"/": ("HTTP/1.1 200 OK\r\n", "X-A: " + "b" * 35 + "\r\n\r\n")},
+    "redirects": {**{p: ("HTTP/1.1 302 Found\r\nContent-Length: 0\r\n", f"Location: {n}\r\n\r\n")
+                     for p, n in (("/", "/a"), ("/a", "/b"), ("/b", "/c"))}, "/c": (HEAD + "Content-Length: 1\r\n\r\n", "x")}}
+
+
+@pytest.mark.parametrize("pages", SLOW.values(), ids=SLOW)
+def test_a_site_that_sends_its_answer_drop_by_drop_does_not_hold_the_task(ctx, task, drip, names, pages):
+    from agent.execute.tools.web import tool_web_fetch
+
+    names["slow.example"] = [["127.0.0.1"]]
+    drip.pages.update(pages, **{"/robots.txt": ("HTTP/1.1 404 No\r\nContent-Length: 0\r\n\r\n", "")})
+    t0 = time.monotonic()
+    out = tool_web_fetch(ctx, task, f"http://slow.example:{drip.port}/")
+    assert not out["ok"] and "longer than 0.7 s" in out["error"], out
+    assert time.monotonic() - t0 < 3
+
+
+def test_the_limit_covers_robots_txt_too(drip, names):
+    names["slow.example"] = [["127.0.0.1"]]
+    drip.pages.update({"/robots.txt": (HEAD + "\r\n", "#" * 40), "/": (HEAD + "Content-Length: 2\r\n\r\n", "ok")})
+    t0 = time.monotonic()
+    with pytest.raises(F.FetchError, match="longer than 0.7 s"):
+        F.fetch_with_provenance(f"http://slow.example:{drip.port}/")
+    assert time.monotonic() - t0 < 3 and drip.paths == ["/robots.txt"]
+
+
+def test_waiting_for_our_turn_does_not_use_up_the_time_of_the_page(site, names, monkeypatch):
+    here_is_public(monkeypatch)
+    names["ok.example"] = [["127.0.0.1"]]
+    monkeypatch.setattr(F, "TOTAL_S", 1.0, raising=False)
+    monkeypatch.setattr(pol, "wait_for_turn", lambda url, **k: time.sleep(1.2) or 1.2)
+    assert F.fetch_with_provenance(f"http://ok.example:{site.port}/")["text"] == "the secret page"
+
+
+def _search_site(monkeypatch, site):
+    from agent.net import pinned, search
+
+    monkeypatch.setattr(pinned, "is_public", lambda ip: not site.seen)
+    monkeypatch.setattr(search, "wait_for_turn", lambda url: 0.0)
+    monkeypatch.setattr(search, "ENDPOINT", f"http://search.example:{site.port}/html/")
+    return search
+
+
+def test_a_search_is_not_redirected_to_a_private_address(site, names, monkeypatch):
+    search = _search_site(monkeypatch, site)
+    names["search.example"] = [["127.0.0.1"]]
+    site.pages["/html/?q=x"] = (b"", {"Location": f"http://search.example:{site.port}/inside"})
+    with pytest.raises(search.SearchError, match="private/loopback"):
+        search.search("x")
+    assert [p for p, _ in site.seen] == ["/html/?q=x"]
+
+
+def test_a_search_follows_a_redirect_to_a_public_address(site, names, monkeypatch):
+    search = _search_site(monkeypatch, site)
+    here_is_public(monkeypatch)
+    names["search.example"] = [["127.0.0.1"]]
+    site.pages["/html/?q=x"] = (b"", {"Location": "/moved"})
+    site.pages["/moved"] = (b'<a class="result__a" href="https://a.example/">A</a>', {"Content-Type": "text/html"})
+    assert search.search("x") == [{"title": "A", "url": "https://a.example/", "snippet": ""}]
+
+
+def test_a_slow_search_site_does_not_hold_the_task(drip, names, monkeypatch):
+    from agent.net import search
+
+    monkeypatch.setattr(search, "wait_for_turn", lambda url: 0.0)
+    monkeypatch.setattr(search, "ENDPOINT", f"http://search.example:{drip.port}/html/")
+    names["search.example"] = [["127.0.0.1"]]
+    drip.pages["/html/?q=x"] = (HEAD + "\r\n", '<a class="result__a" href="https://a.example/">A</a>')
+    t0 = time.monotonic()
+    with pytest.raises(search.SearchError, match="longer than 0.7 s"):
+        search.search("x")
+    assert time.monotonic() - t0 < 3

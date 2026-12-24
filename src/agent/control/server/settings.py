@@ -87,11 +87,14 @@ def register(app: FastAPI, ctx) -> None:
 
     def _local(body: ModelIn):
         from ...models import local
+        from ...profiles import CLOUD_TAG, LOCAL
 
         b = ctx.backends.get(body.slot)
         server = b and local.server_of(b.cfg)
         if not server:
             raise HTTPException(400, f"{body.slot} is not marked as a local model server; add model_server: ollama to it in the config and restart")
+        if ctx.config.profile == LOCAL and CLOUD_TAG.search(body.model):
+            raise HTTPException(409, f"{body.model} runs in the cloud, and profile=local allows only models on this machine")
         try:
             return local, b, local.guard(server, [x.cfg for x in ctx.backends.values()])
         except local.Refused as e:
@@ -103,14 +106,14 @@ def register(app: FastAPI, ctx) -> None:
 
         b = ctx.backends.get("cloud")
         servers = [local.status(e) for e in local.endpoints([x.cfg for x in ctx.backends.values()])]
-        executor = b and {"slot": "cloud", "model": b.cfg.model, "endpoint": local.server_of(b.cfg),
+        executor = b and {"slot": "cloud", "model": b.cfg.model, "endpoint": local.shown_server(b.cfg),
                           "local": local.server_of(b.cfg) is not None}
         srv = executor and next((s for s in servers if s["endpoint"] == executor["endpoint"]), None)
         if srv:
             executor.update(local.window_warning(srv["loaded"], b.cfg.model, b.cfg.budgeted_window) or {})
         rname = ctx.config.autonomy.auto_review_backend
         r = ctx.backends.get(rname) if rname != "cloud" else None
-        reviewer = r and {"slot": rname, "model": r.cfg.model, "endpoint": local.server_of(r.cfg),
+        reviewer = r and {"slot": rname, "model": r.cfg.model, "endpoint": local.shown_server(r.cfg),
                           "local": local.server_of(r.cfg) is not None}
         return {"servers": servers, "executor": executor, "reviewer": reviewer}
 
@@ -127,7 +130,7 @@ def register(app: FastAPI, ctx) -> None:
         except local.Refused as e:
             raise HTTPException(503, str(e)) from None
         except Exception as e:  # noqa: BLE001
-            raise HTTPException(502, f"the model server failed: {e}") from None
+            raise HTTPException(502, f"the model server failed: {local.bare(str(e))}") from None
 
     @app.post("/models/unload")
     def post_model_unload(body: ModelIn) -> dict:
@@ -137,7 +140,7 @@ def register(app: FastAPI, ctx) -> None:
         except local.Refused as e:
             raise HTTPException(503, str(e)) from None
         except Exception as e:  # noqa: BLE001
-            raise HTTPException(502, f"the model server failed: {e}") from None
+            raise HTTPException(502, f"the model server failed: {local.bare(str(e))}") from None
 
     @app.get("/presets")
     def get_presets() -> dict:
@@ -184,7 +187,7 @@ def register(app: FastAPI, ctx) -> None:
         for slot, m in wanted:
             local, b, endpoint = _local(ModelIn(model=m, slot=slot))
             if m not in local.installed(endpoint):
-                raise HTTPException(400, f"{m} is not installed on {endpoint}")
+                raise HTTPException(400, f"{m} is not installed on {local.bare(endpoint)}")
             picked.append((slot, b, m))
         for slot, b, m in picked:
             b.cfg.model = m
@@ -198,7 +201,7 @@ def register(app: FastAPI, ctx) -> None:
         if any(t.is_alive() for t in _runs.values()):
             raise HTTPException(409, "a task is running; switch models when it has finished")
         if body.model not in local.installed(endpoint):
-            raise HTTPException(400, f"{body.model} is not installed on {endpoint}")
+            raise HTTPException(400, f"{body.model} is not installed on {local.bare(endpoint)}")
         b.cfg.model = body.model
         b.model = body.model
         ctx.config.backends[body.slot].model = body.model

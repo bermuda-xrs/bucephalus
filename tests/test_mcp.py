@@ -311,3 +311,18 @@ def test_an_undeclared_writing_tools_strings_inside_the_scope_wait_for_a_human(c
 def test_strict_paths_false_gives_an_undeclared_writing_tool_the_narrower_check_but_still_a_human(ctx, mcp):
     res, calls = mcp(_call("mcp__fake__where", repo_path="work", note="escaped.txt"), FINAL, strict=False)
     assert res.status == "paused" and "DENIED" not in calls[0]["tail"]
+
+
+def test_the_user_is_told_about_a_server_that_does_not_start(ctx, task, mcp):
+    from agent import retries
+
+    mcp(FINAL, env={"FAKE_MCP_EXIT_AT_START": "1"})
+    [told] = [r for r in retries.recent(ctx, 0) if r["kind"] == "mcp.trouble"]
+    assert told["task_id"] == task.id and "fake" in told["text"] and "exited" in told["text"]
+
+
+def test_a_program_that_does_not_exist_is_told_too(ctx, task, mcp):
+    from agent import retries
+
+    mcp(FINAL, argv=["no-such-program-here"])
+    assert ["could not start" in r["text"] for r in retries.recent(ctx, 0) if r["kind"] == "mcp.trouble"] == [True]

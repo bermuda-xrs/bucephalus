@@ -64,6 +64,21 @@ def answers(conn, task_id: str | None = None, *, asker: str | None = None, quest
             for *r, status, by in rows]
 
 
+def owner(conn, task_id: str) -> str:
+    log = EventLog(conn)
+    while parent := conn.execute("SELECT parent_id FROM tasks WHERE id=?", (task_id,)).fetchone()[0]:
+        last = log.last(parent, "delegation.paused", "delegation.closed", "task.rewound")
+        if last is None or last["payload"].get("child_task_id") != task_id or last["type"] != "delegation.paused":
+            break
+        task_id = parent
+    return task_id
+
+
+def to_resume(conn, origin: str) -> list[str]:
+    ids = dict.fromkeys(owner(conn, a.task_id) for a in answers(conn, origin=origin) if a.question not in ("pr_push", "pr_merge"))
+    return [t for t in ids if conn.execute("SELECT 1 FROM tasks WHERE id=? AND status='paused'", (t,)).fetchone()]
+
+
 def unusable(conn, a: Answer) -> str | None:
     log = EventLog(conn)
     asked = log.last(a.task_id, "approval.asked", match={"approval_id": a.id})
