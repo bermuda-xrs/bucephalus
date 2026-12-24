@@ -61,7 +61,7 @@ def test_the_mechanism_can_be_ablated(ctx, task, writes):
 def test_a_missing_ruff_is_said_not_hidden(writes, monkeypatch):
     from agent.execute import diagnostics
 
-    monkeypatch.setattr(diagnostics, "ruff_command", lambda: None)
+    monkeypatch.setattr(diagnostics, "ruff_command", lambda writable=(): None)
     tail = writes(_write("work/a.py", "x = 1\n"))
     assert "ruff: not available" in tail and "py_compile: ok" in tail
 

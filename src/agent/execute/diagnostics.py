@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import os
 import tokenize
 import warnings
 import shutil
@@ -15,12 +16,25 @@ NL = chr(10)
 LIMIT = 1500
 
 
-def ruff_command() -> list[str] | None:
-    found = shutil.which("ruff")
-    if found:
+def outside(found: str | None, writable) -> str | None:
+    # on Windows the search starts in the current folder, and a task may write there
+    path = Path(os.path.abspath(found)) if found else None
+    if path is None or any(p.is_relative_to(d) for w in writable for p in (path, path.resolve())
+                           for d in (Path(os.path.abspath(w)), Path(w).resolve())):
+        return None
+    return str(path)
+
+
+def _program(name: str, writable) -> str | None:
+    found = outside(shutil.which(name), writable)
+    return None if found and found.lower().endswith((".bat", ".cmd")) else found  # cmd.exe reads arguments as commands
+
+
+def ruff_command(writable=()) -> list[str] | None:
+    if found := _program("ruff", writable):
         return [found]
     if not getattr(sys, "frozen", False) and importlib.util.find_spec("ruff"):
-        return [sys.executable, "-P", "-m", "ruff"]
+        return [sys.executable, "-E", "-P", "-m", "ruff"]
     return None
 
 
@@ -56,6 +70,7 @@ def escapes(source: str) -> str:
 
 
 def _python(p: Path, check_escapes: bool = True, writable: list[Path] | None = None) -> list[str]:
+    writable = writable or [p.resolve().parent]
     lines = []
     if check_escapes:
         try:
@@ -71,14 +86,14 @@ def _python(p: Path, check_escapes: bool = True, writable: list[Path] | None = N
             lines.append("  " + e.text.strip())
     except (UnicodeDecodeError, ValueError) as e:
         lines.append(f"py_compile: {type(e).__name__}: {e}")
-    cmd = ruff_command()
+    cmd = ruff_command(writable)
     if cmd is None:
         lines.append("ruff: not available, so the file was not linted")
     else:
         from ..assure.verifiers import _ruff_config
 
         # the same settings as the ruff check: never from a folder the task may write to
-        config = _ruff_config(writable or [p.resolve().parent])
+        config = _ruff_config(writable)
         try:
             r = subprocess.run(  # noqa: S603
                 [*cmd, "check", "--no-cache", "--output-format", "concise",
@@ -124,8 +139,8 @@ def _toml(p: Path) -> list[str]:
         return [f"toml: {type(e).__name__}: {e}"]
 
 
-def _node(p: Path) -> list[str]:
-    node = shutil.which("node")
+def _node(p: Path, writable: list[Path] | None = None) -> list[str]:
+    node = _program("node", writable or [p.resolve().parent])
     if node is None:
         return ["node: not available, so the file was not checked"]
     try:
@@ -145,5 +160,5 @@ def diagnose(path: str | Path, escapes: bool = True, writable: list[Path] | None
     check = CHECKS.get(p.suffix.lower())
     if check is None or not p.is_file():
         return None
-    found = _python(p, escapes, writable) if check is _python else check(p)
+    found = _python(p, escapes, writable) if check is _python else _node(p, writable) if check is _node else check(p)
     return ("diagnostics:" + NL + NL.join(found))[:LIMIT]

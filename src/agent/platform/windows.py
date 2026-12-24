@@ -276,6 +276,10 @@ def null_names() -> list[str]:
     return ["nul", "\\dev\\null"]
 
 
+def fd_names() -> None:
+    return None
+
+
 def stdlib_data() -> list[str]:
     return []
 

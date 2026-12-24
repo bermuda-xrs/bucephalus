@@ -24,6 +24,8 @@ INTERFACE = {
     "has_data_streams": "whether a path component may name an alternate data "
                         "stream (`name:stream`) - NTFS; refused wherever seen",
     "null_names": "the names of the null device, as os.path.normcase gives them",
+    "fd_names": "where the system shows the path of an open file by its number (a % format), or None (macOS answers "
+                "through fcntl; Windows changes files by name only)",
     "stdlib_data": "files and folders outside Python that its standard library reads",
     "forks_unseen": "whether multiprocessing starts children without raising an audit event",
     "link_names": "every name (hard link) of an existing file, as absolute "

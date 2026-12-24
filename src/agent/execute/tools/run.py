@@ -28,19 +28,32 @@ RUN_CODE = ToolSpec(
 )
 
 
+def _ruff(ctx, task) -> list[str] | None:
+    from ...assure.verifiers import _ruff_config
+    from .. import diagnostics
+
+    writable = [ctx.config.resolve(s).resolve() for s in task.contract.artifact_scope]
+    exe = diagnostics.ruff_command(writable)
+    if exe is None:
+        return None
+    config = _ruff_config(writable) if writable else None  # the same settings as the ruff check
+    return [*exe, *(["--config", str(config)] if config else ["--isolated"])]
+
+
 def tool_run_command(ctx, task, command: str, timeout_s: int = 60) -> dict:
     from ..command import CommandRefused, to_program
     from ..codeact import run_code_action
 
     try:
-        code, verification = to_program(command)
+        code, verification, starts_ruff = to_program(command, ruff=_ruff(ctx, task))
     except CommandRefused as e:
         return {"ok": False, "error": str(e)}
     from ... import stream
 
     tid = task.id if task is not None else None
     sink = (lambda text: stream.publish(tid, "tool_output", {"text": text, "tool": "run_command"})) if tid else None
-    out = run_code_action(ctx, task, code, timeout_s=min(int(timeout_s), 300), live_tools=False, on_output=sink)
+    out = run_code_action(ctx, task, code, timeout_s=min(int(timeout_s), 300), live_tools=False, on_output=sink,
+                          starts_ruff=starts_ruff)
     out.update(verification=verification)
     return out
 

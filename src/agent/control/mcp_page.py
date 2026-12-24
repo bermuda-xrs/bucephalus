@@ -9,7 +9,7 @@ def listing(ctx) -> dict:
 
 
 def test(ctx, name: str) -> dict:
-    from ..execute.mcp import McpServer
+    from ..execute.mcp import McpServer, words
 
     cfg = ctx.config.mcp_servers[name]
     server = McpServer(name, cfg, str(ctx.config.root))
@@ -21,5 +21,5 @@ def test(ctx, name: str) -> dict:
     finally:
         server.close()
     return {"ok": True, "error": "",
-            "tools": [{"name": str(t.get("name", ""))[:80], "description": str(t.get("description", ""))[:600],
+            "tools": [{"name": words(t.get("name", ""), 80), "description": words(t.get("description", ""), 600),
                        "writes": str(t.get("name", "")) not in cfg.read_only} for t in tools]}
