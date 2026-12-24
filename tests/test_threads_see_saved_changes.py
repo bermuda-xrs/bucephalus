@@ -110,3 +110,27 @@ def _raise(conn):
     t.start()
     t.join(30)
     raise got[0]
+
+
+def test_a_change_is_noticed_while_the_thread_that_opened_the_database_reads(ctx):
+    _new(ctx)
+    _new(ctx)
+    cur = ctx.conn.execute("SELECT * FROM events")
+    cur.fetchone()
+    before = _in_thread(ctx.conn.version)
+    _in_thread(lambda: _new(ctx).id)
+    assert _in_thread(ctx.conn.version) != before
+    cur.close()
+
+
+def test_a_later_thread_does_not_get_the_connection_of_one_that_ended(tmp_path):
+    from agent.kernel import db
+
+    def opened():
+        conn = db.open_db(tmp_path / "c.db")
+        conn.execute("BEGIN")
+        return conn
+
+    conn = _in_thread(opened)
+    assert not any(_in_thread(lambda: conn.in_transaction) for _ in range(100))  # Linux gives a number again at once
+    conn.close()

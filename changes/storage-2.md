@@ -6,3 +6,4 @@
 - A record with numbered names, such as 9 and 10, no longer counts as changed.
 - A task that starts while it is being deleted is either deleted and never runs, or runs and is not deleted, and you are told which. The same holds when a new task joins the conversation, or a finished one is steered, at that moment. Other tasks can go on writing while a long record is checked before its deletion.
 - A task that you delete while a check is running is no longer reported as "history rewritten". A task that disappears in any other way is reported at once, also when it had no checkpoint yet.
+- The console notices a changed record also while another part of the program is reading.
