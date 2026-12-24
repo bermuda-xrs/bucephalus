@@ -7,6 +7,7 @@ from conftest import make_config
 
 from agent import evals
 from agent import families as F
+from agent.kernel.tasks import load_task
 from agent.models.mock import MockBackend
 
 
@@ -203,3 +204,28 @@ def test_each_leave_one_out_arm_is_the_kept_arm_without_exactly_its_item():
         gone = {k for k, v in kept.items() if loo["overrides"].get(k) != v}
         (key,) = [k for k, v in fr.ARMS[item]["overrides"].items() if fr.BASE.get(k) != v]
         assert gone == {key} and loo["overrides"][key] == fr.BASE[key] and loo["families"] is None, item
+
+
+def _budget(tmp_path, monkeypatch, **extra):
+    from agent.execute import loop
+
+    seen = []
+    monkeypatch.setattr(loop, "run_task", lambda ctx, tid: seen.append(load_task(ctx.conn, tid).budget.usd) or
+                        loop.TaskResult(tid, "done"))
+    spec = {"key": "k", "goal": "g", "success_criterion": "always_pass", **extra}
+    evals.run_instance(_raw(tmp_path), spec, tmp_path / "r")
+    return seen[0]
+
+
+@pytest.mark.parametrize("extra, usd", [({}, 1.0), ({"budget_usd": None}, 1.0), ({"budget_usd": 0.0}, 0.0), ({"budget_usd": 0.2}, 0.2)])
+def test_a_benchmark_task_without_a_budget_gets_the_default_and_0_stays_0(tmp_path, monkeypatch, extra, usd):
+    assert _budget(tmp_path, monkeypatch, **extra) == usd
+
+
+def test_a_benchmark_task_without_a_budget_reaches_a_paid_model(tmp_path):
+    raw = _raw(tmp_path)
+    raw["backends"]["cloud"].update(trust_tier="cloud", input_cost_per_mtok=5.0, output_cost_per_mtok=25.0)
+    spec = F.generate("needle", 3)
+    got = evals.run_instance(raw, spec, tmp_path / "a", profile="mixed",
+                             backends_factory=_answering(lambda c, t: _final(spec["output_schema"]["x-expected"])))
+    assert got["model_calls"] and got["passed"], got

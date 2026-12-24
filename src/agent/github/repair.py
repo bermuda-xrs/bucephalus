@@ -53,6 +53,35 @@ def _joinable(ctx, task) -> bool:
     return round_open(ctx.log, task.id) and (task.status == TaskStatus.PENDING or awaiting_retry(ctx.log, task.id) is not None)
 
 
+def _waits(ctx, task) -> str | None:
+    from ..kernel.tasks import load_task, superseded
+
+    name = f"bucephalus/{task.id}"
+    if task.status == TaskStatus.RUNNING:
+        try:
+            with task_lock(ctx, task.id):
+                if load_task(ctx.conn, task.id).status == TaskStatus.RUNNING:
+                    return None  # nobody runs it: its program ended in the middle
+            return f"The task of {name} has just stopped"
+        except RunLockBusy:
+            return f"The task of {name} is still running"
+    if task.status == TaskStatus.PAUSED and not superseded(ctx.conn, task.id):
+        return f"The task of {name} waits for an answer"
+    if task.status == TaskStatus.DONE and _push_asked(ctx, task.id):
+        return f"The push of {name} waits for an answer"
+    return None
+
+
+def still_waits(ctx, payload: dict) -> bool:
+    from ..kernel.tasks import load_task
+    from . import intake
+
+    m = intake.TASK_BRANCH.match(str(intake._facts(payload)["branch"]))
+    if not m or ctx.conn.execute("SELECT 1 FROM tasks WHERE id=? AND origin=?", (m.group(1), GITHUB)).fetchone() is None:
+        return False
+    return _waits(ctx, load_task(ctx.conn, m.group(1))) is not None
+
+
 def _capped_before(ctx, task_id: str) -> bool:
     return ctx.conn.execute("SELECT 1 FROM notifications WHERE task_id=? AND kind='github.repair' "
                             "AND json_extract(detail_json,'$.result') LIKE 'stopped%'", (task_id,)).fetchone() is not None
@@ -117,12 +146,11 @@ def reenter(ctx, client, event: str, delivery: str, payload: dict, repo: str, ac
         return intake._drop(ctx, actor, why, payload)
     n, cap = rounds(ctx.log, task.id), ctx.config.github.repair_rounds
     joining = _joinable(ctx, task)
-    refused = None
+    if not joining and (why := _waits(ctx, task)):
+        raise intake.Later(why)
     if not joining and task.status != TaskStatus.DONE:
-        refused = f"not repaired: the task is {task.status.value}"
-    elif not joining and _push_asked(ctx, task.id):
-        refused = "not repaired: a push of this task waits for an answer"
-    if refused:
+        refused = "not repaired: a correction took the place of the task" if task.status == TaskStatus.PAUSED else \
+            f"not repaired: the task is {task.status.value}"
         notify_owner(ctx, task.id, repo, kind, branch, f["url"], refused)
         return intake._drop(ctx, actor, refused, payload)
     if not joining and n >= cap:

@@ -102,6 +102,10 @@ def _flat(prefix: str, v, out: list) -> None:
         for i, x in enumerate(v):
             _flat(f"{prefix}[{i}]", x, out)
     else:
+        if v and prefix.endswith((".endpoint", ".base_url")):
+            from ..models.base import bare
+
+            v = bare(v)
         out.append({"path": prefix, "value": ", ".join(map(str, v)) if isinstance(v, list) else v})
 
 

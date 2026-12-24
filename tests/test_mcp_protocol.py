@@ -189,3 +189,31 @@ def test_a_server_that_cannot_start_says_so(tmp_path):
     s = McpServer("s", McpServerConfig(argv=[str(tmp_path / "no-such-server.exe")]), str(tmp_path))
     with pytest.raises(McpError, match="could not start"):
         s.start()
+
+
+def _items(items):
+    return _schema({"properties": {"x": {"type": "array", "items": items}}})["properties"]["x"]
+
+
+@pytest.mark.parametrize("items, want", [
+    ({"type": "string"}, {"type": "string"}),
+    ({"type": "string", "description": "hostile text"}, {"type": "string"}),
+    ({"enum": ["a", "b"], "type": "string"}, {"type": "string", "enum": ["a", "b"]}),
+    ({"type": "object", "properties": {"a": {"type": "string"}}}, {"type": "object"}),
+    ({"type": "array", "items": {"type": "array", "items": {"type": "integer"}}},
+     {"type": "array", "items": {"type": "array", "items": {"type": "integer"}}})])
+def test_a_list_says_what_is_in_it(items, want):
+    assert _items(items) == {"type": "array", "items": want}
+
+
+@pytest.mark.parametrize("items", [None, True, [], {}, "string", {"type": "file"}, {"type": ["string", "null"]}])
+def test_a_list_of_something_unclear_may_hold_anything(items):
+    assert _items(items) == {"type": "array", "items": {}}
+    assert _schema({"properties": {"x": {"type": "array"}}})["properties"]["x"] == {"type": "array", "items": {}}
+
+
+def test_lists_in_lists_without_end_are_cut_off():
+    deep = {"type": "string"}
+    for _ in range(500):
+        deep = {"type": "array", "items": deep}
+    assert len(json.dumps(_items(deep))) < 1000

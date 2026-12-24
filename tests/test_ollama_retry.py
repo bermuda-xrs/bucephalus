@@ -5,6 +5,7 @@ import json
 import httpx
 import pytest
 
+from agent import retries
 from agent.config import BackendConfig
 from agent.models.base import BackendError
 from agent.models.ollama import OllamaBackend
@@ -84,14 +85,41 @@ def test_it_is_tried_once_only(monkeypatch, call):
     assert c.calls == 2
 
 
-def test_an_http_error_status_is_not_retried(monkeypatch, call):
+def _answering(*answers):
+    seen = []
+
+    def answer(req):
+        seen.append(json.loads(req.content))
+        status, *headers = answers[len(seen) - 1]
+        return httpx.Response(status, headers=dict(*headers), text="\n".join(DONE) if status == 200 else '{"error": "server busy"}')
+
+    return httpx.Client(transport=httpx.MockTransport(answer)), seen
+
+
+@pytest.mark.parametrize("status", [429, 500, 503])
+def test_a_busy_server_is_asked_again_and_the_user_is_told(monkeypatch, ctx, task, call, status):
+    slept = []
+    monkeypatch.setattr("time.sleep", slept.append)
+    client, seen = _answering((status, {"Retry-After": "7"}), (200,))
+    assert call(client).text == "hello" and len(seen) == 2
+    [told] = [r["text"] for r in retries.recent(ctx, 0)]
+    assert str(status) in told and "server busy" in told and "retry 1 of 1" in told
+    assert 7.0 in slept, "the server says how long to wait"
+    assert str(status) in seen[1]["messages"][1]["content"], "the model is told about the failed attempt"
+
+
+def test_a_server_that_stays_busy_is_asked_no_more_than_the_limit_allows(monkeypatch, call):
     monkeypatch.setattr("time.sleep", lambda s: None)
+    client, seen = _answering((503,), (503,), (200,))
+    with pytest.raises(BackendError, match="503"):
+        call(client)
+    assert len(seen) == 2
 
-    class Bad(Stream):
-        def raise_for_status(self):
-            raise httpx.HTTPStatusError("500", request=httpx.Request("POST", "http://x"), response=httpx.Response(500))
 
-    c = Client([Bad(DONE), Stream(DONE)])
-    with pytest.raises(BackendError):
-        call(c)
-    assert c.calls == 1
+@pytest.mark.parametrize("status", [400, 401, 404])
+def test_any_other_error_status_is_not_retried(monkeypatch, call, status):
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    client, seen = _answering((status,), (200,))
+    with pytest.raises(BackendError, match=str(status)):
+        call(client)
+    assert len(seen) == 1

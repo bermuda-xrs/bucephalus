@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 from ..config import BackendConfig
 from ..kernel.types import ModelResponse, TokenUsage
-from .base import BackendBase, BackendError, Retryable
+from .base import BackendBase, BackendError, Retryable, retry_after
 from .stall import (
     ModelStall,
     StallWatch,
@@ -28,6 +28,18 @@ def _dropped():
 
 
 DROPPED = _dropped()
+
+
+def _refusal(r) -> BackendError:
+    try:
+        r.read()
+        said = r.text[:300]
+    except Exception:  # noqa: BLE001
+        said = "<body unreadable>"
+    msg = f"it answered {r.status_code}: {said}"
+    if r.status_code == 429 or r.status_code >= 500:
+        return Retryable(msg, after=retry_after(r.headers))
+    return BackendError(msg)
 
 
 class OllamaBackend(BackendBase):
@@ -94,7 +106,10 @@ class OllamaBackend(BackendBase):
                                timeout=httpx.Timeout(connect=15.0, read=900.0,
                                                      write=30.0, pool=15.0),
                                json=body) as r:
-                r.raise_for_status()
+                try:
+                    r.raise_for_status()
+                except httpx.HTTPStatusError:
+                    raise _refusal(r) from None
                 for line in r.iter_lines():
                     if not line:
                         continue
@@ -122,7 +137,8 @@ class OllamaBackend(BackendBase):
         except httpx.TimeoutException as e:
             raise watch.timeout_as_stall(self.endpoint, e, t0) from e
         except (Retryable, *DROPPED) as e:
-            raise (BackendError if parts or calls else Retryable)(f"ollama call failed at {self.endpoint}: {e}") from e
+            msg = f"ollama call failed at {self.endpoint}: {e}"
+            raise (BackendError(msg) if parts or calls else Retryable(msg, after=getattr(e, "after", 0.0))) from e
         except Exception as e:  # noqa: BLE001
             raise BackendError(f"ollama call failed at {self.endpoint}: {e}") from e
 

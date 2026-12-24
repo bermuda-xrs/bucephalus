@@ -13,6 +13,7 @@ from .pinned import NotPublic, Pinned, addresses
 MAX_BYTES = 400_000
 MAX_REDIRECTS = 5
 TIMEOUT_S = 20.0
+TOTAL_S = 60.0  # for robots.txt, every redirect and the page together; waiting for our turn is not counted
 ALLOWED_SCHEMES = ("http", "https")
 TEXTY = (
     "text/", "application/json", "application/xml", "application/xhtml",
@@ -76,11 +77,12 @@ def fetch_with_provenance(url: str, *, max_bytes: int = MAX_BYTES,
     if not allow_private and not _is_public(parsed.hostname):
         raise FetchError(f"refusing to fetch a private/loopback address: {parsed.hostname}")
 
-    waited = 0.0
+    waited, left, started = 0.0, TOTAL_S, time.monotonic()
     if polite:
         from .politeness import CrawlDelayTooLong, RobotsRefused, check_robots, wait_for_turn
         try:
-            check_robots(url)
+            check_robots(url, timeout_s=min(5.0, TOTAL_S))
+            left -= time.monotonic() - started
             waited = wait_for_turn(url)
         except CrawlDelayTooLong as e:
             raise Skipped(str(e)) from e
@@ -89,8 +91,10 @@ def fetch_with_provenance(url: str, *, max_bytes: int = MAX_BYTES,
 
     fetched_at = time.time()
     final_url = url
+    site = Pinned(allow_private, limit_s=left)
+    slow = f"{parsed.hostname} took longer than {TOTAL_S:g} s to send the page, so it was given up"
     try:
-        with httpx.Client(transport=Pinned(allow_private), follow_redirects=False, timeout=timeout_s,
+        with httpx.Client(transport=site, follow_redirects=False, timeout=timeout_s,
                           headers={"User-Agent": "bucephalus/0.1 (personal agent)"}) as c:
             for _ in range(MAX_REDIRECTS + 1):
                 with c.stream("GET", final_url) as r:
@@ -120,12 +124,14 @@ def fetch_with_provenance(url: str, *, max_bytes: int = MAX_BYTES,
                     break
             else:
                 raise FetchError(f"more than {MAX_REDIRECTS} redirects")
+        if site.spent:
+            raise FetchError(slow)
     except FetchError:
         raise
     except NotPublic as e:
         raise FetchError(f"refusing to connect: {e}") from e
     except Exception as e:  # noqa: BLE001
-        raise FetchError(f"fetch failed: {type(e).__name__}: {e}") from e
+        raise FetchError(slow if site.spent else f"fetch failed: {type(e).__name__}: {e}") from e
 
     text = raw
     if "html" in ctype or raw.lstrip()[:1] == "<":

@@ -9,9 +9,10 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from .kernel.asks import to_resume
 from .kernel.db import chain_lock, transaction
 from .kernel.events import EventLog
-from .kernel.tasks import create_task
+from .kernel.tasks import create_task, superseded
 from .kernel.types import Budget, TaskContract
 from .security.origin import SCHEDULE
 
@@ -260,10 +261,20 @@ def claim(conn: sqlite3.Connection, sid: str, occurrence: float, outcome: str,
 
 def _unfinished(conn: sqlite3.Connection, sid: str) -> bool:
     r = conn.execute(
-        """SELECT t.status FROM schedule_firings f JOIN tasks t ON t.id = f.task_id
+        """SELECT t.id FROM schedule_firings f JOIN tasks t ON t.id = f.task_id
            WHERE f.schedule_id=? AND f.outcome='fired'
            ORDER BY f.occurrence DESC LIMIT 1""", (sid,)).fetchone()
-    return bool(r) and r[0] in ("pending", "running", "paused")
+    return bool(r) and _open(conn, r[0])
+
+
+def _open(conn: sqlite3.Connection, task_id: str) -> bool:
+    status = conn.execute("SELECT status FROM tasks WHERE id=?", (task_id,)).fetchone()[0]
+    if status in ("pending", "running", "paused") and not superseded(conn, task_id):
+        return True
+    steered = EventLog(conn).last(task_id, "human.steered")
+    row = steered and conn.execute("SELECT id FROM tasks WHERE parent_id=? AND created_at>=? ORDER BY created_at, rowid LIMIT 1",
+                                   (task_id, steered["created_at"])).fetchone()
+    return bool(row) and _open(conn, row[0])
 
 
 def _count(cron: Cron, a: float, b: float) -> int:
@@ -379,17 +390,15 @@ def _fire(ctx, s: dict, occurrence: float, now: float) -> dict:
 
 
 def runnable(conn: sqlite3.Connection) -> list[str]:
+    answered = to_resume(conn, SCHEDULE)
     rows = conn.execute(
-        """SELECT id, created_at FROM tasks WHERE origin=? AND status='pending'
+        f"""SELECT id, created_at FROM tasks WHERE origin=? AND status='pending'
            UNION
-           SELECT DISTINCT t.id, t.created_at FROM tasks t
-             JOIN approvals a ON a.task_id = t.id
-           WHERE t.origin=? AND t.status='paused'
-             AND a.status IN ('approved', 'denied') AND a.consumed_at IS NULL
+           SELECT id, created_at FROM tasks WHERE id IN ({','.join('?' * len(answered))})
            UNION
            SELECT t.id, t.created_at FROM tasks t JOIN schedule_firings f ON f.task_id = t.id
            WHERE t.status='running'
-           ORDER BY 2, 1""", (SCHEDULE, SCHEDULE)).fetchall()
+           ORDER BY 2, 1""", (SCHEDULE, *answered)).fetchall()
     return [r[0] for r in rows]
 
 

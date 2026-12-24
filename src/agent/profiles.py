@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import socket
 from urllib.parse import urlparse
 
@@ -12,6 +13,9 @@ PROVIDER_CREDENTIALS = (
 )
 
 CLOUD_ONLY_KINDS = ("anthropic", "claude_cli", "copilot", "grok_cli")
+
+# how Ollama names a model that its own server passes on to the cloud: gpt-oss:120b-cloud, glm-4.6:cloud
+CLOUD_TAG = re.compile(r":(?:.*[:-])?cloud$", re.I)
 
 LOCAL = "local"
 MIXED = "mixed"
@@ -44,10 +48,22 @@ def reaches_a_remote_provider(backend) -> bool:
         return True
     if backend.trust_tier == "cloud":
         return True
-    if backend.auth == "siwc":
+    if backend.auth == "siwc" or CLOUD_TAG.search(backend.model):
         return True
     return any(not _host_is_local(urlparse(u if "//" in u else f"//{u}").hostname or "")
                for u in (backend.base_url, backend.endpoint) if u)
+
+
+def refuse_cloud_model(profile: str, cfg) -> None:
+    if profile != LOCAL:
+        return
+    from .models import local
+    from .models.base import BackendError
+
+    server = (cfg.endpoint or f"http://localhost:{local.USER_PORT}") if cfg.kind == "ollama" else local.server_of(cfg)
+    where = "the cloud" if CLOUD_TAG.search(cfg.model) else server and local.remote_host(server.rstrip("/"), cfg.model)
+    if where:
+        raise BackendError(f"{cfg.model} runs on {where}, and profile=local allows only models on this machine; nothing was sent")
 
 
 class ProfileViolation(RuntimeError):

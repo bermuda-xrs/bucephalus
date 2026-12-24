@@ -9,7 +9,7 @@ from email.utils import parsedate_to_datetime
 
 from ..gitmode import GitModeError
 from ..security.origin import GITHUB
-from ..kernel.asks import answers, ask, consume, unusable
+from ..kernel.asks import answers, ask, consume, to_resume, unusable
 from ..security.capabilities import render_preview
 from .app import AppSetupError
 from ..kernel.receipts import WAIT_S, execute_once, idempotency_key
@@ -191,7 +191,7 @@ class Poller:
 
 
 def _to_run(ctx, hurry: bool) -> list[str]:
-    out, limit = [], ctx.config.limits.max_retries
+    out, limit = to_resume(ctx.conn, GITHUB), ctx.config.limits.max_retries
     for tid, status in ctx.conn.execute("SELECT id, status FROM tasks WHERE origin=? AND status IN ('pending', 'failed') "
                                         "ORDER BY created_at, id", (GITHUB,)).fetchall():
         if status == "failed":
@@ -210,6 +210,8 @@ def _run_one(ctx, gh: Gh, iso, tid: str) -> dict | None:
     from ..plan import planner
 
     task = load_task(ctx.conn, tid)
+    if task.status == TaskStatus.DONE:  # the console went on with it since the list was made
+        return None
     if ctx.config.github.policy.plan_first and ctx.approved_plan(task) is None:
         if (retry := failed_before(ctx, task)) is not None:
             if not begin(ctx, task, retry):
@@ -242,7 +244,7 @@ def _broke(ctx, tid: str, e: Exception) -> dict:
     log.warning("GitHub task %s: %s", tid, why)
     if isinstance(e, IntegrityError):
         text = f"{tid} was stopped and is not tried again: {why}"
-    elif task.status == TaskStatus.PAUSED or task.status == TaskStatus.DONE and not repair.round_open(ctx.log, tid):
+    elif task.status == TaskStatus.PAUSED and tid not in to_resume(ctx.conn, GITHUB) or task.status == TaskStatus.DONE and not repair.round_open(ctx.log, tid):
         text = f"{tid} is {task.status.value}, but the step after it failed: {why}"
         if pr_state(ctx.conn, tid).offerable:
             text += f". Its pull request can be opened with: bucephalus pr {tid}"
