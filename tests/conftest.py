@@ -14,6 +14,7 @@ import pytest
 
 import sandbox  # first: it seals the environment before agent loads
 from browser_console import chromium, console  # noqa: F401  (fixtures)
+from lost_worker import pytest_xdist_make_scheduler  # noqa: F401  (a pytest hook)
 from agent.config import AutonomyConfig, BackendConfig, Config, GateConfig, Limits, MechanismsConfig
 from agent.context import AgentContext
 

@@ -229,3 +229,21 @@ def test_a_benchmark_task_without_a_budget_reaches_a_paid_model(tmp_path):
     got = evals.run_instance(raw, spec, tmp_path / "a", profile="mixed",
                              backends_factory=_answering(lambda c, t: _final(spec["output_schema"]["x-expected"])))
     assert got["model_calls"] and got["passed"], got
+
+
+@pytest.mark.parametrize("text", ["", "limits:\nautonomy:\nchannels:\n", "backends:\n", "backends:\n  cloud:\n"])
+def test_tune_on_a_config_without_a_model_says_what_is_missing(ctx, tmp_path, text):
+    from types import SimpleNamespace
+
+    said, cfg = [], tmp_path / "config.yaml"
+    cfg.write_text(text, encoding="utf-8")
+    ctx.config.source_path = str(cfg)
+    args = SimpleNamespace(model="m:1b", flags="", families="", dev_per_family=1, heldout_per_family=1, max_configs=1, out="")
+    assert evals.cmd_tune(ctx, args, SimpleNamespace(print=lambda *a, **k: said.append(str(a[0])))) == 2
+    assert "backends.cloud" in said[-1]
+
+
+def test_an_empty_section_in_the_config_can_be_measured_and_overridden():
+    raw = {"backends": {"cloud": {"kind": "mock", "model": "m"}}, "limits": None, "autonomy": None, "channels": None}
+    assert evals.measurement_raw(raw)["limits"] == {"max_parallel_tools": 1}
+    assert evals.apply_overrides(raw, {"limits.max_steps": 3})["limits"] == {"max_steps": 3}

@@ -340,3 +340,13 @@ def test_the_question_of_a_child_task_reaches_the_editor(ctx, workspace, monkeyp
     drive(ctx, ed, lambda c: _prompt(c, workspace))
     assert len(ed.asked) == 1 and "work/c.txt" in ed.asked[0][0].title
     assert runs[0] == runs[1] and ed.updates[-1].content.text == "all done"
+
+
+def test_an_approval_without_a_preview_still_reaches_the_editor(ctx, workspace, monkeypatch):
+    _park(ctx)
+    ctx.backends["cloud"].queue(WRITE, FINAL)
+    pending = type(ctx).pending_approvals
+    monkeypatch.setattr(type(ctx), "pending_approvals", lambda self, *a, **k: [{**x, "preview": ""} for x in pending(self, *a, **k)])
+    ed = Editor("reject_once")
+    drive(ctx, ed, lambda c: _prompt(c, workspace))
+    assert len(ed.asked) == 1 and "write_file" in ed.asked[0][0].title

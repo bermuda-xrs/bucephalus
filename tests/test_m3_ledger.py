@@ -158,3 +158,14 @@ def test_the_mock_cache_has_an_opinion_about_the_bytes(ctx):
     assert first.cache_read_tokens == 0 and first.cache_write_tokens > 0
     assert again.cache_read_tokens > 0 and again.cache_write_tokens == 0
     assert other.cache_read_tokens == 0, "a different prefix must be a miss"
+
+
+def test_a_long_evidence_line_is_marked_where_it_was_cut_and_keeps_its_id():
+    from agent.ledger.compact import evidence_lines
+
+    whole = "ticket ABC-123 is open"
+    long = "x" * 400 + " ticket ABC-456 is closed " + "y" * 400
+    got = evidence_lines(whole + "\n" + long, "")
+    assert got[0] == whole
+    assert "ABC-456" in got[1] and len(got[1]) < 320
+    assert got[1].startswith("...") and "[cut:" in got[1]

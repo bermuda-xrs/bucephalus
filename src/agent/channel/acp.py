@@ -173,7 +173,7 @@ class BucephalusAgent:
                 ask = next((a for a in ctx.pending_approvals() if a["id"] == result.approval_id), None)
                 if ask is None:
                     break
-                ok = await self._ask(sid, ask["id"], short(f"{ask['tool']}: {ask['preview'].splitlines()[0]}", 200),
+                ok = await self._ask(sid, ask["id"], short(f"{ask['tool']}: {ask['preview'].partition(chr(10))[0]}", 200),
                                      f"{ask['preview']}\n\n{ask['reason']}")
                 if ok is None:
                     return await end("cancelled")
