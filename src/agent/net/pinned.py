@@ -16,6 +16,8 @@ class NotPublic(RuntimeError):
 
 
 def is_public(ip) -> bool:
+    if ip.version == 6 and (ip.sixtofour or ip.teredo):
+        return False  # an IPv4 address inside; Python versions do not agree on these ranges
     if ip.version == 6 and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
     elif ip.version == 6 and ip in NAT64:

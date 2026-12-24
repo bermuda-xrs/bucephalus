@@ -231,7 +231,7 @@ print("both ways agree")
 
 def test_the_hour_that_comes_twice_in_autumn_runs_twice_and_a_fixed_time_runs_once(tmp_path):
     r = subprocess.run([sys.executable, "-c", CLOCK], capture_output=True, text=True, timeout=120,
-                       env={**CHILD_ENV, "TZ": "EST5EDT"})
+                       env={**CHILD_ENV, "TZ": "EST5EDT" if os.name == "nt" else "EST5EDT,M3.2.0,M11.1.0"})
     assert r.returncode == 0, r.stderr
     assert r.stdout.splitlines() == ["[30, 60, 90, 120, 150, 180, 210]", "[90, 1590]", "[110, 170, 230]", "150",
                                      "both ways agree"]

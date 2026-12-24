@@ -153,7 +153,8 @@ def test_tls_still_checks_the_name_of_the_site(site, names, monkeypatch, proxied
 @pytest.mark.parametrize("ip", [
     "100.64.1.1", "100.127.255.254", "10.0.0.1", "169.254.1.1", "127.0.0.1", "0.0.0.0", "224.0.0.1", "240.0.0.1",
     "::1", "fc00::1", "fe80::1%3", "fec0::1", "ff02::1", "::ffff:127.0.0.1", "::ffff:100.64.1.1", "::127.0.0.1",
-    "64:ff9b::7f00:1", "64:ff9b::6440:101", "64:ff9b:1::1", "2002:7f00:1::"])
+    "64:ff9b::7f00:1", "64:ff9b::6440:101", "64:ff9b:1::1", "2002:7f00:1::", "2002:5db8:d822::1",
+    "2001:0:4136:e378:8000:63bf:3fff:fdd2"])
 def test_an_address_that_is_not_on_the_public_internet_is_refused(names, ip):
     names["shop.example"] = [[PUBLIC, ip]]
     with pytest.raises(F.FetchError, match="private/loopback"):

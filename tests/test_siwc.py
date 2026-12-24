@@ -410,7 +410,8 @@ def test_a_cancel_from_another_program_does_not_end_the_sign_in(query):
         assert _answer(ln, query)[0] == 400
         assert not ln.done.is_set()
         assert "Signed in" in _answer(ln, "code=c&state=s")[1]
-        _answer(ln, "error=late&state=s")
+        time.sleep(0.3)
+        assert _answer(ln, "error=late&state=s")[0] == 400
         assert ln.wait(5)["code"] == "c"
 
 
