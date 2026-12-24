@@ -50,16 +50,18 @@ def test_closing_the_window_kills_everything_it_started(ctx, workspace):
     code = ("import subprocess, sys, time\n"
             "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
             "print(g.pid, flush=True)\ntime.sleep(120)\n")
-    runner = threading.Thread(target=run_sandboxed, args=(code,),
-                              kwargs={"timeout_s": 120}, daemon=True)
+    printed: list[str] = []
+    runner = threading.Thread(target=run_sandboxed, args=(code,), daemon=True,
+                              kwargs={"timeout_s": 120, "allow_programs": True, "on_output": lambda *a: printed.append(str(a[-1]))})
     runner.start()
     plain = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
                              stdin=subprocess.DEVNULL)
     deadline = time.time() + 30
-    while time.time() < deadline and len(_pythons_below()) < 3:
+    while time.time() < deadline and not "".join(printed).endswith("\n"):
         time.sleep(0.2)
     started = _pythons_below()
-    assert len(started) >= 3, f"the tree never formed: {started}"
+    assert "".join(printed).strip().isdigit(), f"the sandboxed program started nothing: {printed}"
+    assert {int("".join(printed)), plain.pid} <= set(started), f"the tree never formed: {started}"
 
     desktop.shutdown(server, thread)
     time.sleep(1)
