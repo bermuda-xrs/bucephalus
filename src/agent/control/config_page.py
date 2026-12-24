@@ -76,7 +76,8 @@ def _check(path: str, spec: dict, value):
     if kind == "int":
         ok = isinstance(value, int) and not isinstance(value, bool) and value >= (0 if path == "limits.max_retries" else 1)
     elif kind == "float":
-        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+        ok = isinstance(value, (int, float)) and not isinstance(value, bool) and (
+            value > 0 or (value == 0 and path == "limits.default_task_budget_usd"))
         if ok and path == "limits.context_fill_ratio":
             ok = value <= 1
     elif kind == "choice":
@@ -127,7 +128,8 @@ def _loosens(ctx, raw: dict, new: dict, changes: dict) -> list[dict]:
     for p, v in changes.items():
         k = p.split(".", 1)[-1]
         old = _get(raw, p, _defaults(ctx).get(p))
-        if p.startswith("limits.") and k in LIMITS and k not in NO_TENFOLD and old and v > old * TENFOLD:
+        if p.startswith("limits.") and k in LIMITS and k not in NO_TENFOLD and v > (old or 0) * TENFOLD and (
+                old or k == "default_task_budget_usd"):
             out.append({"path": p, "why": f"raised more than {TENFOLD}x ({old} to {v})"})
     rev = _get(new, "autonomy.auto_review_backend", "review")
     same = lambda r: _get(r, f"backends.{rev}.model") == _get(r, "backends.cloud.model")  # noqa: E731

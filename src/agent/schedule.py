@@ -3,11 +3,14 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from .kernel.db import chain_lock, transaction
+from .kernel.events import EventLog
 from .kernel.tasks import create_task
 from .kernel.types import Budget, TaskContract
 from .security.origin import SCHEDULE
@@ -15,6 +18,9 @@ from .security.origin import SCHEDULE
 GRACE_S = 120
 MAX_SCAN = 10_000
 HORIZON_DAYS = 366 * 8
+MAX_SHIFT_S = 7200
+UNSEALED = ("it has no seal, or it changed since it was created, so it will not run; "
+            "if it is yours, remove it and add it again")
 
 
 class CronError(ValueError):
@@ -80,7 +86,29 @@ class Cron:
             return dom and dow
         return dom or dow
 
+    # the slots of the hour that a clock change repeats: only a job that runs every hour runs in it twice
+    def _repeated(self, after: float, until: float) -> list[float]:
+        a, b = datetime.fromtimestamp(after), datetime.fromtimestamp(until)
+        if len(self.hour) < 24 or (not a.fold and (b - a).total_seconds() == until - after):
+            return []
+        out, e = [], after // 60 * 60 + 60
+        while e <= until:
+            d = datetime.fromtimestamp(e)
+            if d.fold and d.minute in self.minute and d.month in self.month and self._day_ok(d):
+                out.append(e)
+            e += 60
+        return out
+
     def next_after(self, t: float) -> float:
+        e = self._next_on_the_clock(t)
+        return next(iter(self._repeated(t, min(e, t + MAX_SHIFT_S))), e)
+
+    def last_at_or_before(self, t: float, floor: float) -> float | None:
+        e = self._last_on_the_clock(t, floor)
+        base = floor - 1 if e is None else e
+        return max(self._repeated(base, min(t, base + MAX_SHIFT_S)), default=e)
+
+    def _next_on_the_clock(self, t: float) -> float:
         d = (datetime.fromtimestamp(t).replace(second=0, microsecond=0)
              + timedelta(minutes=1))
         end = d + timedelta(days=HORIZON_DAYS)
@@ -101,8 +129,10 @@ class Cron:
                 d += timedelta(minutes=1)
         raise CronError(f"{self.spec!r} never fires")
 
-    def last_at_or_before(self, t: float, floor: float) -> float | None:
+    def _last_on_the_clock(self, t: float, floor: float) -> float | None:
         d = datetime.fromtimestamp(t).replace(second=0, microsecond=0)
+        if d.fold:  # the first pass of this hour got further than the clock shows now
+            d += timedelta(seconds=MAX_SHIFT_S)
         stop = datetime.fromtimestamp(floor).replace(second=0, microsecond=0)
         while d >= stop:
             if d.month not in self.month:
@@ -140,28 +170,28 @@ def _insert(conn: sqlite3.Connection, spec: str, contract: TaskContract, budget:
     return sid
 
 
+# before the commit: a crash in between leaves a seal without a schedule, never a schedule without a seal
 def _seal_in(conn: sqlite3.Connection, anchor, sid: str) -> None:
-    if anchor is not None:
-        anchor.record(f"schedule:{sid}", seal(get(conn, sid)))
+    anchor.record(f"schedule:{sid}", seal(get(conn, sid)))
 
 
 def add(conn: sqlite3.Connection, spec: str, contract: TaskContract,
-        budget: Budget, now: float | None = None, anchor=None) -> str:
-    sid = _insert(conn, spec, contract, budget, time.time() if now is None else now)
-    conn.commit()
-    _seal_in(conn, anchor, sid)
+        budget: Budget, *, anchor, now: float | None = None) -> str:
+    with transaction(conn) as w:
+        sid = _insert(w, spec, contract, budget, time.time() if now is None else now)
+        _seal_in(w, anchor, sid)
     return sid
 
 
 def replace(conn: sqlite3.Connection, sid: str, spec: str, contract: TaskContract,
-            budget: Budget, anchor=None, now: float | None = None) -> str | None:
-    old = next((x for x in active(conn) if x["id"] == sid), None)
-    if old is None:
-        return None
-    new = _insert(conn, spec, contract, budget, time.time() if now is None else now, old["paused_at"])
-    conn.execute("UPDATE schedules SET removed_at=? WHERE id=?", (time.time(), sid))
-    conn.commit()
-    _seal_in(conn, anchor, new)
+            budget: Budget, *, anchor, now: float | None = None) -> str | None:
+    with transaction(conn) as w:
+        old = next((x for x in active(w) if x["id"] == sid), None)
+        if old is None:
+            return None
+        new = _insert(w, spec, contract, budget, time.time() if now is None else now, old["paused_at"])
+        w.execute("UPDATE schedules SET removed_at=? WHERE id=?", (time.time(), sid))
+        _seal_in(w, anchor, new)
     return new
 
 
@@ -223,7 +253,6 @@ def claim(conn: sqlite3.Connection, sid: str, occurrence: float, outcome: str,
                VALUES (?,?,?,NULL,?,?)""",
             (sid, int(occurrence), outcome,
              json.dumps(detail or {}, sort_keys=True), time.time()))
-        conn.commit()
         return True
     except sqlite3.IntegrityError:
         return False
@@ -257,12 +286,11 @@ def tick(ctx, now: float | None = None) -> list[dict]:
     out: list[dict] = []
     busy = _measuring(ctx)
     for s in active(ctx.conn):
-        _seal_unsealed(ctx, s)
         try:
             cron = Cron.parse(s["spec"])
             first = cron.next_after(_last(ctx.conn, s))
         except CronError as e:
-            if pause(ctx.conn, s["id"]):
+            if _stop(ctx, s, str(e)):
                 out.append({"schedule_id": s["id"], "action": "invalid", "error": str(e)})
             continue
         latest = cron.last_at_or_before(now, first) if first <= now else None
@@ -291,10 +319,17 @@ def tick(ctx, now: float | None = None) -> list[dict]:
     return out
 
 
-# ponytail: a schedule from before sealing is trusted as it stands at its first tick
-def _seal_unsealed(ctx, s: dict) -> None:
-    if ctx.anchor.latest(f"schedule:{s['id']}") is None:
-        ctx.anchor.record(f"schedule:{s['id']}", seal(s))
+def sealed(anchor, s: dict) -> bool:
+    return anchor.latest(f"schedule:{s['id']}") == seal(s)
+
+
+def _stop(ctx, s: dict, why: str) -> bool:
+    from .retries import notice
+
+    if not pause(ctx.conn, s["id"]):
+        return False
+    notice(ctx, None, "schedule", {"schedule_id": s["id"], "text": f"The schedule {s['id']} is paused: {why}"})
+    return True
 
 
 def run_now(ctx, sid: str, now: float | None = None) -> dict:
@@ -304,36 +339,41 @@ def run_now(ctx, sid: str, now: float | None = None) -> dict:
         raise LookupError(sid)
     if _unfinished(ctx.conn, sid):
         raise Busy("its previous run has not finished")
-    _seal_unsealed(ctx, s)
     cron = Cron.parse(s["spec"])
     first = cron.next_after(_last(ctx.conn, s))
     until = cron.last_at_or_before(now - 1, first) if first < now else None
     if until is not None:
         claim(ctx.conn, sid, until, "missed",
               {"from": int(first), "count": _count(cron, first, until), "reason": "run by hand instead"})
-    return _fire(ctx, s, int(now), now)
+    out = _fire(ctx, s, int(now), now)
+    if out["action"] == "already_claimed":
+        raise Busy("it was started a moment ago")
+    return out
 
 
 def _fire(ctx, s: dict, occurrence: float, now: float) -> dict:
     late = round(now - occurrence, 1)
-    if ctx.anchor.latest(f"schedule:{s['id']}") != seal(s):
+    if not sealed(ctx.anchor, s):
         claim(ctx.conn, s["id"], occurrence, "tampered", {"seal": seal(s)[:16]})
-        pause(ctx.conn, s["id"])
-        return {"schedule_id": s["id"], "action": "tampered", "occurrence": occurrence}
-    if not claim(ctx.conn, s["id"], occurrence, "fired", {"late_s": late}):
-        return {"schedule_id": s["id"], "action": "already_claimed",
-                "occurrence": occurrence}
-    task = create_task(ctx.conn, ctx.log,
-                       TaskContract.model_validate_json(s["contract_json"]),
-                       Budget.model_validate_json(s["budget_json"]),
-                       origin=SCHEDULE)
-    ctx.conn.execute(
-        "UPDATE schedule_firings SET task_id=? WHERE schedule_id=? AND occurrence=?",
-        (task.id, s["id"], int(occurrence)))
-    ctx.conn.commit()
-    ctx.log.append(task.id, "schedule.fired",
-                   {"schedule_id": s["id"], "spec": s["spec"],
-                    "occurrence": int(occurrence), "late_s": late})
+        _stop(ctx, s, UNSEALED)
+        return {"schedule_id": s["id"], "action": "tampered", "occurrence": occurrence, "error": UNSEALED}
+    try:
+        contract, budget = TaskContract.model_validate_json(s["contract_json"]), Budget.model_validate_json(s["budget_json"])
+        with chain_lock(), transaction(ctx.conn) as w:
+            if _unfinished(w, s["id"]) or not claim(w, s["id"], occurrence, "fired", {"late_s": late}):
+                return {"schedule_id": s["id"], "action": "already_claimed",
+                        "occurrence": occurrence}
+            log = EventLog(w)
+            task = create_task(w, log, contract, budget, origin=SCHEDULE)
+            w.execute(
+                "UPDATE schedule_firings SET task_id=? WHERE schedule_id=? AND occurrence=?",
+                (task.id, s["id"], int(occurrence)))
+            log.append(task.id, "schedule.fired",
+                       {"schedule_id": s["id"], "spec": s["spec"],
+                        "occurrence": int(occurrence), "late_s": late})
+    except ValueError as e:
+        _stop(ctx, s, f"no task can be made from it: {e}")
+        return {"schedule_id": s["id"], "action": "invalid", "error": str(e)}
     return {"schedule_id": s["id"], "action": "fired",
             "occurrence": occurrence, "task_id": task.id}
 
@@ -346,32 +386,53 @@ def runnable(conn: sqlite3.Connection) -> list[str]:
              JOIN approvals a ON a.task_id = t.id
            WHERE t.origin=? AND t.status='paused'
              AND a.status IN ('approved', 'denied') AND a.consumed_at IS NULL
+           UNION
+           SELECT t.id, t.created_at FROM tasks t JOIN schedule_firings f ON f.task_id = t.id
+           WHERE t.status='running'
            ORDER BY 2, 1""", (SCHEDULE, SCHEDULE)).fetchall()
     return [r[0] for r in rows]
 
 
-def run_due(ctx) -> list[dict]:
-    from .execute.loop import run_task
+def _due(conn: sqlite3.Connection) -> list[str]:
     from .plan.board import unfinished
+
+    return list(dict.fromkeys(runnable(conn) + unfinished(conn)))
+
+
+def _run_one(ctx, tid: str) -> dict | None:
+    from .execute.loop import run_task
     from .runlock import RunLockBusy
 
+    try:
+        # a run that is alive holds the lock; one that another scheduler ended in the meantime is not due any more
+        r = run_task(ctx, tid, due=lambda: tid in _due(ctx.conn))
+    except RunLockBusy:
+        return None
+    except Exception as e:  # noqa: BLE001
+        return {"task_id": tid, "status": "error", "error": f"{type(e).__name__}: {e}"}
+    if r.status == "not_due":
+        return None
+    entry = {"task_id": tid, "status": r.status}
+    if r.status == "paused" and r.approval_id:
+        entry["notification"] = notify_parked(ctx, tid, r.approval_id)
+    return entry
+
+
+def run_due(ctx) -> list[dict]:
     if _measuring(ctx):
         return []
-    out = []
-    for tid in runnable(ctx.conn) + unfinished(ctx.conn):
-        try:
-            r = run_task(ctx, tid)
-        except RunLockBusy:
-            continue
-        except Exception as e:  # noqa: BLE001
-            out.append({"task_id": tid, "status": "error",
-                        "error": f"{type(e).__name__}: {e}"})
-            continue
-        entry = {"task_id": tid, "status": r.status}
-        if r.status == "paused" and r.approval_id:
-            entry["notification"] = notify_parked(ctx, tid, r.approval_id)
-        out.append(entry)
-    return out
+    return [r for tid in _due(ctx.conn) if (r := _run_one(ctx, tid)) is not None]
+
+
+def _run_apart(ctx, tid: str, report) -> None:
+    from .context import AgentContext
+
+    own = AgentContext(ctx.config, backends=ctx.backends)
+    try:
+        if (r := _run_one(own, tid)) is not None:
+            report(r)
+    finally:
+        own.close()
 
 
 def notify_parked(ctx, task_id: str, approval_id: str) -> str:
@@ -413,13 +474,19 @@ def mark_seen(conn: sqlite3.Connection, ids: list[str]) -> None:
 
 
 def supervise(ctx, tick_s: float = 30.0, once: bool = False, report=print) -> None:
+    runs: dict[str, threading.Thread] = {}
     while True:
         for r in tick(ctx):
             report(r)
-        for r in run_due(ctx):
-            report(r)
         if once:
+            for r in run_due(ctx):
+                report(r)
             return
+        runs = {tid: th for tid, th in runs.items() if th.is_alive()}
+        for tid in [] if _measuring(ctx) else _due(ctx.conn):
+            if tid not in runs:
+                runs[tid] = threading.Thread(target=_run_apart, args=(ctx, tid, report), name=f"run-{tid}", daemon=True)
+                runs[tid].start()
         time.sleep(tick_s)
 
 
@@ -437,7 +504,7 @@ def cmd_schedule(ctx, args, console) -> int:
             sid = add(ctx.conn, args.spec,
                             TaskContract(goal=args.goal,
                                          artifact_scope=args.scope or ["work"]),
-                            Budget(usd=args.budget_usd or lim.default_task_budget_usd,
+                            Budget(usd=lim.default_task_budget_usd if args.budget_usd is None else args.budget_usd,
                                    seconds=args.budget_seconds
                                    or lim.default_task_budget_seconds), anchor=ctx.anchor)
         except CronError as e:
@@ -462,8 +529,8 @@ def cmd_schedule(ctx, args, console) -> int:
         except Busy as e:
             console.print(str(e))
             return 1
-        if out["action"] == "tampered":
-            console.print("this schedule changed after it was created, so it will not run; see `bucephalus verify`")
+        if "error" in out:
+            console.print(f"not run: {out['error']}", markup=False)
             return 1
         console.print(f"fired {out['task_id']}; `bucephalus supervise` runs it")
         return 0
@@ -494,7 +561,7 @@ def cmd_notifications(ctx, args, console) -> int:
         console.print("nothing new")
     for n in rows:
         d = n["detail"]
-        if (told := f"{n['id']}  {n['kind']}  {n['task_id'][:12]}  {d['text']}" if n["kind"] in ("retry", "price") else line(n)) is not None:
+        if (told := f"{n['id']}  {n['kind']}  {(n['task_id'] or '')[:12]}  {d['text']}" if n["kind"] in ("retry", "price", "budget", "schedule") else line(n)) is not None:
             console.print(Text(told))
             continue
         console.print(f"{n['id']}  {n['kind']:<7} {n['task_id'][:12]}  "

@@ -182,7 +182,11 @@ def verify_all(conn: sqlite3.Connection, log: EventLog, anchor: Anchor,
     for r in rows:
         s = dict(zip(("id", "spec", "contract_json", "budget_json"), r))
         anchored = anchor.latest(f"schedule:{s['id']}")
-        if anchored and anchored != seal(s):
+        if not anchored:
+            findings.append({"task_id": f"schedule:{s['id']}", "severity": "info",
+                             "detail": f"schedule {s['id']} has no seal, so it will not fire; "
+                                       "remove it and add it again if it is yours"})
+        elif anchored != seal(s):
             findings.append({"task_id": f"schedule:{s['id']}", "severity": "critical",
                              "detail": f"schedule {s['id']} changed since it was created, so it will not fire; "
                                        "remove it and add it again if the change is yours"})
