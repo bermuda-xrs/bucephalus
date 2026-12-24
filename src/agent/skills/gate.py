@@ -9,6 +9,7 @@ from math import comb
 
 from ..kernel.db import transaction
 from ..kernel.types import Budget, GateDecision, TaskContract
+from ..security.origin import BENCH
 from ..workspace import reset_workspace
 
 
@@ -156,7 +157,6 @@ def _why_not_run(ctx, result, n_calls: int) -> str | None:
 def run_task_isolated(ctx, task_spec: TaskSpec, skills: list[dict]) -> TrialOutcome:
     from ..execute.loop import is_done, run_task
     from ..kernel.tasks import create_task
-    from ..security.origin import BENCH
 
     reset_workspace(ctx.config.root, task_spec.artifact_scope, task_spec.fixtures)
 
@@ -309,10 +309,12 @@ def decay_pass(ctx, days: int = 30, drop: float = 0.10) -> list[dict]:
     for skill_id, name in promoted:
         rows = ctx.conn.execute(
             """SELECT success FROM skill_invocations
-               WHERE skill_id=? AND created_at>=?""",
-            (skill_id, cutoff),
+               WHERE skill_id=? AND created_at>=? AND task_id NOT IN (SELECT id FROM tasks WHERE origin=?)""",
+            (skill_id, cutoff, BENCH),
         ).fetchall()
         if not rows:
+            if ctx.skills.changed_at(skill_id) > cutoff:
+                continue
             ctx.skills.set_status(skill_id, "demoted")
             actions.append({"skill": name, "action": "demoted", "why": "unused"})
             continue
