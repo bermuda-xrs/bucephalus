@@ -95,7 +95,7 @@ def test_a_new_file_is_still_a_drop_and_an_edit_names_the_hash_it_replaces():
         ("PUT", "/tasks/{}/files")}
     save = UI[UI.index("async function ideSave("):]
     save = save[:save.index("\n}\n")]
-    assert "post(`/tasks/${S.filesTask}/files`" in save
+    assert "post(`/tasks/${I.task}/files`" in save
     edit = UI[UI.index("async function ideEditSave("):]
     edit = edit[:edit.index("\n}\n")]
     assert 'method: "PUT"' in edit and "base_sha256" in edit
