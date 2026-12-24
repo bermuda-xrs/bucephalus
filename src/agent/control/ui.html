@@ -60,7 +60,7 @@
       <div class="row">
         <button class="quiet" data-action="openControl" title="Back to the page you last had open">Last page</button>
         <button class="quiet" data-action="toggleTheme">Light or dark</button>
-        <button class="quiet kbd" data-action="openPalette" aria-label="Command palette, Control K"><kbd>Ctrl</kbd><kbd>K</kbd></button>
+        <button class="quiet kbd" data-action="openPalette" aria-haspopup="dialog" aria-label="Command palette, Control K"><kbd>Ctrl</kbd><kbd>K</kbd></button>
       </div>
     </footer>
   </aside>
@@ -157,6 +157,7 @@
 </div>
 
 <div id="toast" role="status" aria-live="polite"></div>
+<div id="news" class="sr-only" aria-live="polite"></div>
 <script src="/md.js"></script>
 <script src="/ui.js"></script>
 </body>
