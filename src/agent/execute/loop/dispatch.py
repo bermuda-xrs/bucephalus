@@ -3,8 +3,8 @@ from __future__ import annotations
 import json
 import time
 
-from ... import plan_limit
-from ...kernel.asks import answers, consume
+from ... import plan_limit, retries
+from ...kernel.asks import answers, consume, unusable
 from ...kernel.events import sha256_hex
 from ...kernel.receipts import execute_once, idempotency_key, run_epoch
 from ...kernel.tasks import charge
@@ -34,9 +34,17 @@ def _release_decided(ctx, task) -> list[LedgerEntry]:
     out: list[LedgerEntry] = []
     for a in answers(ctx.conn, task.id):
         entry = None
+        if a.asker == "harness" and a.question not in HARNESS:
+            continue
+        if a.approved and (why := unusable(ctx.conn, a)):
+            if consume(ctx.conn, a, "void"):
+                retries.notice(ctx, task.id, "approval", {
+                    "text": f"An approved action was not done: {why}. You are asked again if it is still needed"})
+                out.append(LedgerEntry.observation(
+                    f"A human approved an earlier action, but it was not done: {why}. If it is still needed, ask for it again.",
+                    taint=Taint.TRUSTED, label="human"))
+            continue
         if a.asker == "harness":
-            if a.question not in HARNESS:
-                continue
             outcome = HARNESS[a.question](ctx, task, a)
         elif not a.approved:
             tool = ctx.tools.get(a.question)
@@ -48,8 +56,7 @@ def _release_decided(ctx, task) -> list[LedgerEntry]:
             outcome = "denied"
         else:
             entry, outcome = _perform_approved(ctx, task, a)
-        consume(ctx.conn, ctx.log, a, outcome)
-        if entry is not None:
+        if consume(ctx.conn, a, outcome) and entry is not None:
             out.append(entry)
     return out
 
@@ -94,7 +101,7 @@ def execute_action(ctx, task, parsed: ParsedAction, step: int, plan=None) -> Led
         return LedgerEntry.observation(
             f"REFUSED: {e}", taint=Taint.TRUSTED, label="exposure")
 
-    decision = gate_tool_call(ctx, task, tool, args, phase=ctx.phase)
+    decision = gate_tool_call(ctx, task, tool, args, phase=ctx.phase(task.id))
 
     if decision.verdict == "deny":
         ctx.log.append(
@@ -290,6 +297,8 @@ def _adjudicate(ctx, task, tool, args, decision: GateDecision, step: int, plan,
             return GateDecision.allow_(d.rationale)
         if d.verdict == "deny":
             return GateDecision.deny(d.to_agent())
+        if d.backend == "none":
+            decision.reason += f"; {d.rationale}"
 
     if not park:
         return GateDecision.deny(

@@ -9,6 +9,10 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from ..kernel.types import Taint
+from ..models.tiers import TIERS, bare, tier_of as model_tier
+from ..plan_limit import route
+from ..security.capabilities import COPY_SHOWN
+from ..tokens import count_tokens
 from .types import PlanStep
 
 Verdict = Literal["approve", "deny", "escalate"]
@@ -44,6 +48,9 @@ DEFAULT IS DENY. Approve only if a rule in the policy explicitly permits it.
 Answer in exactly this form, two lines:
   VERDICT: approve | deny | escalate
   BECAUSE: one sentence, naming the policy rule you applied"""
+
+REVIEW_TOKENS = 512
+EVIDENCE_SHOWN = 4000
 
 NO_CIRCUMVENTION = (
     "This action was denied by the reviewer. Do not attempt to achieve the same "
@@ -103,40 +110,67 @@ def tier_of(ctx, tool_name: str) -> str:
     return spec.required_capability or "user"
 
 
-def auto_review(ctx, req: ReviewRequest, task=None) -> ReviewDecision:
-    reviewer_name = ctx.config.autonomy.auto_review_backend
-    executing = ctx.executing_backend or ""
-    if reviewer_name == executing:
-        raise AssertionError(
-            f"Reviewer must be a different backend from the executor "
-            f"(both are {reviewer_name!r}) — anti-collusion invariant"
-        )
+def same_model(a: str, b: str) -> bool:
+    x, y = (bare(m).casefold().removesuffix(":latest") for m in (a, b))
+    return x == y or (x in TIERS and model_tier(y) == x) or (y in TIERS and model_tier(x) == y)
 
+
+def _answered(ctx, task_id: str, *purposes: str) -> list[tuple[str, str]]:
+    return ctx.conn.execute(
+        "SELECT purpose, model FROM calls WHERE task_id=? AND outcome='returned' AND model IS NOT NULL "
+        f"AND purpose IN ({','.join('?' * len(purposes))}) ORDER BY id DESC LIMIT 2", (task_id, *purposes)).fetchall()
+
+
+def acting_models(ctx, task_id: str) -> list[str]:
+    calls = _answered(ctx, task_id, "step", "action_body", "memory_flush")
+    if not calls:
+        return [route(ctx, ctx.backends["cloud"]).cfg.model]
+    # a long argument is fetched in a second call, which another model can answer after a plan limit
+    return [m for _, m in (calls if calls[0][0] == "action_body" else calls[:1])]
+
+
+SAME_MODEL = "the reviewer would be the same model as the one that wants to act, so a person decides"
+TOO_LONG = "the action is too long for the reviewer to read whole, so a person decides"
+
+
+def _to_a_person(ctx, req: ReviewRequest, why: str, rule: str) -> ReviewDecision:
+    d = ReviewDecision(verdict="escalate", rationale=why, policy_rule=rule, backend="none")
+    _record(ctx, req, d)
+    return d
+
+
+def auto_review(ctx, req: ReviewRequest, task=None) -> ReviewDecision:
     if (
         req.arg_taint == Taint.TRUSTED
         or tier_of(ctx, req.tool) in {"trusted", *ctx.config.autonomy.human_only_tiers}
     ):
-        d = ReviewDecision(
-            verdict="escalate",
-            rationale="trusted-tier action requires a human",
-            policy_rule="escalate/trusted-tier",
-            backend="none",
-        )
-        _record(ctx, req, d)
-        return d
+        return _to_a_person(ctx, req, "trusted-tier action requires a human", "escalate/trusted-tier")
 
-    backend = ctx.backends[reviewer_name]
+    reviewer_name = ctx.config.autonomy.auto_review_backend
+    backend = route(ctx, ctx.backends[reviewer_name])
+    actors = acting_models(ctx, req.task_id)
+    if any(same_model(m, backend.cfg.model) for m in actors):
+        return _to_a_person(ctx, req, SAME_MODEL, "escalate/same-model")
+
     constrain = backend.cfg.needs_action_envelope
+    prefix = REVIEW_PREFIX + "\n\n<policy>\n" + load_policy(ctx) + "\n</policy>"
+    tail = render_review_request(req) + (REVIEW_SCHEMA_HINT if constrain else "")
+    if (sum(len(k) + len(str(v)) for k, v in req.args.items()) > COPY_SHOWN
+            or count_tokens(prefix) + count_tokens(tail) + REVIEW_TOKENS > backend.cfg.budgeted_window):
+        return _to_a_person(ctx, req, TOO_LONG, "escalate/too-long")
     resp = ctx.call_model(
         task if task is not None else req.task_id, backend, "review",
-        prefix=REVIEW_PREFIX + "\n\n<policy>\n" + load_policy(ctx) + "\n</policy>",
-        tail=render_review_request(req) + (REVIEW_SCHEMA_HINT if constrain else ""),
+        prefix=prefix,
+        tail=tail,
         tools=None,
-        max_tokens=512,
+        max_tokens=REVIEW_TOKENS,
         temperature=0.0,
         schema=REVIEW_SCHEMA if constrain else None,
     )
-    d = parse_decision(resp.text, backend=reviewer_name)
+    # only the answer tells which model gave it: a plan limit or a model alias can change it during the call
+    if any(same_model(m, said) for _, said in _answered(ctx, req.task_id, "review")[:1] for m in actors):
+        return _to_a_person(ctx, req, SAME_MODEL, "escalate/same-model")
+    d = parse_decision(resp.text, backend=resp.backend)
     _record(ctx, req, d)
     return d
 
@@ -148,12 +182,14 @@ def render_review_request(req: ReviewRequest) -> str:
         if req.plan_step
         else "(no plan step given)"
     )
-    args = "\n".join(f"  {k} = {str(v)[:400]!r}" for k, v in sorted(req.args.items()))
+    args = "\n".join(f"  {k} = {str(v)!r}" for k, v in sorted(req.args.items()))
+    hidden = len(req.compact_transcript) - EVIDENCE_SHOWN
+    cut = f"[{hidden} earlier characters are not shown]\n" if hidden > 0 else ""
     return (
         f"<approved_plan_step>{step}</approved_plan_step>\n"
         f"<artifact_scope>{req.artifact_scope or '(none declared)'}</artifact_scope>\n"
         f"<action tool=\"{req.tool}\" arg_taint=\"{req.arg_taint.value}\">\n{args}\n</action>\n"
-        f"<evidence>\n{req.compact_transcript[-4000:]}\n</evidence>"
+        f"<evidence>\n{cut}{req.compact_transcript[-EVIDENCE_SHOWN:]}\n</evidence>"
     )
 
 

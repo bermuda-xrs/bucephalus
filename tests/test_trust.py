@@ -672,12 +672,13 @@ def _parked(ctx, read, content):
 
 
 def test_telegram_offers_no_approve_button_for_what_it_cannot_show(ctx, read, monkeypatch):
-    from agent.channel.telegram import FakeTransport, TelegramBot
+    from agent.channel import telegram
 
-    bot = TelegramBot(ctx, transport=FakeTransport())
+    bot = telegram.TelegramBot(ctx, transport=telegram.FakeTransport())
     monkeypatch.setattr(bot, "_chat", lambda task_id: 7)
+    monkeypatch.setattr(telegram, "MAX_SHOWN", telegram.MAX_MESSAGE)
     bot._ask(read.task.id, _parked(ctx, read, LOAD + FILLER))
-    sent = bot.tx.sent[-1]
+    [sent] = bot.tx.sent
     assert [b["text"] for b in sent["buttons"][0]] == ["deny"] and "bucephalus approvals" in sent["text"]
 
 

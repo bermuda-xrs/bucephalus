@@ -78,10 +78,11 @@ class BucephalusAgent:
         if task.status in (TaskStatus.PENDING, TaskStatus.RUNNING):
             set_status(self.ctx.conn, self.ctx.log, task, TaskStatus.PAUSED, "human requested")
 
-    async def _ask(self, sid: str, call_id: str, title: str) -> bool | None:
+    async def _ask(self, sid: str, call_id: str, title: str, whole: str = "") -> bool | None:
         r = await self.client.request_permission(
             session_id=sid, options=OPTIONS,
-            tool_call=s.ToolCallUpdate(tool_call_id=call_id, title=title, status="pending"))
+            tool_call=s.ToolCallUpdate(tool_call_id=call_id, title=title, status="pending",
+                                       content=[s.ContentToolCallContent(type="content", content=_text(whole))] if whole else None))
         if sid in self.cancelled or not isinstance(r.outcome, s.AllowedOutcome):
             return None
         return r.outcome.option_id == ALLOW
@@ -152,7 +153,8 @@ class BucephalusAgent:
             ask = next((a for a in ctx.pending_approvals(tid) if a["id"] == result.approval_id), None)
             if ask is None:
                 break
-            ok = await self._ask(sid, ask["id"], f"{ask['tool']}: {ask['preview']}")
+            ok = await self._ask(sid, ask["id"], f"{ask['tool']}: {ask['preview'].splitlines()[0]}"[:200],
+                                 f"{ask['preview']}\n\n{ask['reason']}")
             if ok is None:
                 return await end("cancelled")
             ctx.resolve_approval(ask["id"], ok)

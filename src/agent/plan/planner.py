@@ -60,7 +60,7 @@ def draft_plan(ctx, task, backend_name: str = "cloud", board: bool = False) -> P
 
     attach(ctx, task)
     backend = ctx.backends[backend_name]
-    ctx.phase = "plan"
+    ctx.planning.add(task.id)
     try:
         context = _read_only_survey(ctx, task)
         tail = (
@@ -78,12 +78,13 @@ def draft_plan(ctx, task, backend_name: str = "cloud", board: bool = False) -> P
         )
         plan = parse_plan(resp.text, fallback_objective=task.contract.goal)
     finally:
-        ctx.phase = "execute"
+        ctx.planning.discard(task.id)
     plan = store_plan(ctx, task, plan)
     if board:
-        from .board import write_board
+        from .board import is_board, write_board
 
-        write_board(ctx, task, plan)
+        if not is_board(ctx, task.id) or _status(ctx, task.id, plan.id) != "approved":
+            write_board(ctx, task, plan)
     return plan
 
 
@@ -136,13 +137,36 @@ def parse_plan(text: str, fallback_objective: str = "") -> Plan:
             unknowns=["planner did not return parseable JSON"],
         ).seal()
     try:
-        return _plan_from(raw, fallback_objective)
+        plan = _plan_from(raw, fallback_objective)
+        if why := _repeated(plan):
+            return Plan(objective=fallback_objective, steps=[], unknowns=[why]).seal()
+        return plan
     except (ValueError, TypeError, AttributeError, ArithmeticError) as e:
         return Plan(
             objective=fallback_objective,
             steps=[],
             unknowns=[f"planner returned JSON that is not a plan ({type(e).__name__})"],
         ).seal()
+
+
+def _repeated(plan: Plan) -> str | None:
+    ids = [s.id for s in plan.steps]
+    twice = next((i for n, i in enumerate(ids) if i in ids[:n]), None)
+    return f"the plan has two steps numbered {twice[:40]!r}, so one would be lost; draft it again" if twice is not None else None
+
+
+def _edited(plan: Plan, edits: list[dict]) -> Plan:
+    steps = {s.id: s for s in plan.steps}
+    for e in edits:
+        sid = str(e.get("id"))
+        if sid not in steps:
+            raise ValueError(f"an edit names the step {sid[:40]!r}, which this plan does not have")
+        if unknown := sorted(set(e) - set(PlanStep.model_fields)):
+            raise ValueError(f"an edit of step {sid[:40]!r} sets {', '.join(unknown)[:80]}, which a step does not have")
+        steps[sid] = PlanStep.model_validate({**steps[sid].model_dump(), **e, "id": sid})
+        _finite(steps[sid].est_cost_usd)
+        _finite(steps[sid].est_seconds)
+    return plan.model_copy(update={"steps": list(steps.values())}).seal()
 
 
 def _finite(x):
@@ -199,9 +223,12 @@ def _extract_json(text: str) -> dict | None:
 def store_plan(ctx, task, plan: Plan, status: str = "drafted") -> Plan:
     plan.seal()
     ctx.conn.execute(
-        """INSERT OR REPLACE INTO plans(id, task_id, body_json, status,
-                                        approved_hash, created_at)
-           VALUES (?,?,?,?,?,?)""",
+        """INSERT INTO plans(id, task_id, body_json, status, approved_hash, created_at)
+           VALUES (?,?,?,?,?,?)
+           ON CONFLICT(id, task_id) DO UPDATE SET created_at=excluded.created_at,
+               body_json=CASE WHEN plans.status='approved' THEN plans.body_json ELSE excluded.body_json END,
+               approved_hash=CASE WHEN plans.status='approved' THEN plans.approved_hash END,
+               status=CASE WHEN plans.status='approved' THEN 'approved' ELSE excluded.status END""",
         (plan.id, task.id, json.dumps(plan.body()), status, None, time.time()),
     )
     ctx.conn.commit()
@@ -222,6 +249,11 @@ def store_plan(ctx, task, plan: Plan, status: str = "drafted") -> Plan:
     return plan
 
 
+def _status(ctx, task_id: str, plan_id: str) -> str | None:
+    row = ctx.conn.execute("SELECT status FROM plans WHERE task_id=? AND id=?", (task_id, plan_id)).fetchone()
+    return row[0] if row else None
+
+
 def load_plan(ctx, task_id: str, status: str | None = None) -> Plan | None:
     q = "SELECT id, body_json, status FROM plans WHERE task_id=?"
     args: tuple = (task_id,)
@@ -238,10 +270,14 @@ def load_plan(ctx, task_id: str, status: str | None = None) -> Plan | None:
 
 
 def approve_plan(ctx, task, plan: Plan, edits: list[dict] | None = None) -> Plan:
-    plan.seal()
+    if why := _repeated(plan):
+        raise ValueError(why)
+    draft = plan.seal().id
+    if edits:
+        plan = _edited(plan, edits)
     ctx.conn.execute(
-        "UPDATE plans SET status='superseded' WHERE task_id=? AND status='approved'",
-        (task.id,),
+        "UPDATE plans SET status='superseded' WHERE task_id=? AND (status='approved' OR id=?)",
+        (task.id, draft),
     )
     ctx.conn.execute(
         """INSERT OR REPLACE INTO plans(id, task_id, body_json, status,
@@ -263,10 +299,13 @@ def approve_plan(ctx, task, plan: Plan, edits: list[dict] | None = None) -> Plan
 
 
 def reject_plan(ctx, task, plan: Plan, comment: str) -> None:
-    ctx.conn.execute(
-        "UPDATE plans SET status='rejected' WHERE id=? AND task_id=?", (plan.id, task.id)
-    )
+    n = ctx.conn.execute(
+        "UPDATE plans SET status='rejected' WHERE id=? AND task_id=? AND status='drafted'", (plan.id, task.id)
+    ).rowcount
     ctx.conn.commit()
+    if not n:
+        raise ValueError(f"This plan is already {_status(ctx, task.id, plan.id) or 'gone'}; only a draft can be rejected. "
+                         "To stop or change a task whose plan is approved, pause it or steer it.")
     ctx.log.append(task.id, "plan.rejected", {"plan_id": plan.id, "comment": comment})
 
 

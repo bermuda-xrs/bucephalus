@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from .shared import _runs, find_preset
 
@@ -40,6 +40,7 @@ class PresetIn(BaseModel):
     scope: str = "work"
     budget_usd: float | None = None
     budget_seconds: int | None = None
+    accept_same_model: bool = Field(default=False, exclude=True)
 
 
 class ModelIn(BaseModel):
@@ -72,6 +73,17 @@ def register(app: FastAPI, ctx) -> None:
         out = accept_memory(ctx)
         sync_memory(ctx.conn, ctx.memory)
         return out
+
+    def _same_model(executor: str | None = None, reviewer: str | None = None) -> str | None:
+        from ...plan.review import same_model
+
+        auto, acts, checks = ctx.config.autonomy, ctx.backends.get("cloud"), None
+        if auto.auto_review and acts:
+            checks = ctx.backends.get(auto.auto_review_backend)
+        if checks is None or not same_model(executor or acts.cfg.model, reviewer or checks.cfg.model):
+            return None
+        return ("The reviewer and the executor would be the same model. A model does not review its own actions, "
+                "so every action it would review waits for you")
 
     def _local(body: ModelIn):
         from ...models import local
@@ -147,6 +159,8 @@ def register(app: FastAPI, ctx) -> None:
         for m in (body.executor_model, body.reviewer_model):
             if m is not None and (not m.strip() or len(m) > 200 or "\n" in m):
                 raise HTTPException(400, "a model name is one line of at most 200 characters")
+        if not body.accept_same_model and (warning := _same_model(body.executor_model, body.reviewer_model)):
+            raise HTTPException(409, f"Not saved. {warning}. Send accept_same_model to save it anyway.")
         ctx.conn.execute("INSERT OR REPLACE INTO presets(name, body_json, updated_at) VALUES (?,?,?)",
                          (name, json.dumps(body.model_dump()), _time.time()))
         ctx.conn.commit()
@@ -176,7 +190,7 @@ def register(app: FastAPI, ctx) -> None:
             b.cfg.model = m
             b.model = m
             ctx.config.backends[slot].model = m
-        return {"name": name, **p}
+        return {"name": name, **p, "warning": _same_model()}
 
     @app.post("/models/select")
     def post_model_select(body: ModelIn) -> dict:
@@ -188,7 +202,7 @@ def register(app: FastAPI, ctx) -> None:
         b.cfg.model = body.model
         b.model = body.model
         ctx.config.backends[body.slot].model = body.model
-        return {"slot": body.slot, "model": body.model}
+        return {"slot": body.slot, "model": body.model, "warning": _same_model()}
 
     @app.post("/settings/long_files")
     def post_long_files(body: LongFilesIn) -> dict:

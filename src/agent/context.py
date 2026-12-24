@@ -72,8 +72,7 @@ class AgentContext:
         self.mesh = VerificationMesh(self)
         self.router = Router(self)
 
-        self.phase: str = "execute"
-        self.executing_backend: str | None = None
+        self.planning: set[str] = set()
         self.plan_switch: dict[str, str] = {}
         self.web_fetcher = None
         self.web_searcher = None
@@ -103,6 +102,9 @@ class AgentContext:
         if not tier or tier not in self.backends:
             return None
         return tier
+
+    def phase(self, task_id: str) -> str:
+        return "plan" if task_id in self.planning else "execute"
 
     def window_for(self, backend_name: str) -> int:
         b = self.backends.get(backend_name)
@@ -258,7 +260,7 @@ class AgentContext:
         extra = self._recorded_policy(task_id)
         if extra is None:
             return floor
-        return extra.narrowed_by(floor.denied, floor.reason)
+        return extra.narrowed_by(floor.denied, floor.reason, floor.denied_prefixes)
 
     def _recorded_policy(self, task_id: str):
         from .security.exposure import ToolPolicy
@@ -271,10 +273,11 @@ class AgentContext:
         from .security.exposure import ToolNotExposed
 
         current = self._recorded_policy(task_id)
-        if current is not None and not set(current.denied) <= set(policy.denied):
+        lifted = current.lifted_by(policy) if current is not None else []
+        if lifted:
             raise ToolNotExposed(
                 f"refusing to widen the tool policy for {task_id}: "
-                f"{sorted(set(current.denied) - set(policy.denied))} would "
+                f"{lifted} would "
                 "become available again. Policies may only narrow."
             )
         if policy != current:
@@ -504,15 +507,16 @@ class AgentContext:
                 payload.pop("detail", None)
                 if held_out:
                     payload.pop("score", None)
-            lines.append(f"{t}: {json.dumps(payload)[:300]}")
+            line = json.dumps(payload)
+            lines.append(f"{t}: {line[:300]}" + (f" [cut: {len(line) - 300} more characters]" if len(line) > 300 else ""))
         return "\n".join(lines)
 
     def request_approval(self, task, tool, args: dict, reason: str, step: int, preview: str | None = None) -> str:
-        from .security.capabilities import render_preview
+        from .security.capabilities import whole_preview
 
         from .kernel.asks import ask
 
-        preview = preview or render_preview(tool, args)
+        preview = preview or whole_preview(tool, args)
         same = self.conn.execute("SELECT id FROM approvals WHERE task_id=? AND tool=? AND args_json=? AND preview=? AND reason=? "
                                  "AND status='pending' AND asker='model'",
                                  (task.id, tool.name, json.dumps(args, default=str), preview, reason)).fetchone()
@@ -532,25 +536,18 @@ class AgentContext:
         ]
 
     def resolve_approval(self, approval_id: str, approve: bool, by: str | None = None) -> dict:
-        row = self.conn.execute(
-            "SELECT task_id, tool, status FROM approvals WHERE id=?", (approval_id,)
-        ).fetchone()
+        from .kernel.asks import decide
+        from .kernel.integrity import checkpoint
+
+        row = self.conn.execute("SELECT task_id FROM approvals WHERE id=?", (approval_id,)).fetchone()
         if row is None:
             raise KeyError(approval_id)
-        task_id, tool, status = row
-        if status != "pending":
+        task_id = row[0]
+        earlier = decide(self.conn, approval_id, approve, plain(by) if by else local_user(self.config))
+        if earlier is not None:
             return {"approval_id": approval_id, "task_id": task_id,
-                    "approved": status == "approved", "already_decided": True,
-                    "decision": status}
-        by = plain(by) if by else local_user(self.config)
-        self.conn.execute(
-            "UPDATE approvals SET status=?, decided_at=?, decided_by=? WHERE id=?",
-            ("approved" if approve else "denied", time.time(), by, approval_id),
-        )
-        self.conn.commit()
-        self.log.append(task_id, "human.approved" if approve else "human.denied",
-                        {"approval_id": approval_id, "tool": tool, "by": by})
-        from .kernel.integrity import checkpoint
+                    "approved": earlier == "approved", "already_decided": True,
+                    "decision": earlier}
 
         checkpoint(self.log, self.anchor, task_id)
         return {"approval_id": approval_id, "task_id": task_id,

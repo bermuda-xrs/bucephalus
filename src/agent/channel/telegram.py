@@ -32,6 +32,7 @@ class Transport(Protocol):
 
 
 MAX_MESSAGE = 4000  # HttpTransport cuts a longer one
+MAX_SHOWN = 6 * MAX_MESSAGE
 
 
 class HttpTransport:
@@ -283,12 +284,18 @@ class TelegramBot:
         p = pending[0] if pending else {"tool": "?", "preview": "", "reason": ""}
         text = f"approval needed for {task_id}\ntool: {p['tool']}\n{p['preview']}\nwhy: {p['reason']}"
         buttons = [{"text": "deny", "callback_data": f"deny:{approval_id}"}]
-        if len(text) > MAX_MESSAGE:
+        if len(text) > MAX_SHOWN:
             text = (f"approval needed for {task_id}\ntool: {p['tool']}\nwhy: {p['reason']}\n\nIt is too long to show here. "
                     "Read it and decide in the console or with `bucephalus approvals`.")
         else:
             buttons.insert(0, {"text": "approve", "callback_data": f"approve:{approval_id}"})
-        self.tx.send_message(chat, text, buttons=[buttons])
+        size = MAX_MESSAGE - 20
+        parts = [text] if len(text) <= MAX_MESSAGE else [text[i:i + size] for i in range(0, len(text), size)]
+        if len(parts) > 1:  # Telegram refuses a message that is only spaces, and the reader must see that none is missing
+            parts = [f"[{n} of {len(parts)}]\n{part}" for n, part in enumerate(parts, 1)]
+        for part in parts[:-1]:
+            self.tx.send_message(chat, part)
+        self.tx.send_message(chat, parts[-1], buttons=[buttons])
 
     def _handle_callback(self, cb: dict) -> dict:
         sender = (cb.get("from") or {}).get("id", "")

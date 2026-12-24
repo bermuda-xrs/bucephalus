@@ -494,7 +494,7 @@ def cmd_notifications(ctx, args, console) -> int:
         console.print("nothing new")
     for n in rows:
         d = n["detail"]
-        if (told := f"{n['id']}  {n['kind']}  {n['task_id'][:12]}  {d['text']}" if n["kind"] in ("retry", "price") else line(n)) is not None:
+        if (told := f"{n['id']}  {n['kind']}  {n['task_id'][:12]}  {d['text']}" if n["kind"] in ("retry", "price", "approval") else line(n)) is not None:
             console.print(Text(told))
             continue
         console.print(f"{n['id']}  {n['kind']:<7} {n['task_id'][:12]}  "

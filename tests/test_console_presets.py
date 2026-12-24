@@ -109,3 +109,11 @@ def test_the_page_saves_applies_and_drops_the_label_on_a_manual_change():
     assert {("GET", "/presets"), ("PUT", "/presets/{}"), ("DELETE", "/presets/{}"), ("POST", "/presets/{}/apply")} <= calls
     assert "preset: S.preset" in UI
     assert "S.preset = null" in UI
+
+
+def test_a_switch_that_makes_the_reviewer_the_acting_model_says_so(ctx, api):
+    api.put("/presets/same", json={**FAST, "reviewer_model": FAST["executor_model"], "accept_same_model": True})
+    assert "same model" in api.post("/presets/same/apply").json()["warning"]
+    assert api.post("/models/select", json={"model": "granite4.1:8b"}).json()["warning"] is None
+    r = api.post("/models/select", json={"model": "granite4.1:8b", "slot": "review"})
+    assert r.status_code == 200 and "same model" in r.json()["warning"]

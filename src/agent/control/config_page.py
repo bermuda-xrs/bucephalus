@@ -123,6 +123,8 @@ def view(ctx) -> dict:
 
 
 def _loosens(ctx, raw: dict, new: dict, changes: dict) -> list[dict]:
+    from ..plan.review import same_model
+
     out = []
     for p, v in changes.items():
         k = p.split(".", 1)[-1]
@@ -130,7 +132,7 @@ def _loosens(ctx, raw: dict, new: dict, changes: dict) -> list[dict]:
         if p.startswith("limits.") and k in LIMITS and k not in NO_TENFOLD and old and v > old * TENFOLD:
             out.append({"path": p, "why": f"raised more than {TENFOLD}x ({old} to {v})"})
     rev = _get(new, "autonomy.auto_review_backend", "review")
-    same = lambda r: _get(r, f"backends.{rev}.model") == _get(r, "backends.cloud.model")  # noqa: E731
+    same = lambda r: same_model(str(_get(r, f"backends.{rev}.model")), str(_get(r, "backends.cloud.model")))  # noqa: E731
     if same(new) and not same(raw):
         out += [{"path": p, "why": "the reviewer and the executor would be the same model"}
                 for p in changes if p in (f"backends.{rev}.model", "backends.cloud.model")]

@@ -728,3 +728,34 @@ def test_leaving_the_graph_while_it_loads_starts_no_timer(console):
     page.evaluate("() => { openPane('map'); setTimeout(() => openPane('map'), 200); }")
     page.wait_for_timeout(1500)
     assert page.evaluate(GRAPH_TIMERS) == [1, True]
+
+
+# ---- T5, T13
+
+def test_a_long_action_is_shown_whole_before_it_can_be_allowed(console):
+    tid = console.task("write a file")
+    end = "line of text\n" * 384 + "THE-VERY-END"
+    console.ctx.config.autonomy.auto_review = False
+    console.ctx.backends["cloud"].queue('<action tool="write_file">' + json.dumps({"path": "work/a.txt", "content": end}) + "</action>")
+    from agent.execute.loop import run_task
+
+    run_task(console.ctx, tid)
+    console.open(task=tid)
+    console.page.get_by_role("button", name=re.compile("Allow")).first.wait_for()
+    assert end in console.text(".approval pre").replace("\r", "")
+
+
+@pytest.mark.parametrize("yes", [True, False])
+def test_saving_a_preset_with_one_model_in_both_roles_asks_first(console, ctx, yes):
+    page, asked = console.page, []
+    one = {"model": "m-one", "endpoint": "x", "local": True}
+    page.route("**/models", lambda r: r.fulfill(json={"servers": [], "executor": {"slot": "cloud", **one},
+                                                      "reviewer": {"slot": "review", **one}}))
+    page.on("dialog", lambda d: (asked.append(d.message), d.accept() if yes else d.dismiss()))
+    console.expect_failure("/presets/same")
+    console.open(conv="")
+    console.pane("settings")
+    page.locator("#presetName").fill("same")
+    page.evaluate("() => savePreset()")
+    assert len(asked) == 1 and "same model" in asked[0]
+    assert ctx.conn.execute("SELECT COUNT(*) FROM presets").fetchone()[0] == yes

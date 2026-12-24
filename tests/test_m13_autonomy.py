@@ -80,7 +80,8 @@ def test_planner_cannot_write(ctx, workspace):
         TaskContract(goal="g", artifact_scope=["work"]),
         Budget(usd=1.0, seconds=600),
     )
-    ctx.phase = "plan"
+    ctx.planning.add(task.id)
+    assert ctx.phase(task.id) == "plan"
     try:
         for name in ("write_file", "run_code", "append_to_outbox", "git_push"):
             d = gate_tool_call(ctx, task, ctx.tools.get(name),
@@ -91,20 +92,21 @@ def test_planner_cannot_write(ctx, workspace):
                                 {"path": "work"}, phase="plan")
         assert d_read.verdict == "allow"
     finally:
-        ctx.phase = "execute"
+        ctx.planning.discard(task.id)
 
 
 def test_plan_phase_restores_execute_phase(ctx, workspace):
-    _planned_task(ctx, workspace)
-    assert ctx.phase == "execute"
+    task, _ = _planned_task(ctx, workspace)
+    assert ctx.phase(task.id) == "execute"
 
 
 def test_auto_review_is_different_backend(ctx, task):
     assert ctx.config.autonomy.auto_review_backend != "cloud"
-    ctx.executing_backend = ctx.config.autonomy.auto_review_backend
-    with pytest.raises(AssertionError, match="different backend"):
-        auto_review(ctx, ReviewRequest(task_id=task.id, tool="write_file",
+    ctx.config.autonomy.auto_review_backend = "cloud"
+    d = auto_review(ctx, ReviewRequest(task_id=task.id, tool="write_file",
                                        args={"path": "work/x"}))
+    assert d.verdict == "escalate" and "same model" in d.rationale
+    assert ctx.backends["cloud"].calls == []
 
 
 def test_auto_review_cannot_widen_scope(ctx, workspace, scripted):
