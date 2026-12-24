@@ -60,9 +60,11 @@ class AgentContext:
         from .paths import user_data_dir
 
         self.memory = MemoryStore(user_data_dir() / "memory")
+        from .kernel.removal import finish_removals
         from .kernel.search import sync_memory
 
         sync_memory(self.conn, self.memory)
+        finish_removals(config, self.conn)
         self._memory_frozen: dict[str, dict] = {}
         self._notes_frozen: dict[str, str] = {}
         self._announced: set[tuple[str, str | None]] = set()

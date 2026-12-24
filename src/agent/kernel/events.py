@@ -157,49 +157,56 @@ class EventLog:
         if etype not in EVENT_TYPES:
             raise ValueError(f"unknown event type {etype!r}")
         with chain_lock(self.conn):
-            cur = self.conn.cursor()
-            cur.execute(
-                "SELECT seq, hash FROM events WHERE task_id=? ORDER BY seq DESC LIMIT 1",
-                (task_id,),
-            )
-            row = cur.fetchone()
-            seq = (row[0] + 1) if row else 0
-            prev_hash = row[1] if row else GENESIS
+            while True:
+                try:
+                    return self._link(task_id, etype, payload)
+                except sqlite3.IntegrityError as e:
+                    # another program took this number between the read and the insert; it moved on, so each try is new
+                    if e.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+                        raise
 
-            body = canonical(
-                {
-                    "task_id": task_id,
-                    "seq": seq,
-                    "type": etype,
-                    "payload": payload,
-                }
-            )
-            h = sha256_hex(prev_hash + body)
+    def _link(self, task_id: str, etype: str, payload: dict) -> str:
+        row = self.conn.execute(
+            "SELECT seq, hash FROM events WHERE task_id=? ORDER BY seq DESC LIMIT 1",
+            (task_id,),
+        ).fetchone()
+        seq = (row[0] + 1) if row else 0
+        prev_hash = row[1] if row else GENESIS
 
-            cur.execute(
-                """INSERT INTO events(task_id, seq, type, payload_json,
-                                      prev_hash, hash, created_at)
-                   VALUES (?,?,?,?,?,?,?)""",
-                (task_id, seq, etype, canonical(payload), prev_hash, h, time.time()),
-            )
-            if self.conn.isolation_level is not None:
-                self.conn.commit()
-            return h
+        body = canonical(
+            {
+                "task_id": task_id,
+                "seq": seq,
+                "type": etype,
+                "payload": payload,
+            }
+        )
+        h = sha256_hex(prev_hash + body)
+
+        self.conn.execute(
+            """INSERT INTO events(task_id, seq, type, payload_json,
+                                  prev_hash, hash, created_at)
+               VALUES (?,?,?,?,?,?,?)""",
+            (task_id, seq, etype, canonical(payload), prev_hash, h, time.time()),
+        )
+        if self.conn.isolation_level is not None:
+            self.conn.commit()
+        return h
 
     def verify(self, task_id: str) -> tuple[bool, int | None]:
-        cur = self.conn.cursor()
-        cur.execute(
-            """SELECT seq, type, payload_json, prev_hash, hash
-               FROM events WHERE task_id=? ORDER BY seq ASC""",
-            (task_id,),
-        )
-        expected_prev = GENESIS
-        expected_seq = 0
-        for seq, etype, payload_json, prev_hash, h in cur.fetchall():
-            if seq != expected_seq:
-                return False, seq
-            if prev_hash != expected_prev:
-                return False, seq
+        bad, _ = self.verify_from(task_id, None)
+        return bad is None, bad
+
+    def verify_from(self, task_id: str, known: tuple[int, str] | None) -> tuple[int | None, tuple[int, str] | None]:
+        # known is the last link already checked; returns the first broken number, or the new last link
+        seq0, prev = known or (-1, GENESIS)
+        if known and not self.conn.execute("SELECT 1 FROM events WHERE task_id=? AND seq=? AND hash=?",
+                                           (task_id, seq0, prev)).fetchone():
+            return self.verify_from(task_id, None)
+        expected = seq0 + 1
+        for seq, etype, payload_json, prev_hash, h in self.conn.execute(
+                "SELECT seq, type, payload_json, prev_hash, hash FROM events WHERE task_id=? AND seq>? ORDER BY seq ASC",
+                (task_id, seq0)).fetchall():
             body = canonical(
                 {
                     "task_id": task_id,
@@ -208,11 +215,11 @@ class EventLog:
                     "payload": json.loads(payload_json),
                 }
             )
-            if sha256_hex(prev_hash + body) != h:
-                return False, seq
-            expected_prev = h
-            expected_seq += 1
-        return True, None
+            if seq != expected or prev_hash != prev or sha256_hex(prev_hash + body) != h:
+                return seq, None
+            prev = h
+            expected += 1
+        return None, (expected - 1, prev) if expected else None
 
     def head(self, task_id: str) -> str | None:
         row = self.conn.execute(

@@ -3,6 +3,8 @@ from __future__ import annotations
 import time
 from contextlib import contextmanager
 
+from ..kernel.db import transaction
+from ..kernel.events import EventLog
 from ..kernel.tasks import load_task, set_status
 from ..kernel.types import TaskStatus
 from .shadow import ShadowRepo, ShadowUnavailable
@@ -33,14 +35,14 @@ def _exclusive(ctx, task_id: str):
 
 
 def _void_approvals(ctx, task_id: str, step: int) -> None:
-    rows = ctx.conn.execute(
-        "SELECT id, tool FROM approvals WHERE task_id=? AND consumed_at IS NULL AND status IN ('pending', 'approved') "
-        "AND CAST(step_id AS INTEGER) >= ?", (task_id, step)).fetchall()
-    for aid, tool in rows:
-        ctx.conn.execute("UPDATE approvals SET status='void', consumed_at=? WHERE id=?", (time.time(), aid))
-        ctx.log.append(task_id, "approval.consumed",
-                       {"approval_id": aid, "tool": tool, "decision": "void", "outcome": "void", "why": "rewound"})
-    ctx.conn.commit()
+    with transaction(ctx.conn) as w:
+        rows = w.execute(
+            "SELECT id, tool FROM approvals WHERE task_id=? AND consumed_at IS NULL AND status IN ('pending', 'approved') "
+            "AND CAST(step_id AS INTEGER) >= ?", (task_id, step)).fetchall()
+        for aid, tool in rows:
+            w.execute("UPDATE approvals SET status='void', consumed_at=? WHERE id=?", (time.time(), aid))
+            EventLog(w).append(task_id, "approval.consumed",
+                               {"approval_id": aid, "tool": tool, "decision": "void", "outcome": "void", "why": "rewound"})
 
 
 def rewind(ctx, task_id: str, step: int | None = None, what: str = "both") -> dict:

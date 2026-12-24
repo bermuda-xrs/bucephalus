@@ -1,20 +1,22 @@
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 
 from .db import chain_lock, connect
-from .events import GENESIS, EventLog
+from .events import GENESIS, EventLog, sha256_hex
 from .integrity import ANCHOR_REWRITTEN, REVOKED, TOMBSTONE, _classify
 
 LIVE = ("running", "paused")
 TASK_ID = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
 DELETE = ("arsenal", "artifacts", "approvals", "plans", "sessions", "channel_routes", "conversation_tasks",
-          "review_decisions", "monitor_flags", "deviations")
-DETACH = ("schedule_firings", "notifications", "webhook_deliveries")
+          "review_decisions", "monitor_flags", "deviations", "notifications")
+DETACH = ("schedule_firings", "webhook_deliveries")
+FOLDERS = ("shadow", "runs")  # one folder per task in each: its file checkpoints, and its board
 
 
 class Refused(Exception):
@@ -34,7 +36,37 @@ def with_descendants(conn, ids: list[str]) -> list[str]:
     return out
 
 
-def remove_tasks(ctx, ids: list[str]) -> dict:
+def _erase(config, ids) -> list[str]:
+    left = []
+    for name in FOLDERS:
+        parent = Path(config.resolve_state(name)).resolve()
+        for t in ids:
+            d = (parent / t).resolve()
+            if d.parent != parent or not d.is_dir():
+                continue
+            shutil.rmtree(d, ignore_errors=True)
+            if d.exists():  # Windows does not delete a read-only file, and git writes its objects read-only
+                for folder, inner, files in os.walk(d):
+                    inner[:] = [x for x in inner if Path(folder, x).resolve() == Path(folder, x)]  # not through a link
+                    for f in files:
+                        p = Path(folder, f)
+                        with suppress(OSError):
+                            if not p.is_symlink():
+                                p.chmod(0o600)
+                shutil.rmtree(d, ignore_errors=True)
+            if d.exists() and t not in left:
+                left.append(t)
+    return left
+
+
+def finish_removals(config, conn) -> None:
+    here = {p.name for name in FOLDERS if (parent := Path(config.resolve_state(name))).is_dir() for p in parent.iterdir()}
+    if here:
+        gone = {r[0] for r in conn.execute("SELECT task_id FROM task_tombstones WHERE task_id NOT IN (SELECT id FROM tasks)")}
+        _erase(config, [t for t in here & gone if TASK_ID.match(t)])
+
+
+def remove_tasks(ctx, ids: list[str], conversation: str | None = None) -> dict:
     conn, log = ctx.conn, ctx.log
     ids = with_descendants(conn, ids)
     marks = ",".join("?" * len(ids))
@@ -62,6 +94,11 @@ def remove_tasks(ctx, ids: list[str]) -> dict:
                     marked.append(t)
                 w.execute("BEGIN IMMEDIATE")
                 try:
+                    made_from = {sha256_hex(c) for (c,) in w.execute(
+                        f"SELECT content FROM artifacts WHERE kind = 'tool_output' AND task_id IN ({marks})", ids)}
+                    summaries = [k for k, source in w.execute("SELECT key, source_hash FROM semantic_cache").fetchall()
+                                 if source in made_from]
+                    w.executemany("DELETE FROM semantic_cache WHERE key = ?", [(k,) for k in summaries])
                     EventLog(w).delete_removed_tasks(ids)
                     w.execute(f"DELETE FROM search_index WHERE task_id IN ({marks})", ids)
                     for table in DELETE:
@@ -74,21 +111,20 @@ def remove_tasks(ctx, ids: list[str]) -> dict:
                         w.execute("INSERT OR REPLACE INTO task_tombstones(task_id, removed_at, head, events) "
                                   "VALUES (?,?,?,?)", (t, now, last[t], counts.get(t, 0)))
                     w.execute(f"DELETE FROM tasks WHERE id IN ({marks})", ids)
+                    w.execute("DELETE FROM conversations WHERE id = ?", (conversation,))
+                    w.execute("INSERT INTO search_index(search_index) VALUES ('optimize')")
                     w.execute("COMMIT")
                 except BaseException:
                     w.execute("ROLLBACK")
                     raise
                 committed = True
-                w.execute("INSERT INTO search_index(search_index) VALUES ('optimize')")
                 w.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             except BaseException:
                 if not committed:
                     for t in marked:
                         ctx.anchor.record(TOMBSTONE + t, REVOKED)
                 raise
-    shadow = Path(ctx.config.resolve_state("shadow")).resolve()
-    for t in ids:
-        d = (shadow / t).resolve()
-        if d.parent == shadow and d.is_dir():
-            shutil.rmtree(d, ignore_errors=True)
-    return {"removed": ids, "records": sum(counts.values())}
+    out = {"removed": ids, "records": sum(counts.values())}
+    if left := _erase(ctx.config, ids):
+        out["unfinished"] = left
+    return out

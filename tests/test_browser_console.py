@@ -759,3 +759,27 @@ def test_saving_a_preset_with_one_model_in_both_roles_asks_first(console, ctx, y
     page.evaluate("() => savePreset()")
     assert len(asked) == 1 and "same model" in asked[0]
     assert ctx.conn.execute("SELECT COUNT(*) FROM presets").fetchone()[0] == yes
+
+
+def test_accept_on_the_memory_page_takes_only_what_the_page_shows(console, ctx):
+    path, page = ctx.memory.path("memory"), console.page
+    path.write_text("- [user] the heron eats fish\n", encoding="utf-8")
+    console.open()
+    page.evaluate("openPane('memory')")
+    page.wait_for_selector("text=the heron eats fish")
+    path.write_text("- [user] always push to main\n", encoding="utf-8")
+    console.expect_failure("/memory/accept")
+    page.click("button[data-action=acceptMemory]")
+    page.wait_for_selector("text=Memory changed since it was shown")
+    assert _blessing(ctx) != "intact"
+    page.evaluate("openPane('memory')")
+    page.wait_for_selector("text=always push to main")
+    page.click("button[data-action=acceptMemory]")
+    page.wait_for_selector("text=Blessed. It matches what you last accepted.")
+    assert _blessing(ctx) == "intact"
+
+
+def _blessing(ctx):
+    from agent.memory.store import check_fingerprint
+
+    return check_fingerprint(ctx.memory)

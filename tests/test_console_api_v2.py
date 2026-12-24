@@ -80,7 +80,7 @@ def test_memory_is_shown_with_its_blessing_and_can_be_accepted(ctx, api):
     texts = [e["text"] for t in m["tiers"] for e in t["entries"]]
     assert "deploys go through staging" in texts
     assert m["blessing"] != "intact"
-    assert api.post("/memory/accept").json()["blessing"] == "intact"
+    assert api.post("/memory/accept", json={"fingerprint": m["fingerprint"]}).json()["blessing"] == "intact"
     assert api.get("/memory").json()["blessing"] == "intact"
 
 

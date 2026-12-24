@@ -10,8 +10,7 @@ from ..kernel.types import Taint
 
 
 def cache_key(op: str, payload: str) -> str:
-    normalized = " ".join(payload.split()).strip().lower()
-    return sha256_hex(f"{op}\x00{normalized}")
+    return sha256_hex(f"{op}\x00{payload}")
 
 
 def cached_op(

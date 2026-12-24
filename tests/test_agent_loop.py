@@ -11,6 +11,7 @@ from agent.cost import BudgetStop
 from agent.execute.loop import TaskResult, parse_action, run_task
 from agent.execute.loop import protocol, turn
 from agent.kernel.receipts import _CLAIM
+from agent.kernel.events import EventLog
 from agent.kernel.tasks import create_task, load_task, set_status, steer
 from agent.kernel.types import Budget, GateDecision, Taint, TaskContract, TaskStatus, VerifyResult
 from agent.models.stall import ModelStall
@@ -65,17 +66,17 @@ class Killed(BaseException):
 
 
 def _kill_at(ctx, monkeypatch, task_id, n):
-    real, left = ctx.log.append, [n]
+    real, left = EventLog.append, [n]
 
-    def append(tid, kind, payload=None, *a, **k):
-        out = real(tid, kind, payload, *a, **k)
+    def append(self, *a):
+        out = real(self, *a)
         left[0] -= 1
         if left[0] == 0:
-            raise Killed(kind)
+            raise Killed(a[1])
         return out
 
     with monkeypatch.context() as m:
-        m.setattr(ctx.log, "append", append)
+        m.setattr(EventLog, "append", append)
         try:
             run_task(ctx, task_id)
         except Killed:

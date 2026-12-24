@@ -11,8 +11,7 @@ from .. import __version__, stream
 from ..control import conversations
 from ..execute.loop import is_done, run_task
 from ..github.pr import pr_state
-from ..kernel.tasks import load_task, set_status
-from ..kernel.types import TaskStatus
+from ..kernel.tasks import load_task, pause
 from ..plan.planner import approve_plan, draft_plan, reject_plan
 from ..security.capabilities import within_scope
 from ..security.origin import IDE
@@ -89,9 +88,7 @@ class BucephalusAgent:
         if tid is None:
             return
         self.cancelled.add(session_id)
-        task = load_task(self.ctx.conn, tid)
-        if task.status in (TaskStatus.PENDING, TaskStatus.RUNNING):
-            set_status(self.ctx.conn, self.ctx.log, task, TaskStatus.PAUSED, "human requested")
+        pause(self.ctx.conn, tid)
 
     async def _ask(self, sid: str, call_id: str, title: str, whole: str = "") -> bool | None:
         r = await self.client.request_permission(
@@ -160,6 +157,8 @@ class BucephalusAgent:
                 approve_plan(ctx, task, plan)
 
             while True:
+                if sid in self.cancelled:
+                    return await end("cancelled")
                 unsubscribe = stream.subscribe(tid, live)
                 try:
                     result = await asyncio.to_thread(run_task, ctx, tid)

@@ -297,6 +297,7 @@ def test_a_database_from_before_actions_were_indexed_is_caught_up_when_opened(tm
     add_task(c, "t1", "goal")
     _act(c, "t1", 0, "read_file", "read_file(path='work/otter.txt')")
     c.execute("DELETE FROM search_index WHERE source='action'")
+    c.execute("PRAGMA user_version = 0")
     c.close()
     c = open_db(tmp_path / "old.db")
     assert [h.task_id for h in search_mod.find(c, "otter", layers=("history",))] == ["t1"]
@@ -343,3 +344,27 @@ def test_the_tools_prompt_names_every_layer():
     assert "goals, answers and actions from earlier sessions" in spec.description
     assert sorted(spec.schema["properties"]) == ["layer", "limit", "offset", "query"]
     assert spec.schema["properties"]["layer"]["enum"] == ["ledger", "history", "arsenal"]
+
+
+def test_a_search_says_which_words_it_left_out(conn, capsys):
+    from types import SimpleNamespace
+
+    from rich.console import Console
+
+    from agent.execute.tools.lookup import tool_find
+    from agent.kernel.cli import cmd_search
+
+    add_task(conn, "t1", "restart the db after the go upgrade")
+
+    def said(*words):
+        cmd_search(SimpleNamespace(conn=conn), SimpleNamespace(rebuild=False, verify=False, query=list(words), limit=5, offset=0),
+                   Console(width=300))
+        return capsys.readouterr().out
+
+    assert "too short to search for: db" in said("db", "upgrade") and "t1" in said("db", "upgrade")
+    assert "too short to search for: db, go" in said("db", "go") and "no matches" not in said("db")
+    assert "too common to search for: with" in said("with", "upgrade")
+    assert "to search for" not in said("upgrade")
+    out = tool_find(_ctx(conn), None, "db go", "history")
+    assert out["results"] == [] and "db, go" in out["left_out"]
+    assert "left_out" not in tool_find(_ctx(conn), None, "upgrade", "history")

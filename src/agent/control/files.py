@@ -59,8 +59,16 @@ def _visible(ctx, task, child: Path, state) -> bool:
     try:
         _allowed(ctx, task, str(child), state)
         return True
-    except Refused:
+    except (Refused, Unwritable):
         return False
+
+
+def _entry(p: Path) -> dict:
+    try:
+        folder = p.is_dir()
+        return {"name": p.name, "dir": folder, "bytes": None if folder else p.stat().st_size}
+    except OSError:  # a link to nothing, or a file that went away meanwhile
+        return {"name": p.name, "dir": False, "bytes": None}
 
 
 def browse(ctx, task, raw: str) -> dict:
@@ -72,11 +80,8 @@ def browse(ctx, task, raw: str) -> dict:
     except (OSError, ValueError):
         raise Missing(rel) from None
     if is_dir:
-        entries = []
-        for c in sorted(p.iterdir(), key=lambda c: (not c.is_dir(), c.name.lower())):
-            if _visible(ctx, task, c, state):
-                entries.append({"name": c.name, "dir": c.is_dir(),
-                                "bytes": None if c.is_dir() else c.stat().st_size})
+        entries = [_entry(c) for c in p.iterdir() if _visible(ctx, task, c, state)]
+        entries.sort(key=lambda e: (not e["dir"], e["name"].lower()))
         return {"path": rel, "abs": str(p), "kind": "dir", "entries": entries}
     if not is_file:
         raise Missing(rel)
@@ -92,8 +97,8 @@ def browse(ctx, task, raw: str) -> dict:
 
 
 def edit(ctx, task, raw: str, text: str, base: str) -> dict:
-    from ..execute.say import OPEN, say
-    from ..kernel.tasks import load_task
+    from ..execute.say import say
+    from ..kernel.tasks import OPEN, load_task
     from ..kernel.types import Taint
     from ..ledger.artifacts import write_artifact
     from ..runlock import RunLockBusy, task_lock

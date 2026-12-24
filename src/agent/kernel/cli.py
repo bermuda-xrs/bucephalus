@@ -30,6 +30,10 @@ def cmd_search(ctx, args, console) -> int:
     except search_mod.SearchUnavailable as e:
         console.print(f"[red]{e}[/red]")
         return 2
+    if skipped := search_mod.left_out(" ".join(args.query)):
+        console.print(skipped, markup=False)
+    if not search_mod.any_of(" ".join(args.query)):
+        return 2
     if not hits:
         console.print("no matches")
         return 0

@@ -23,6 +23,7 @@ FORBIDDEN_PREFIXES = ("monitor.",)
 ALERT_EVENTS = {"alert.integrity"}
 OPEN_STATUSES = ("pending", "running", "paused")
 POLL_S = 0.25
+END_CHECK_S = 2.0
 
 
 def to_client_event(internal: dict) -> dict | None:
@@ -39,6 +40,13 @@ def sse(event: dict) -> str:
 
 
 KEEPALIVE = ": keepalive\n\n"
+
+
+def _finished(ctx, task_ids) -> set[str]:
+    from .server.shared import _runs
+
+    rows = dict(ctx.conn.execute(f"SELECT id, status FROM tasks WHERE id IN ({','.join('?' * len(task_ids))})", list(task_ids)))
+    return {t for t in task_ids if rows.get(t) not in OPEN_STATUSES and not (t in _runs and _runs[t].is_alive())}
 
 
 def _follow(ctx, since: dict[str, int], live: bool, idle_timeout_s: float) -> Iterator[tuple[str, dict | None]]:
@@ -69,7 +77,13 @@ def _follow(ctx, since: dict[str, int], live: bool, idle_timeout_s: float) -> It
     try:
         seq = 10**9
         quiet_since = time.monotonic()
+        finished, check_at = set(), quiet_since + END_CHECK_S
         while True:
+            if time.monotonic() >= check_at:
+                # twice in a row: a finished task whose next run is about to start is not finished the second time
+                was, finished = finished, _finished(ctx, last)
+                ended |= was & finished
+                check_at = time.monotonic() + END_CHECK_S
             for tid in list(last):
                 if tid not in ended:
                     yield from news(tid)

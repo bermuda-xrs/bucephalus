@@ -5,8 +5,8 @@ import os
 from fastapi import FastAPI
 
 from ...context import AgentContext
-from ..guard import ALLOW_REMOTE_ENV, AccessGuard, resolve_token
-from . import channels, console, conversations, runs, schedules, settings, suites, tasks
+from ..guard import ALLOW_REMOTE_ENV, AccessGuard, keep_tokens_out_of_the_log, resolve_token
+from . import channels, console, conversations, intake, runs, schedules, settings, suites, tasks
 
 GRACEFUL_SHUTDOWN_S = 1
 
@@ -14,6 +14,8 @@ GRACEFUL_SHUTDOWN_S = 1
 def create_app(ctx: AgentContext) -> FastAPI:
     app = FastAPI(title="Bucephalus", version="0.1.0")
     app.state.ctx = ctx
+    intake.install(app)
+    keep_tokens_out_of_the_log()
 
     token = resolve_token(ctx.config.root)
     allow_remote = os.environ.get(ALLOW_REMOTE_ENV, "") == "1"

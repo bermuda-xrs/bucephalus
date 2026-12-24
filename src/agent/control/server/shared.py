@@ -11,6 +11,12 @@ _runs: dict[str, threading.Thread] = {}
 _runs_lock = threading.Lock()
 
 
+def refuse_while_running(what: str) -> None:
+    # call it with _runs_lock held, and make the change before letting go: a run starts under the same lock
+    if any(t.is_alive() for t in _runs.values()):
+        raise HTTPException(409, f"a task is running; {what} when it has finished")
+
+
 def task_or_404(ctx, task_id: str):
     try:
         return load_task(ctx.conn, task_id)

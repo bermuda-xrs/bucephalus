@@ -34,7 +34,8 @@ def write_artifact(
             time.time(),
         ),
     )
-    conn.commit()
+    if conn.isolation_level is not None:  # else a commit would end the transaction of the caller
+        conn.commit()
     return aid
 
 

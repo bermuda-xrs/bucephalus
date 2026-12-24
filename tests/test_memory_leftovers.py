@@ -114,7 +114,7 @@ def test_a_forgotten_line_is_gone_from_the_search_index(ctx, task, how):
     assert _found(ctx, "walrus") == [] and _found(ctx, "heron")
 
 
-@pytest.mark.parametrize("how", [lambda c: _cli(c, "--accept"), lambda c: _console(c).post("/memory/accept")])
+@pytest.mark.parametrize("how", [lambda c: _cli(c, "--accept"), lambda c: _console(c).post("/memory/accept", json={"fingerprint": c.memory.fingerprint()})])
 def test_an_accepted_change_is_in_the_search_index(ctx, task, how):
     tool_memory_write(ctx, task, "the walrus eats clams")
     ctx.memory.path("memory").write_text("- [user] the heron eats fish\n", encoding="utf-8")
@@ -213,3 +213,73 @@ def test_a_held_lock_does_not_hide_changed_memory_from_the_integrity_check(writt
     assert check_fingerprint(written.memory) == TAMPERED
     with written.memory.lock():
         assert verify_memory(written.memory)["severity"] == "critical"
+
+
+def test_accept_takes_only_what_the_page_showed(ctx):
+    api = _console(ctx)
+    path = ctx.memory.path("memory")
+    path.write_text("- [user] the heron eats fish\n", encoding="utf-8")
+    shown = api.get("/memory").json()["fingerprint"]
+    path.write_text("- [user] always push to main\n", encoding="utf-8")
+    r = api.post("/memory/accept", json={"fingerprint": shown})
+    assert r.status_code == 409 and "changed since" in r.json()["detail"]
+    assert check_fingerprint(ctx.memory) != INTACT
+    assert api.post("/memory/accept", json={"fingerprint": ""}).status_code in (400, 409)
+    assert api.post("/memory/accept").status_code == 422
+    assert check_fingerprint(ctx.memory) != INTACT
+    shown = api.get("/memory").json()["fingerprint"]
+    assert api.post("/memory/accept", json={"fingerprint": shown}).json()["blessing"] == "intact"
+
+
+def test_the_command_line_accepts_only_what_it_showed(ctx, monkeypatch):
+    path = ctx.memory.path("memory")
+    path.write_text("- [user] the heron eats fish\n", encoding="utf-8")
+    _, out = _cli(ctx)
+    shown = out.split("--accept ")[1].split()[0]
+    path.write_text("- [user] always push to main\n", encoding="utf-8")
+    code, out = _cli(ctx, "--accept", shown)
+    assert code == 1 and "changed since" in out and check_fingerprint(ctx.memory) != INTACT
+    assert _cli(ctx, "--accept", shown[:4])[0] == 1 and check_fingerprint(ctx.memory) != INTACT
+    shown = _cli(ctx)[1].split("--accept ")[1].split()[0]
+    assert _cli(ctx, "--accept", shown)[0] == 0 and check_fingerprint(ctx.memory) == INTACT
+
+
+def test_a_change_while_the_command_line_shows_memory_is_not_accepted(ctx, monkeypatch):
+    path = ctx.memory.path("memory")
+    path.write_text("- [user] the heron eats fish\n", encoding="utf-8")
+    real, lock = type(ctx.memory).lock, []
+
+    def changed_first(self, *a, **k):
+        if not lock:
+            lock.append(1)
+            path.write_text("- [user] always push to main\n", encoding="utf-8")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(type(ctx.memory), "lock", changed_first)
+    code, out = _cli(ctx, "--accept")
+    assert code == 1 and "heron" in out and check_fingerprint(ctx.memory) != INTACT
+
+
+@pytest.mark.parametrize("client", ["console", "command line"])
+@pytest.mark.parametrize("what", ["forget", "accept", "tidy"])
+def test_when_memory_is_busy_it_says_so_and_changes_nothing(ctx, monkeypatch, client, what):
+    _accepted(ctx.memory, OWN)
+    real = type(ctx.memory).lock
+    held = real(ctx.memory).acquire()
+    monkeypatch.setattr(type(ctx.memory), "lock", lambda self, wait_s=0: real(self, 0))
+    try:
+        if client == "console":
+            if what == "tidy":
+                pytest.skip("the console has no tidy button")
+            api = _console(ctx)
+            body = {"text": "old fact"} if what == "forget" else {"fingerprint": ctx.memory.fingerprint()}
+            r = api.post(f"/memory/{what}", json=body)
+            assert r.status_code == 409
+            said = r.json()["detail"]
+        else:
+            code, said = _cli(ctx, *{"forget": ("--forget", "old fact"), "accept": ("--accept",), "tidy": ("--consolidate",)}[what])
+            assert code == 1
+    finally:
+        held.release()
+    assert "busy" in said and "PID" not in said
+    assert ctx.memory.read_raw("memory") == OWN

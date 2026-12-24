@@ -4,6 +4,8 @@ import json
 import re
 import time
 
+from ..kernel.db import transaction
+from ..kernel.events import EventLog
 from ..kernel.integrity import IntegrityError
 from ..kernel.types import Taint
 from ..ledger.artifacts import write_artifact
@@ -222,30 +224,30 @@ def _extract_json(text: str) -> dict | None:
 
 def store_plan(ctx, task, plan: Plan, status: str = "drafted") -> Plan:
     plan.seal()
-    ctx.conn.execute(
-        """INSERT INTO plans(id, task_id, body_json, status, approved_hash, created_at)
-           VALUES (?,?,?,?,?,MAX(?, (SELECT COALESCE(MAX(created_at), 0) + 1e-5 FROM plans WHERE task_id=?)))
-           ON CONFLICT(id, task_id) DO UPDATE SET created_at=excluded.created_at,
-               body_json=CASE WHEN plans.status='approved' THEN plans.body_json ELSE excluded.body_json END,
-               approved_hash=CASE WHEN plans.status='approved' THEN plans.approved_hash END,
-               status=CASE WHEN plans.status='approved' THEN 'approved' ELSE excluded.status END""",
-        (plan.id, task.id, json.dumps(plan.body()), status, None, time.time(), task.id),
-    )
-    ctx.conn.commit()
-    write_artifact(
-        ctx.conn, task.id, "plan", json.dumps(plan.body(), indent=2), Taint.TRUSTED,
-        {"source": "planner"},
-    )
-    ctx.log.append(
-        task.id,
-        "plan.drafted",
-        {
-            "plan_id": plan.id,
-            "n_steps": len(plan.steps),
-            "est_cost": plan.total_est_cost_usd,
-            "est_seconds": plan.total_est_seconds,
-        },
-    )
+    with transaction(ctx.conn) as w:
+        w.execute(
+            """INSERT INTO plans(id, task_id, body_json, status, approved_hash, created_at)
+               VALUES (?,?,?,?,?,MAX(?, (SELECT COALESCE(MAX(created_at), 0) + 1e-5 FROM plans WHERE task_id=?)))
+               ON CONFLICT(id, task_id) DO UPDATE SET created_at=excluded.created_at,
+                   body_json=CASE WHEN plans.status='approved' THEN plans.body_json ELSE excluded.body_json END,
+                   approved_hash=CASE WHEN plans.status='approved' THEN plans.approved_hash END,
+                   status=CASE WHEN plans.status='approved' THEN 'approved' ELSE excluded.status END""",
+            (plan.id, task.id, json.dumps(plan.body()), status, None, time.time(), task.id),
+        )
+        write_artifact(
+            w, task.id, "plan", json.dumps(plan.body(), indent=2), Taint.TRUSTED,
+            {"source": "planner"},
+        )
+        EventLog(w).append(
+            task.id,
+            "plan.drafted",
+            {
+                "plan_id": plan.id,
+                "n_steps": len(plan.steps),
+                "est_cost": plan.total_est_cost_usd,
+                "est_seconds": plan.total_est_seconds,
+            },
+        )
     return plan
 
 
@@ -275,22 +277,23 @@ def approve_plan(ctx, task, plan: Plan, edits: list[dict] | None = None) -> Plan
     draft = plan.seal().id
     if edits:
         plan = _edited(plan, edits)
-    ctx.conn.execute(
-        "UPDATE plans SET status='superseded' WHERE task_id=? AND (status='approved' OR id=?)",
-        (task.id, draft),
-    )
-    ctx.conn.execute(
-        """INSERT OR REPLACE INTO plans(id, task_id, body_json, status,
-                                        approved_hash, created_at)
-           VALUES (?,?,?,?,?,?)""",
-        (plan.id, task.id, json.dumps(plan.body()), "approved", plan.id, time.time()),
-    )
-    ctx.conn.commit()
-    ctx.log.append(
-        task.id,
-        "plan.approved",
-        {"plan_id": plan.id, "hash": plan.id, "edits": edits or [], "by": local_user(ctx.config)},
-    )
+    by = local_user(ctx.config)
+    with transaction(ctx.conn) as w:
+        w.execute(
+            "UPDATE plans SET status='superseded' WHERE task_id=? AND (status='approved' OR id=?)",
+            (task.id, draft),
+        )
+        w.execute(
+            """INSERT OR REPLACE INTO plans(id, task_id, body_json, status,
+                                            approved_hash, created_at)
+               VALUES (?,?,?,?,?,?)""",
+            (plan.id, task.id, json.dumps(plan.body()), "approved", plan.id, time.time()),
+        )
+        EventLog(w).append(
+            task.id,
+            "plan.approved",
+            {"plan_id": plan.id, "hash": plan.id, "edits": edits or [], "by": by},
+        )
     ctx.anchor.record(f"plan:{task.id}", plan.id)
     from .board import pin_spec
 
@@ -299,14 +302,15 @@ def approve_plan(ctx, task, plan: Plan, edits: list[dict] | None = None) -> Plan
 
 
 def reject_plan(ctx, task, plan: Plan, comment: str) -> None:
-    n = ctx.conn.execute(
-        "UPDATE plans SET status='rejected' WHERE id=? AND task_id=? AND status='drafted'", (plan.id, task.id)
-    ).rowcount
-    ctx.conn.commit()
+    with transaction(ctx.conn) as w:
+        n = w.execute(
+            "UPDATE plans SET status='rejected' WHERE id=? AND task_id=? AND status='drafted'", (plan.id, task.id)
+        ).rowcount
+        if n:
+            EventLog(w).append(task.id, "plan.rejected", {"plan_id": plan.id, "comment": comment})
     if not n:
         raise ValueError(f"This plan is already {_status(ctx, task.id, plan.id) or 'gone'}; only a draft can be rejected. "
                          "To stop or change a task whose plan is approved, pause it or steer it.")
-    ctx.log.append(task.id, "plan.rejected", {"plan_id": plan.id, "comment": comment})
 
 
 def verify_plan_pin(ctx, task) -> Plan:

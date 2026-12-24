@@ -12,6 +12,7 @@ from ..runlock import RunLock
 USER_CAP = 1400
 MEMORY_CAP = 2200
 READ_WAIT_S = 2.0
+BUSY = "Memory is busy: another program is changing it. Nothing was changed here; try again in a moment."
 
 USER_FILE = "USER.md"
 MEMORY_FILE = "MEMORY.md"
@@ -72,8 +73,8 @@ class MemoryStore:
     def entries(self, tier: str) -> list[MemoryEntry]:
         return parse_entries(self.read_raw(tier))
 
-    def other_lines(self, tier: str) -> list[str]:
-        return [ln.strip() for ln in self.read_raw(tier).splitlines() if ln.strip() and not parse_entries(ln)]
+    def other_lines(self, tier: str, text: str | None = None) -> list[str]:
+        return [ln.strip() for ln in (self.read_raw(tier) if text is None else text).splitlines() if ln.strip() and not parse_entries(ln)]
 
     def lock(self, wait_s: float = 10) -> RunLock:
         return RunLock(self.root.with_name(self.root.name + ".lock"), label="memory", wait_s=wait_s)
@@ -200,8 +201,11 @@ def forget(store: MemoryStore, text: str) -> list[str]:
     return removed
 
 
-def record_fingerprint(store: MemoryStore) -> str:
+def record_fingerprint(store: MemoryStore, shown: str | None = None) -> str:
+    # shown is the fingerprint, or its first 16 characters or more, of what a person was looking at when they accepted
     with store.lock():
+        if shown is not None and not (len(shown) >= 16 and store.fingerprint().startswith(shown)):
+            raise MemoryChangedOutside("Memory changed since it was shown, so nothing was accepted. Read it again, then accept it.")
         return _bless(store)
 
 

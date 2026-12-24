@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from contextlib import contextmanager
 import threading
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 _CHAIN_LOCK = threading.RLock()
@@ -13,9 +14,6 @@ def chain_lock(conn: sqlite3.Connection | None = None) -> threading.RLock:
     return _CHAIN_LOCK
 
 SCHEMA_SQL = """
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-
 CREATE TABLE IF NOT EXISTS tasks (
     id              TEXT PRIMARY KEY,
     parent_id       TEXT REFERENCES tasks(id),
@@ -498,17 +496,42 @@ CREATE TABLE IF NOT EXISTS notifications (
 """
 
 
+BUSY_WAIT_S = 30.0
+
+
+def _wait_out(work, codes: tuple[int, ...]):
+    # SQLite answers these at once, without its own busy timeout
+    deadline = time.monotonic() + BUSY_WAIT_S
+    while True:
+        try:
+            return work()
+        except sqlite3.OperationalError as e:
+            if e.sqlite_errorcode not in codes or time.monotonic() >= deadline:
+                raise
+        time.sleep(0.01)
+
+
+class _Connection(sqlite3.Connection):
+    def execute(self, *args):
+        run = super().execute
+        if self.in_transaction:
+            return run(*args)
+        # another thread's open read on this connection holds an old view of the file, and a write waits for it to end
+        return _wait_out(lambda: run(*args), (sqlite3.SQLITE_BUSY_SNAPSHOT,))
+
+
 def connect(db_path: str | Path) -> sqlite3.Connection:
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(
-        str(path), timeout=30.0, isolation_level=None, check_same_thread=False,
-        cached_statements=0,
+        str(path), timeout=BUSY_WAIT_S, isolation_level=None, check_same_thread=False,
+        cached_statements=0, factory=_Connection,
     )
-    conn.execute("PRAGMA journal_mode = WAL")
+    _wait_out(lambda: conn.execute("PRAGMA journal_mode = WAL"), (sqlite3.SQLITE_BUSY,))
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA synchronous = FULL")
     conn.execute("PRAGMA busy_timeout = 30000")
+    conn.execute("PRAGMA secure_delete = FAST")  # else moving rows leaves old copies that a later delete cannot reach
     return conn
 
 
@@ -529,10 +552,40 @@ _ADDED_COLUMNS = (
 )
 
 
+_SCHEMA_NAMES = frozenset(re.findall(r"^CREATE (?:VIRTUAL |UNIQUE )?(?:TABLE|INDEX|TRIGGER) IF NOT EXISTS (\w+)", SCHEMA_SQL, re.M)
+                          + ["idx_calls_returned"])
+_RETIRED_NAMES = frozenset({"trg_search_task_ai", "idx_calls_route"})
+SEARCH_FILLED = 1  # PRAGMA user_version: every task is in the search index, and memory rows have negative rowids
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> dict[str, tuple]:
+    return {r[1]: r for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _up_to_date(conn: sqlite3.Connection) -> bool:
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+    return (_SCHEMA_NAMES <= names and not _RETIRED_NAMES & names
+            and conn.execute("PRAGMA user_version").fetchone()[0] >= SEARCH_FILLED
+            and all(column in _columns(conn, table) for table, column, _ in _ADDED_COLUMNS)
+            and "layer" in _columns(conn, "search_index")
+            and not _columns(conn, "calls")["input_tokens"][3]
+            and bool(_columns(conn, "plans")["task_id"][5]))
+
+
+def _run_schema(conn: sqlite3.Connection) -> None:
+    # not executescript: it commits the transaction the upgrade runs in
+    statement = ""
+    for line in SCHEMA_SQL.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            conn.execute(statement)
+            statement = ""
+
+
 def _add_missing_columns(conn: sqlite3.Connection) -> list[str]:
     added = []
     for table, column, decl in _ADDED_COLUMNS:
-        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        cols = _columns(conn, table)
         if not cols:
             continue
         if column not in cols:
@@ -549,18 +602,12 @@ def _calls_allow_unreturned(conn: sqlite3.Connection) -> bool:
     cols = ("id, task_id, backend, purpose, input_tokens, output_tokens, "
             "cache_read_tokens, cache_write_tokens, cost_usd, wall_ms, "
             "escalated, thinking, created_at")
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        conn.execute("ALTER TABLE calls RENAME TO calls_pre_d36")
-        conn.execute(ddl)
-        conn.execute(f"INSERT INTO calls({cols}, outcome) "
-                     f"SELECT {cols}, 'returned' FROM calls_pre_d36")
-        conn.execute("DROP TABLE calls_pre_d36")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_calls_task ON calls(task_id)")
-        conn.execute("COMMIT")
-    except Exception:
-        conn.execute("ROLLBACK")
-        raise
+    conn.execute("ALTER TABLE calls RENAME TO calls_pre_d36")
+    conn.execute(ddl)
+    conn.execute(f"INSERT INTO calls({cols}, outcome) "
+                 f"SELECT {cols}, 'returned' FROM calls_pre_d36")
+    conn.execute("DROP TABLE calls_pre_d36")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_calls_task ON calls(task_id)")
     return True
 
 
@@ -572,104 +619,93 @@ def _plans_keyed_by_task(conn: sqlite3.Connection) -> bool:
                     SCHEMA_SQL, re.S).group(0)
     cols = "id, task_id, body_json, status, approved_hash, created_at"
     conn.execute("PRAGMA legacy_alter_table=ON")
-    conn.execute("BEGIN IMMEDIATE")
     try:
         conn.execute("ALTER TABLE plans RENAME TO plans_pre_d24")
         conn.execute(ddl)
         conn.execute(f"INSERT INTO plans({cols}) SELECT {cols} FROM plans_pre_d24")
         conn.execute("DROP TABLE plans_pre_d24")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_plans_task ON plans(task_id)")
-        conn.execute("COMMIT")
-    except Exception:
-        conn.execute("ROLLBACK")
-        raise
     finally:
         conn.execute("PRAGMA legacy_alter_table=OFF")
     return True
 
 
-def _search_indexes_no_grader(conn: sqlite3.Connection) -> bool:
-    old = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='trigger' "
-        "AND name='trg_search_task_ai'").fetchone()
-    if not old:
-        return False
-    from .search import rebuild
-
-    conn.execute("DROP TRIGGER trg_search_task_ai")
-    conn.commit()
-    rebuild(conn)
-    return True
-
-
 def _search_index_has_layer(conn: sqlite3.Connection) -> bool:
-    if any(r[1] == "layer" for r in conn.execute("PRAGMA table_info(search_index)")):
+    if "layer" in _columns(conn, "search_index"):
         return False
-    from .search import rebuild
-
     for (name,) in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_search_%'").fetchall():
         conn.execute(f"DROP TRIGGER {name}")
     conn.execute("DROP TABLE search_index")
-    conn.executescript(SCHEMA_SQL)
-    rebuild(conn)
+    _run_schema(conn)
     return True
 
 
-def _search_indexes_actions(conn: sqlite3.Connection) -> bool:
-    from .events import EventLog
+def _fill_search_index(conn: sqlite3.Connection, redo: bool) -> None:
+    from .search import MEMORY_ROWS, refill, verify
 
-    if (conn.execute("SELECT 1 FROM search_index WHERE source='action' LIMIT 1").fetchone()
-            or not EventLog(conn).select("1", "WHERE type='tool.intent' LIMIT 1")):
-        return False
-    from .search import rebuild
+    conn.execute("SAVEPOINT fill")
+    try:
+        if redo or not verify(conn)["consistent"]:
+            refill(conn)
+    except sqlite3.OperationalError:
+        if redo:
+            raise
+        conn.execute("ROLLBACK TO fill")  # one unreadable row must not keep the database shut; `search` reports it
+    conn.execute("RELEASE fill")
+    conn.execute(f"DELETE FROM search_index WHERE layer = 'memory' AND NOT {MEMORY_ROWS}")
+    conn.execute(f"PRAGMA user_version = {SEARCH_FILLED}")
 
-    rebuild(conn)
-    return True
 
-
-def _search_indexes_ledger(conn: sqlite3.Connection) -> bool:
-    if (conn.execute("SELECT 1 FROM search_index WHERE source='ledger' LIMIT 1").fetchone()
-            or not conn.execute("SELECT 1 FROM artifacts WHERE kind='tool_output' LIMIT 1").fetchone()):
-        return False
-    from .search import rebuild
-
-    rebuild(conn)
-    return True
+@contextmanager
+def immediately(conn: sqlite3.Connection):
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
 
 
 @contextmanager
 def transaction(conn: sqlite3.Connection):
-    w = connect(conn.execute("PRAGMA database_list").fetchone()[2])
-    try:
-        w.execute("BEGIN IMMEDIATE")
+    # the chain lock comes first, here and in EventLog.append: taken in the other order, two threads wait for each other
+    with _CHAIN_LOCK:
+        if conn.in_transaction:
+            yield conn
+            return
+        w = connect(conn.execute("PRAGMA database_list").fetchone()[2])
         try:
-            yield w
-            w.execute("COMMIT")
-        except BaseException:
-            w.execute("ROLLBACK")
-            raise
-    finally:
-        w.close()
+            with immediately(w):
+                yield w
+        finally:
+            w.close()
 
 
 def init_schema(conn: sqlite3.Connection) -> None:
-    conn.executescript(SCHEMA_SQL)
+    if _up_to_date(conn):
+        return
+    with immediately(conn):
+        if not _up_to_date(conn):  # another program may have done it while this one waited
+            _upgrade(conn)
+
+
+def _upgrade(conn: sqlite3.Connection) -> None:
+    _run_schema(conn)
     if "approvals.asker" in _add_missing_columns(conn):
         conn.execute("UPDATE approvals SET asker='harness' WHERE consumed_at IS NULL AND (tool='plan_limit' OR "
                      "(tool='pr_push' AND task_id IN (SELECT id FROM tasks WHERE status='done')))")
-    _search_index_has_layer(conn)  # first: a trigger that names a missing column stops every table rename
+    redo = _search_index_has_layer(conn)  # first: a trigger that names a missing column stops every table rename
     _calls_allow_unreturned(conn)
     conn.execute("DROP INDEX IF EXISTS idx_calls_route")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_calls_returned ON calls(backend, purpose, output_tokens) WHERE outcome='returned'")
     _plans_keyed_by_task(conn)
-    _search_indexes_no_grader(conn)
-    try:
-        _search_indexes_actions(conn)
-        _search_indexes_ledger(conn)
-    except sqlite3.OperationalError:
-        pass
-    conn.commit()
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='trg_search_task_ai'").fetchone():
+        conn.execute("DROP TRIGGER trg_search_task_ai")
+        redo = True
+    _fill_search_index(conn, redo)
 
 
 def open_db(db_path: str | Path) -> sqlite3.Connection:
