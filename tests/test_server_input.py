@@ -179,3 +179,22 @@ def test_no_page_puts_the_token_in_an_address():
 
     for name in ("ui.js", "ui.html"):
         assert not re.search(r"[?&]token=", (CONTROL / name).read_text(encoding="utf-8")), name
+
+
+@pytest.mark.parametrize("broken", [b"{not json", b"[1, 2]", b"\xff\xfe\x00", b"[" * 100_000], ids=["no json", "a list", "no text", "too deep"])
+def test_a_damaged_task_file_is_named_and_nothing_is_imported(ctx, api, workspace, broken):
+    suite = ctx.userdata.create_suite("s", "")
+    (workspace / "bad.json").write_bytes(broken)
+    r = api.post(f"/suites/{suite.id}/import", json={"folder": str(workspace)})
+    assert r.status_code == 400 and "bad.json" in r.json()["detail"], r.text
+    assert ctx.userdata.get_suite(suite.id).tasks == []
+
+
+def test_a_folder_that_the_system_cannot_look_up_is_not_a_directory(ctx, api, monkeypatch):
+    from pathlib import Path
+
+    suite = ctx.userdata.create_suite("s", "")
+    monkeypatch.setattr(Path, "is_dir", lambda self: (_ for _ in ()).throw(OSError(36, "File name too long")))
+    r = api.post(f"/suites/{suite.id}/import", json={"folder": "x" * 5000})
+    assert r.status_code == 400 and "is not a directory" in r.json()["detail"], r.text
+    assert len(r.json()["detail"]) < 400
