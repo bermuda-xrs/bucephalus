@@ -644,7 +644,7 @@ class _Shared(_Connection):
     # A read that one thread has open holds an old view of the file for its whole connection, so with one connection for all
     # threads a thread does not see what it just saved. Each thread gets its own; the thread that opened this one uses it.
     def __init__(self, path, *args, **kw):
-        self._path, self._owner = path, threading.get_ident()
+        self._path, self._owner = Path(path).absolute(), threading.get_ident()
         self._local, self._others, self._lock, self._closed = threading.local(), weakref.WeakSet(), threading.Lock(), False
         super().__init__(path, *args, **kw)
 
