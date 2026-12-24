@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS skills (
     provenance_json TEXT NOT NULL,
     status        TEXT NOT NULL,
     created_at    REAL NOT NULL,
+    trial_set_json TEXT,
     UNIQUE(name, version)
 );
 
@@ -525,6 +526,7 @@ _ADDED_COLUMNS = (
     ("conversations", "pinned", "INTEGER NOT NULL DEFAULT 0"),
     ("conversations", "branch_after", "TEXT"),
     ("schedules", "paused_at", "REAL"),
+    ("skills", "trial_set_json", "TEXT"),
     ("webhooks", "kind", "TEXT NOT NULL DEFAULT 'plain'"),
 )
 

@@ -5,6 +5,7 @@ import sqlite3
 import time
 from pathlib import Path
 
+from ..kernel.db import transaction
 from ..kernel.events import canonical, sha256_hex
 
 MAX_MODULES = 3
@@ -16,6 +17,10 @@ class SkillSetChanged(RuntimeError):
 
 class SkillIntegrityError(RuntimeError):
     ...
+
+
+def _unix_lines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def count_modules(body: str) -> int:
@@ -37,18 +42,36 @@ class SkillStore:
         status: str = "candidate",
         version: int | None = None,
     ) -> str:
+        body = _unix_lines(body)
         if count_modules(body) > MAX_MODULES:
             raise ValueError(
                 f"skill exceeds module limit ({count_modules(body)} > {MAX_MODULES}); "
                 "comprehensive skills measurably hurt"
             )
         skill_id = sha256_hex(body)
-        held = self.conn.execute("SELECT name, version, status FROM skills WHERE id=?", (skill_id,)).fetchone()
-        if held:
-            raise ValueError(f"this skill body is already stored as {held[0]!r} v{held[1]} ({held[2]}); a stored "
-                             "skill is not replaced - its status and drafting declaration stand")
-        version = version if version is not None else self._next_version(name)
+        with transaction(self.conn) as w:
+            held = w.execute("SELECT name, version, status FROM skills WHERE id=?", (skill_id,)).fetchone()
+            if held:
+                raise ValueError(f"this skill body is already stored as {held[0]!r} v{held[1]} ({held[2]}); a stored "
+                                 "skill is not replaced - its status and drafting declaration stand")
+            if version is None:
+                version = w.execute("SELECT COALESCE(MAX(version),0)+1 FROM skills WHERE name=?", (name,)).fetchone()[0]
+            elif w.execute("SELECT 1 FROM skills WHERE name=? AND version=?", (name, version)).fetchone():
+                raise ValueError(f"{name!r} v{version} is already stored; a stored skill is not replaced")
+            self._write_files(skill_id, name, version, body, contract, provenance, status)
+            w.execute(
+                """INSERT INTO skills(id, name, version, body, contract_json,
+                                      provenance_json, status, created_at)
+                   VALUES (?,?,?,?,?,?,?,?)""",
+                (
+                    skill_id, name, version, body, canonical(contract),
+                    canonical(provenance), status, time.time(),
+                ),
+            )
+        return skill_id
 
+    def _write_files(self, skill_id: str, name: str, version: int, body: str, contract: dict, provenance: dict,
+                     status: str) -> None:
         d = self.root / skill_id
         d.mkdir(parents=True, exist_ok=True)
         (d / "SKILL.md").write_text(body, encoding="utf-8")
@@ -62,23 +85,6 @@ class SkillStore:
             ),
             encoding="utf-8",
         )
-        self.conn.execute(
-            """INSERT OR REPLACE INTO skills(id, name, version, body, contract_json,
-                                             provenance_json, status, created_at)
-               VALUES (?,?,?,?,?,?,?,?)""",
-            (
-                skill_id, name, version, body, canonical(contract),
-                canonical(provenance), status, time.time(),
-            ),
-        )
-        self.conn.commit()
-        return skill_id
-
-    def _next_version(self, name: str) -> int:
-        row = self.conn.execute(
-            "SELECT COALESCE(MAX(version),0) FROM skills WHERE name=?", (name,)
-        ).fetchone()
-        return int(row[0]) + 1
 
     def declare_drafted_from(self, skill_id: str, keys: list[str]) -> dict:
         row = self.conn.execute(
@@ -114,7 +120,10 @@ class SkillStore:
         body = row[3]
         disk = self.root / skill_id / "SKILL.md"
         if disk.exists():
-            on_disk = disk.read_text(encoding="utf-8")
+            try:
+                on_disk = disk.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as e:
+                raise SkillIntegrityError(f"skill {skill_id[:12]} on disk cannot be read ({type(e).__name__})") from e
             if verify and sha256_hex(on_disk) != skill_id:
                 raise SkillIntegrityError(
                     f"skill {skill_id[:12]} on disk does not match its content hash "
@@ -158,6 +167,7 @@ class SkillStore:
 
 
 def split_skill_file(text: str) -> tuple[dict, str]:
+    text = _unix_lines(text)
     if not text.startswith("---\n"):
         return {}, text
     end = text.find("\n---", 4)

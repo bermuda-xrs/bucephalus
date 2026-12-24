@@ -123,11 +123,15 @@ class Telemetry:
         m.cache_hit_ratio = (cache_read / denom) if (measurable and denom) else None
         m.escalation_rate = (escalated / len(rows)) if rows else 0.0
 
-        attempted = self._count_events(task_id, "verify.attempted")
-        passed = self._count_events(task_id, "verify.passed")
-        m.verifier_pass_rate = (passed / attempted) if attempted else 0.0
+        attempts: list[bool] = []
+        for e in EventLog(self.conn).events(task_id, "verify.attempted", "verify.passed", "verify.failed"):
+            if e["type"] == "verify.attempted":
+                attempts.append(False)
+            elif attempts:  # the check and then the judge report on one attempt; the last word is its result
+                attempts[-1] = e["type"] == "verify.passed"
+        m.verifier_pass_rate = sum(attempts) / len(attempts) if attempts else 0.0
         m.delegation_count = self._count_events(task_id, "delegation.opened")
-        m.n_refinements = max(0, attempted - 1)
+        m.n_refinements = max(0, len(attempts) - 1)
         return m
 
     def _count_events(self, task_id: str, etype: str) -> int:

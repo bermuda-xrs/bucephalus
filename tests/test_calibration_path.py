@@ -57,7 +57,8 @@ class _Ctx:
         self.conn.execute(
             "CREATE TABLE semantic_cache(key TEXT PRIMARY KEY, value_json TEXT,"
             " taint TEXT, source_hash TEXT, created_at REAL, hits INT)")
-        self.conn.execute("CREATE TABLE skills(id TEXT PRIMARY KEY, provenance_json TEXT)")
+        self.conn.execute("CREATE TABLE skills(id TEXT PRIMARY KEY, provenance_json TEXT, trial_set_json TEXT)")
+        self.conn.execute("CREATE TABLE suite_tasks(task_key TEXT, catastrophic INT)")
         gate = type("G", (), {"min_paired_trials": min_paired,
                               "min_discordant_pairs": min_discordant,
                               "min_lift_pp": 5.0, "max_p_value": 0.05})()
@@ -85,7 +86,7 @@ def _seed(ctx, skill_id, outcomes):
 
 
 def _declare(ctx, skill_id, prov):
-    ctx.conn.execute("INSERT INTO skills VALUES (?,?)", (skill_id, json.dumps(prov)))
+    ctx.conn.execute("INSERT INTO skills(id, provenance_json) VALUES (?,?)", (skill_id, json.dumps(prov)))
     ctx.conn.commit()
 
 
@@ -104,6 +105,7 @@ def _wire(mod, monkeypatch, ctx, suite, on_trial):
     monkeypatch.setattr(mod, "open_measurement", fake_open)
     monkeypatch.setattr(mod, "load_suite", lambda spec, ctx=None: suite)
     monkeypatch.setattr(mod, "run_paired_trial", on_trial)
+    monkeypatch.setattr(mod, "fix_trial_set", lambda *a: None)
 
 
 def test_the_whole_calibration_path_reports_two_numbers(tmp_path, monkeypatch, capsys):

@@ -152,7 +152,7 @@ async function loadAlerts() {
   if (was !== S.unsafe || more) redraw();
   if (!crit) return;
   try {
-    for (const r of a.retries || []) if (!S.toldRetries.has(r.id)) { S.toldRetries.add(r.id); toast(r.text); notify(({price: "Cost is an estimate", budget: "Most of the budget is spent", schedule: "A schedule is paused", approval: "An approval was not used", "web.wait": "A page was skipped", "mcp.trouble": "Some MCP tools are off"})[r.kind] || "Trying again", r.text); }
+    for (const r of a.retries || []) if (!S.toldRetries.has(r.id)) { S.toldRetries.add(r.id); toast(r.text); notify(({price: "Cost is an estimate", budget: "Most of the budget is spent", schedule: "A schedule is paused", approval: "An approval was not used", "web.wait": "A page was skipped", "mcp.trouble": "Some MCP tools are off", "skill.trouble": "A skill was left out"})[r.kind] || "Trying again", r.text); }
     const box = $("#integrity");
     const html = crit.length ? `<strong>The record does not verify.</strong>
       Something in the hash chain was changed after it was written. Do not approve

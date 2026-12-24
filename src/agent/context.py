@@ -379,7 +379,7 @@ class AgentContext:
             else:
                 from .skills.retrieve import retrieve
 
-                chosen = retrieve(self, task.contract.goal)
+                chosen = retrieve(self, task.contract.goal, task_id=task.id)
                 self._record_frozen_skills(task.id, chosen, source="retrieved")
             self._frozen_skills[task.id] = chosen
         for s in chosen:
