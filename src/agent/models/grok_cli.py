@@ -12,17 +12,16 @@ import threading
 import time
 from pathlib import Path
 
-from .. import keystore
 from ..config import BackendConfig
 from ..kernel.types import ModelResponse, TokenUsage
-from .base import BackendBase, BackendError, NotLoggedIn, PlanLimit
+from . import base
+from .base import TOO_LONG, BackendBase, BackendError, NotLoggedIn, PlanLimit
 from .claude_cli import _pump, _spawn, remove
 from .stall import StallWatch, injected_stall, next_call_index
 
 log = logging.getLogger(__name__)
 
-HIDDEN = re.compile(r"^(XAI_|GROK_CONFIG|GROK_CLI_CHAT_PROXY_BASE_URL$|GROK_AGENT$|ANTHROPIC_|OPENAI_|CLAUDE_CODE_"
-                    r"|GH_|GITHUB_|COPILOT_)|_API_KEY$|_TOKEN$|SECRET|PASSWORD|CREDENTIAL", re.I)
+HIDDEN = re.compile(r"^(GROK_CONFIG|GROK_CLI_CHAT_PROXY_BASE_URL$|GROK_AGENT$)", re.I)
 ALWAYS = {"GROK_DISABLE_AUTOUPDATER": "1", "GROK_MEMORY": "0", "GROK_SUBAGENTS": "0", "GROK_WEB_FETCH": "0",
           "GROK_FEEDBACK_ENABLED": "0",
           **{f"GROK_{v}_{c}_ENABLED": "0" for v in ("CLAUDE", "CURSOR")
@@ -55,10 +54,7 @@ def find_grok(cfg: BackendConfig) -> list[str]:
 
 
 def child_env(cfg: BackendConfig) -> dict[str, str]:
-    env = {k: v for k, v in keystore.scrubbed(dict(os.environ)).items() if not HIDDEN.search(k)}
-    gone = sorted(set(os.environ) - set(env))
-    if gone:
-        log.info("grok_cli: not passed to the child: %s", ", ".join(gone))
+    env = base.child_env("grok_cli", hide=HIDDEN)
     env.update(ALWAYS)
     if not cfg.grok_cli.grok_telemetry:
         env.update(QUIET)
@@ -99,6 +95,8 @@ def usage_of(u: dict | None) -> TokenUsage:
 
 
 def typed(message: str, backend: str) -> BackendError:
+    if TOO_LONG.search(message):
+        return BackendError(f"the prompt is too long for the Grok model: {message}")
     if LIMIT.search(message):
         log.warning("grok_cli: plan limit: %s", message)
         return PlanLimit(f"Grok plan stopped the call (usage limit); this is a hard stop and is not retried: {message}",
@@ -132,12 +130,16 @@ class GrokCliBackend(BackendBase):
             except FileNotFoundError as e:
                 raise BackendError(INSTALL) from e
             proc.stdin.close()
+            watch.sent = True
             lines: queue.Queue = queue.Queue()
             errs: list[str] = []
             threading.Thread(target=_pump, args=(proc.stdout, lines.put), daemon=True).start()
             err_pump = threading.Thread(target=_pump, args=(proc.stderr, lambda s: s and errs.append(s)), daemon=True)
             err_pump.start()
             return self._read(proc, lines, errs, err_pump, watch, on_chunk, t0)
+        except BaseException as e:
+            watch.bill(e)
+            raise
         finally:
             if kill is not None:
                 kill()
@@ -168,9 +170,9 @@ class GrokCliBackend(BackendBase):
                 piece = str(ev.get("data") or "")
                 if piece:
                     parts.append(piece)
+                    watch.count(piece)
                     if on_chunk is not None:
                         on_chunk(piece)
-                    watch.count(piece)
                     watch.judge()
             elif kind == "usage":
                 u, s = usage_of(ev.get("usage")), summed
@@ -178,10 +180,13 @@ class GrokCliBackend(BackendBase):
                                     output_tokens=s.output_tokens + u.output_tokens,
                                     cache_read_tokens=s.cache_read_tokens + u.cache_read_tokens,
                                     cache_write_tokens=s.cache_write_tokens + u.cache_write_tokens)
+                watch.report(summed)
             elif kind == "error" and failure is None:
                 failure = str(ev.get("message") or "unknown error")
             elif kind == "end":
                 final = ev
+                if isinstance(ev.get("usage"), dict):
+                    watch.report(usage_of(ev["usage"]))
                 break
         if failure is not None:
             raise typed(failure, self.name)
@@ -195,11 +200,10 @@ class GrokCliBackend(BackendBase):
                                f"{''.join(errs)[-400:].strip()}")
         if final.get("stopReason") == "refusal":
             raise BackendError("model declined the request (grok CLI)")
-        usage = usage_of(final["usage"]) if isinstance(final.get("usage"), dict) else summed
         watch.finish()
         text = "".join(parts)
         model = next(iter(final.get("modelUsage") or {}), None) or self.cfg.model
         raw = {"stop_reason": final.get("stopReason"), "model": model,
                "content": [{"type": "text", "text": text}] if text else [],
                "list_price_usd": final.get("total_cost_usd"), "billing": "plan", "num_turns": final.get("num_turns")}
-        return self._response(text, usage, t0, raw)
+        return self._response(text, watch.usage or TokenUsage(), t0, raw)

@@ -7,19 +7,32 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 @contextmanager
-def serving(*lines, status=200, cut=False):
+def serving(*lines, status=200, cut=False, first=(), hang=False):
     seen: list[dict] = []
+    early = list(first)
+    over = threading.Event()
 
     class Answer(BaseHTTPRequestHandler):
         def do_POST(self):
             raw = self.rfile.read(int(self.headers["content-length"]))
             seen.append({"path": self.path, "headers": dict(self.headers), "json": json.loads(raw)})
+            if early:
+                code, headers, text = early.pop(0)
+                self.send_response(code)
+                for k, v in {**headers, "content-length": str(len(text))}.items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(text.encode())
+                return
             body = "".join(x + "\n" for x in lines).encode()
             self.send_response(status)
             self.send_header("content-type", "text/event-stream")
-            self.send_header("content-length", str(len(body) + (100 if cut else 0)))
+            self.send_header("content-length", str(len(body) + (100 if cut or hang else 0)))
             self.end_headers()
             self.wfile.write(body)
+            if hang:
+                self.wfile.flush()
+                over.wait(20)
             self.close_connection = True
 
         def log_message(self, *a):
@@ -30,6 +43,7 @@ def serving(*lines, status=200, cut=False):
     try:
         yield f"http://127.0.0.1:{srv.server_address[1]}", seen
     finally:
+        over.set()
         srv.shutdown()
         srv.server_close()
 
