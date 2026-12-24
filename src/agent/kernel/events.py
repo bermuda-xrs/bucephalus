@@ -4,6 +4,7 @@ import hashlib
 import json
 import sqlite3
 import time
+from contextlib import contextmanager
 from typing import Any
 
 from .db import chain_lock
@@ -23,6 +24,10 @@ def canonical(obj: Any) -> str:
 
 def sha256_hex(s: str) -> str:
     return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+class IntegrityError(RuntimeError):
+    ...
 
 
 EVENT_TYPES = frozenset(
@@ -161,6 +166,8 @@ class EventLog:
                 try:
                     return self._link(task_id, etype, payload)
                 except sqlite3.IntegrityError as e:
+                    if e.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
+                        raise sqlite3.IntegrityError(f"no such task: {task_id} (FOREIGN KEY constraint failed)") from e
                     # another program took this number between the read and the insert; it moved on, so each try is new
                     if e.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_UNIQUE:
                         raise
@@ -173,21 +180,14 @@ class EventLog:
         seq = (row[0] + 1) if row else 0
         prev_hash = row[1] if row else GENESIS
 
-        body = canonical(
-            {
-                "task_id": task_id,
-                "seq": seq,
-                "type": etype,
-                "payload": payload,
-            }
-        )
-        h = sha256_hex(prev_hash + body)
+        text = canonical(payload)
+        h = sha256_hex(prev_hash + _body(task_id, seq, etype, text))
 
         self.conn.execute(
             """INSERT INTO events(task_id, seq, type, payload_json,
                                   prev_hash, hash, created_at)
                VALUES (?,?,?,?,?,?,?)""",
-            (task_id, seq, etype, canonical(payload), prev_hash, h, time.time()),
+            (task_id, seq, etype, text, prev_hash, h, time.time()),
         )
         if self.conn.isolation_level is not None:
             self.conn.commit()
@@ -204,18 +204,14 @@ class EventLog:
                                            (task_id, seq0, prev)).fetchone():
             return self.verify_from(task_id, None)
         expected = seq0 + 1
-        for seq, etype, payload_json, prev_hash, h in self.conn.execute(
-                "SELECT seq, type, payload_json, prev_hash, hash FROM events WHERE task_id=? AND seq>? ORDER BY seq ASC",
+        # as bytes: one text that is not UTF-8 would stop the whole reading
+        for seq, is_text, *stored in self.conn.execute(
+                "SELECT seq, typeof(payload_json)='text', CAST(type AS BLOB), CAST(payload_json AS BLOB), "
+                "CAST(prev_hash AS BLOB), CAST(hash AS BLOB) FROM events WHERE task_id=? AND seq>? ORDER BY seq ASC",
                 (task_id, seq0)).fetchall():
-            body = canonical(
-                {
-                    "task_id": task_id,
-                    "seq": seq,
-                    "type": etype,
-                    "payload": json.loads(payload_json),
-                }
-            )
-            if seq != expected or prev_hash != prev or sha256_hex(prev_hash + body) != h:
+            etype, text, prev_hash, h = (b.decode("latin-1") for b in stored)
+            if (seq != expected or prev_hash != prev or not is_text or not _is_json(text)
+                    or sha256_hex(prev_hash + _body(task_id, seq, etype, text)) != h):
                 return seq, None
             prev = h
             expected += 1
@@ -239,7 +235,8 @@ class EventLog:
 
     def has(self, task_id: str, *types: str, since: int = -1, match: dict | None = None) -> bool:
         where, params = _where(task_id, types, since, match)
-        return self.conn.execute(f"SELECT 1 FROM events WHERE {where} LIMIT 1", params).fetchone() is not None
+        with _readable(task_id):
+            return self.conn.execute(f"SELECT 1 FROM events WHERE {where} LIMIT 1", params).fetchone() is not None
 
     def count(self, task_id: str, *types: str) -> int:
         where, params = _where(task_id, types, -1, None)
@@ -253,14 +250,38 @@ class EventLog:
 
     def _read(self, task_id, types, since, match, order, limit=-1) -> list[dict]:
         where, params = _where(task_id, types, since, match)
-        rows = self.conn.execute(
-            f"SELECT seq, type, payload_json, created_at FROM events WHERE {where} ORDER BY seq {order} LIMIT ?",
-            (*params, limit),
-        ).fetchall()
-        return [
-            {"seq": seq, "type": etype, "payload": json.loads(payload_json), "created_at": created_at}
-            for seq, etype, payload_json, created_at in rows
-        ]
+        with _readable(task_id):
+            rows = self.conn.execute(
+                f"SELECT seq, type, payload_json, created_at FROM events WHERE {where} ORDER BY seq {order} LIMIT ?",
+                (*params, limit),
+            ).fetchall()
+            return [
+                {"seq": seq, "type": etype, "payload": json.loads(payload_json), "created_at": created_at}
+                for seq, etype, payload_json, created_at in rows
+            ]
+
+
+def _body(task_id: str, seq: int, etype: str, text: str) -> str:
+    # what canonical() makes of the whole record, around the payload exactly as it is stored
+    return f'{{"payload":{text},"seq":{seq},"task_id":{canonical(task_id)},"type":{canonical(etype)}}}'
+
+
+def _is_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
+@contextmanager
+def _readable(task_id: str):
+    try:
+        yield
+    except (json.JSONDecodeError, UnicodeDecodeError, sqlite3.OperationalError) as e:
+        if isinstance(e, sqlite3.OperationalError) and not str(e).startswith(("malformed JSON", "Could not decode to UTF-8")):
+            raise
+        raise IntegrityError(f"the record of {task_id} is damaged and cannot be read; `bucephalus verify` shows where") from e
 
 
 def _where(task_id: str, types: tuple, since: int, match: dict | None) -> tuple[str, list]:
