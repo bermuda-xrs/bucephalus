@@ -165,3 +165,44 @@ def test_a_budget_refresh_while_the_screen_comes_down_does_nothing(ctx, workspac
             app.refresh_budget()
 
     asyncio.run(go())
+
+
+def test_allowing_the_request_of_a_delegated_task_runs_the_task_that_waits_for_it(ctx, workspace):
+    from conftest import child_asks
+
+    from agent.kernel.tasks import create_task
+    from agent.kernel.types import Budget, TaskContract
+
+    parent = create_task(ctx.conn, ctx.log, TaskContract(goal="parent", artifact_scope=["work"]), Budget(usd=1, seconds=60)).id
+    child_asks(ctx, parent)
+    child = ctx.pending_approvals()[0]["task_id"]
+    ctx.config.autonomy.plan_required = False
+    ran = []
+
+    async def go():
+        app = BucephalusTUI(ctx, child)
+        async with app.run_test(size=(140, 44)) as pilot:
+            app._run = ran.append
+            assert await _until(pilot, lambda: app._asked)
+            app.action_allow()
+            assert app.task_id == parent, "the task that goes on is the one on screen"
+    asyncio.run(go())
+    assert child != parent and ran == [parent]
+
+
+def test_signing_while_sending_back_is_open_ends_the_sending_back(ctx, workspace):
+    async def go():
+        app = BucephalusTUI(ctx)
+        async with app.run_test(size=(140, 44)) as pilot:
+            app.query_one("#goal").value = "count the files"
+            await pilot.press("enter")
+            assert await _until(pilot, lambda: app.plan is not None)
+            app._run = lambda tid: None  # a run that has not ended yet
+            app.action_send_back()
+            app.action_sign()
+            first = app.task_id
+            app.query_one("#goal").value = "next thing"
+            app.query_one("#goal").focus()
+            await pilot.press("enter")
+            assert await _until(pilot, lambda: app.task_id != first and app.plan is not None), "it is a new request"
+    asyncio.run(go())

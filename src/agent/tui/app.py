@@ -22,6 +22,7 @@ from textual.widgets import (
 )
 
 from .. import stream as bus
+from ..kernel.asks import owner
 from ..shown import clean, short, visible
 from .model import ALERT_ROLE, RunState
 from .theme import banner_text, load, supports_glyphs
@@ -370,6 +371,8 @@ class BucephalusTUI(App):
             self.notify(str(e), severity="error")
             return
         self.plan = None
+        if self.mode == "sendback":
+            self._end_send_back()
         self.notify("Signed. It's running.")
         self._run(task.id)
 
@@ -422,8 +425,9 @@ class BucephalusTUI(App):
             self.attach(a["task_id"])
             return
         self.notify("Allowed once. It carries on." if approve else "Refused. It carries on without it.")
-        self.attach(a["task_id"])
-        self._resume(a["task_id"])
+        tid = owner(self.ctx.conn, a["task_id"])
+        self.attach(tid)
+        self._resume(tid)
 
     def _resume(self, tid: str) -> None:
         from ..kernel.tasks import load_task
