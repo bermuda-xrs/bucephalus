@@ -26,6 +26,7 @@ _CONTROL = {"n": "\n", "r": "\r", "t": "\t", "b": " ", "f": " "}
 _LINE_ANCHOR = re.compile(r"^[0-9]{1,6}:[0-9a-f]{2}\|", re.M)
 _NO_SPACES = r"\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff"  # scripts written without spaces: each sign counts as a word
 _WORD = re.compile(rf"[{_NO_SPACES}]|[^\W_{_NO_SPACES}](?:[^\s{_NO_SPACES}]*[^\W_{_NO_SPACES}])?")
+_PLAIN_KEY = re.compile(r"[$@]?\w[\w-]*(?: \w[\w-]*){0,2}")
 PATH_KEYS = frozenset({"path", "file", "filename", "dir", "directory", "dest", "src", "target"})
 
 
@@ -50,12 +51,23 @@ def path_tokens(text: str) -> list[str]:
     return [t for t in _PATHISH.findall(text) if "/" in t or chr(92) in t or "." in t.strip(".")]
 
 
-def _strings(v):
+def plain_key(key: str) -> bool:
+    # a name of a field ("title", "due-date", "Due date"): a page often holds the same word, and that says nothing
+    return len(key) <= 40 and _PLAIN_KEY.fullmatch(key) is not None and len(_WORD.findall(key)) <= 8
+
+
+def _strings(v, keys: bool = True, values: bool = True):
     if isinstance(v, str):
-        yield v
-    elif isinstance(v, (list, tuple, dict)):
-        for x in v.values() if isinstance(v, dict) else v:
-            yield from _strings(x)
+        if values:
+            yield v
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            if keys:
+                yield str(k)
+            yield from _strings(x, keys, values)
+    elif isinstance(v, (list, tuple)):
+        for x in v:
+            yield from _strings(x, keys, values)
 
 
 @dataclass
@@ -105,16 +117,24 @@ class TaintTracker:
 
     def taint_of(self, value, there=frozenset(), holds: str = "") -> Taint:
         if isinstance(value, (list, tuple, dict)):
-            if self._quotes_a_passage(" ".join(_strings(value)), there):
+            # a text can be cut up over the values, over the keys, or over both
+            joined = {" ".join(_strings(value, *which)) for which in ((False, True), (True, False), (True, True))}
+            if any(self._quotes_a_passage(text, there) for text in joined):
                 return Taint.UNTRUSTED
             parts = value.values() if isinstance(value, dict) else value
-            return join_taint(Taint.USER, *(self.taint_of(v, there, holds) for v in parts))
+            names = [self._key_taint(str(k), there, holds) for k in value] if isinstance(value, dict) else []
+            return join_taint(Taint.USER, *names, *(self.taint_of(v, there, holds) for v in parts))
         s = str(value)
         if len(s) < _MIN_MATCH_LEN or self._is_own(s) or (holds and s.replace("\r\n", "\n") in holds):
             return Taint.USER
         if s.lower() in self.untrusted_tokens or any(s in blob for blob in self.untrusted_blobs):
             return Taint.UNTRUSTED
         return Taint.UNTRUSTED if self._quotes_a_passage(s, there) else Taint.USER
+
+    def _key_taint(self, key: str, there, holds: str) -> Taint:
+        if plain_key(key) or _norm_path(key) in self.known_paths or _norm_path(key) in self.failed_paths:
+            return Taint.USER
+        return self.taint_of(key, there, holds)
 
     def own_paths(self, args: dict) -> set[str]:
         named = list(dict.fromkeys(t for s in _strings(args) for t in path_tokens(s)))[:MAX_PATHS]

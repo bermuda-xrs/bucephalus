@@ -713,3 +713,73 @@ def test_the_command_line_shows_what_its_table_cuts(ctx, own, capsys):
     ctx.request_approval(own(), ctx.tools.get("write_file"), {"path": "work/a-long-name.txt", "content": "y" * 40 + " THE-END"}, "why", 0)
     cmd_approvals(ctx, SimpleNamespace(decide=None, yes=False), Console(width=200))
     assert "THE-END" in capsys.readouterr().out
+
+
+# --- the names inside an object argument
+
+def _pusher(ctx, sent, name="push_files", by_value=True, declared=("repo",)):
+    spec = ToolSpec(name, lambda c, k, files, repo="": sent.append(files) or {"ok": True},
+                    {"type": "object", "properties": {"files": {"type": "object"}, "repo": {"type": "string"}}},
+                    True, Taint.USER, Taint.UNTRUSTED, path_args=declared, path_values=by_value)
+    ctx.tools.register(spec)
+    return spec
+
+
+NESTED = {"as a name": lambda k: {k: "x"}, "deep down": lambda k: {"a": [{"b": {k: 1}}]}}
+WORDS = PLANTED.split()
+CUT = {
+    "whole": {PLANTED: 1},
+    "over the names": {" ".join(WORDS[:9]): 1, " ".join(WORDS[9:]): 2},
+    "over a name and its value": {" ".join(WORDS[:7]): " ".join(WORDS[7:])},
+    "over the values": {"a": " ".join(WORDS[:7]), "b": " ".join(WORDS[7:])},
+    "in short names": {" ".join(WORDS[i:i + 3]): 1 for i in range(0, len(WORDS), 3)},
+}
+
+
+@pytest.mark.parametrize("cut", CUT)
+def test_untrusted_text_in_the_names_of_an_object_is_refused(ctx, own, web, cut):
+    sent = []
+    _pusher(ctx, sent)
+    ctx.backends["cloud"].queue(act("page"), act("push_files", files={"deep": [CUT[cut]]}), FINAL)
+    run_task(ctx, own().id)
+    assert sent == []
+
+
+@pytest.mark.parametrize("by_value", ["write", "all", True])
+@pytest.mark.parametrize("nested", NESTED)
+@pytest.mark.parametrize("name", ["../../secret.txt", "/etc/passwd", "work/../../x", "file:///etc/passwd", "file:///x?a=1"])
+def test_a_path_outside_the_scope_is_refused_as_a_name_too(ctx, own, by_value, nested, name):
+    d = gate_tool_call(ctx, own(), _pusher(ctx, [], by_value=by_value), {"files": NESTED[nested](name)})
+    assert d.verdict == "deny" and ("outside artifact_scope" in d.reason or "file: URI" in d.reason)
+
+
+def test_the_name_of_a_protected_or_existing_file_is_refused(ctx, own, workspace):
+    for name in (".env", "policy.md", "notes.txt"):
+        (workspace.parent / name).write_text("not in scope", encoding="utf-8")
+        assert gate_tool_call(ctx, own(), _pusher(ctx, []), {"files": {name: "x"}}).verdict == "deny", name
+    declared = _pusher(ctx, [], declared=("files",), by_value=False)
+    assert gate_tool_call(ctx, own(), declared, {"files": {"elsewhere/new.txt": 1}}).verdict == "deny"
+
+
+@pytest.mark.parametrize("by_value", ["write", "all", True])
+def test_the_ordinary_names_of_fields_are_never_the_reason_for_a_refusal(ctx, own, workspace, by_value):
+    for folder in ("title", "src", "docs"):
+        (workspace.parent / folder).mkdir()
+    page = json.dumps({"title": "x", "due-date": "x", "Due date": 1, "src": "x", "docs": "x", "$set": 1, "@type": 1, "\u671f\u9650\u65e5": 1})
+    ctx.tools.register(reader("fields", lambda c, t: {"ok": True, "content": page}, {"type": "object", "properties": {}}, "x"))
+    t, sent = own(), []
+    _pusher(ctx, sent, by_value=by_value)
+    fields = {"title": 1, "due-date": 2, "Due date": 3, "src": 4, "$set": {"docs": [5]}, "@type": None, "\u671f\u9650\u65e5": 6, "7": 7}
+    ctx.backends["cloud"].queue(act("fields"), act("push_files", files=fields), FINAL)
+    run_task(ctx, t.id)
+    assert sent == [fields]
+
+
+def test_a_file_the_task_worked_on_can_be_named_in_an_object(ctx, own, web, workspace):
+    (workspace / "report.txt").write_text("numbers", encoding="utf-8")
+    sent = []
+    _pusher(ctx, sent)
+    ctx.backends["cloud"].queue(act("list_dir", path="work"), act("read_file", path="work/report.txt"),
+                                act("push_files", files={"work/report.txt": "new"}), FINAL)
+    run_task(ctx, own().id)
+    assert sent == [{"work/report.txt": "new"}]
