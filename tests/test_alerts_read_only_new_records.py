@@ -99,3 +99,24 @@ def test_a_long_history_is_read_again_less_often(ctx, task, monkeypatch):
     began = time.monotonic()
     panels.integrity_findings(ctx)
     assert ctx._integrity_sweep[2] - began >= 0.18 / panels.SWEEP_SHARE  # a sleep can end a little early on Windows
+
+
+def test_a_database_from_before_the_counter_counts_once_it_is_upgraded(tmp_path):
+    from agent.kernel.db import open_db
+    from agent.kernel.events import EventLog
+
+    old = open_db(tmp_path / "old.db")
+    old.execute("INSERT INTO tasks(id, contract_json, status, budget_json, created_at, updated_at) VALUES ('t','{}','done','{}',0,0)")
+    for n in range(3):
+        EventLog(old).append("t", "model.called", {"n": n})
+    for (name,) in old.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_event_%'").fetchall():
+        old.execute(f"DROP TRIGGER {name}")
+    old.execute("DROP TABLE event_edits")
+    old.close()
+    new = open_db(tmp_path / "old.db")
+    assert EventLog(new).verify("t")[0]
+    for n, change in enumerate(("UPDATE events SET payload_json='{}' WHERE seq=0", "DELETE FROM events WHERE seq=1",
+                                f"REPLACE INTO events({COLUMNS}) SELECT {SWAPPED} WHERE seq=2"), 1):
+        new.execute(change)
+        assert new.execute("SELECT n FROM event_edits").fetchone() == (n,), change
+    new.close()
