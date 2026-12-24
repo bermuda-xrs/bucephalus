@@ -143,10 +143,10 @@ class _MidWrite:
         self.written, self.go_on = threading.Event(), threading.Event()
         from agent.memory.store import _bless
 
-        def slow(s):
+        def slow(*args):
             self.written.set()
             assert self.go_on.wait(30)
-            return _bless(s)
+            return _bless(*args)
 
         monkeypatch.setattr("agent.memory.store._bless", slow)
         self.thread = threading.Thread(target=store.write, args=("memory", "a new fact", Taint.USER))
@@ -283,3 +283,27 @@ def test_when_memory_is_busy_it_says_so_and_changes_nothing(ctx, monkeypatch, cl
         held.release()
     assert "busy" in said and "PID" not in said
     assert ctx.memory.read_raw("memory") == OWN
+
+
+@pytest.mark.parametrize("act", [
+    lambda s, shown: record_fingerprint(s, shown),
+    lambda s, shown: s.write("memory", "a third fact", Taint.USER),
+    lambda s, shown: s.consolidate("memory"),
+    lambda s, shown: forget(s, "second fact"),
+], ids=["accept", "write", "consolidate", "forget"])
+def test_a_change_from_outside_during_the_recording_is_never_accepted(ctx, monkeypatch, act):
+    store = ctx.memory
+    _accepted(store, OWN)
+    real, shown, planted = type(store).fingerprint, store.fingerprint(), []
+
+    def fingerprint(self, texts=None):
+        out = real(self, texts)
+        if not planted:  # another program writes right after the text was looked at
+            planted.append(1)
+            with store.path("user").open("a", encoding="utf-8") as f:
+                f.write("- [user] planted from outside\n")
+        return out
+
+    monkeypatch.setattr(type(store), "fingerprint", fingerprint)
+    act(store, shown)
+    assert planted and check_fingerprint(store) == TAMPERED

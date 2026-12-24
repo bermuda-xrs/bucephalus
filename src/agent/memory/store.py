@@ -82,13 +82,14 @@ class MemoryStore:
     @contextmanager
     def _changing(self):
         with self.lock():
-            if check_fingerprint(self) != INTACT:
+            texts = self.texts()  # read once: what is checked, changed and recorded is the same text
+            if check_fingerprint(self, texts) != INTACT:
                 raise MemoryChangedOutside(
                     "persistent memory was changed outside Bucephalus and nobody has accepted the change, so nothing "
                     "was written. A person must read it with `bucephalus memory`, then accept it with "
                     "`bucephalus memory --accept` or on the console's Memory page.")
-            yield
-            _bless(self)
+            yield texts
+            _bless(self, texts)
 
     def write(self, tier: str, text: str, taint: Taint) -> dict:
         text = " ".join((text or "").split())
@@ -107,11 +108,12 @@ class MemoryStore:
                 f"a single entry of {len(entry.render())} chars cannot fit "
                 f"the {tier} cap of {self.cap(tier)}")
 
-        with self._changing():
-            before = self.read_raw(tier)
+        with self._changing() as texts:
+            before = texts[tier]
             gap = "\n" if before and not before.endswith("\n") else ""
             after, dropped = self._consolidate(tier, f"{before}{gap}{entry.render()}\n", keep=text)
             self.path(tier).write_text(after, encoding="utf-8")
+            texts[tier] = after
         return {
             "tier": tier,
             "stored": entry.render(),
@@ -122,10 +124,11 @@ class MemoryStore:
         }
 
     def consolidate(self, tier: str) -> dict:
-        with self._changing():
-            before = self.read_raw(tier)
+        with self._changing() as texts:
+            before = texts[tier]
             after, dropped = self._consolidate(tier, before)
             self.path(tier).write_text(after, encoding="utf-8")
+            texts[tier] = after
         return {"tier": tier, "before": len(parse_entries(before)), "after": len(parse_entries(after)),
                 "dropped": [d.render() for d in dropped],
                 "chars": len(after), "cap": self.cap(tier)}
@@ -185,32 +188,35 @@ def forget(store: MemoryStore, text: str) -> list[str]:
     needle = text.lower()
     removed = []
     with store.lock():
-        accepted = check_fingerprint(store) == INTACT
+        texts = store.texts()
+        accepted = check_fingerprint(store, texts) == INTACT
         for tier in sorted(store.FILES):
             kept, gone = [], []
-            for line in store.read_raw(tier).splitlines(keepends=True):
+            for line in texts[tier].splitlines(keepends=True):
                 hit = [e for e in parse_entries(line) if needle in e.text.lower()]
                 gone += hit
                 if not hit:
                     kept.append(line)
             if gone:
-                store.path(tier).write_text("".join(kept), encoding="utf-8")
+                texts[tier] = "".join(kept)
+                store.path(tier).write_text(texts[tier], encoding="utf-8")
                 removed += [f"{tier}: {e.text}" for e in gone]
-        if removed and (accepted or not any(store.read_raw(t).strip() for t in store.FILES)):
-            _bless(store)
+        if removed and (accepted or not any(t.strip() for t in texts.values())):
+            _bless(store, texts)
     return removed
 
 
 def record_fingerprint(store: MemoryStore, shown: str | None = None) -> str:
     # shown is the fingerprint, or its first 16 characters or more, of what a person was looking at when they accepted
     with store.lock():
-        if shown is not None and not (len(shown) >= 16 and store.fingerprint().startswith(shown)):
+        texts = store.texts()
+        if shown is not None and not (len(shown) >= 16 and store.fingerprint(texts).startswith(shown)):
             raise MemoryChangedOutside("Memory changed since it was shown, so nothing was accepted. Read it again, then accept it.")
-        return _bless(store)
+        return _bless(store, texts)
 
 
-def _bless(store: MemoryStore) -> str:
-    fp = store.fingerprint()
+def _bless(store: MemoryStore, texts: dict[str, str]) -> str:
+    fp = store.fingerprint(texts)
     (store.root / BLESSED_FILE).write_text(fp, encoding="utf-8")
     return fp
 
