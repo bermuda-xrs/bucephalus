@@ -40,6 +40,21 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS idx_events_task ON events(task_id, seq);
 CREATE INDEX IF NOT EXISTS idx_events_type ON events(task_id, type);
 
+-- Records are only added. This counts every change or removal of one, by any program, so that the console reads all of
+-- them again at its next check instead of only the new ones.
+CREATE TABLE IF NOT EXISTS event_edits (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    n  INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS trg_event_edited AFTER UPDATE ON events
+BEGIN
+    INSERT INTO event_edits(id, n) VALUES (1, 1) ON CONFLICT(id) DO UPDATE SET n = n + 1;
+END;
+CREATE TRIGGER IF NOT EXISTS trg_event_removed AFTER DELETE ON events
+BEGIN
+    INSERT INTO event_edits(id, n) VALUES (1, 1) ON CONFLICT(id) DO UPDATE SET n = n + 1;
+END;
+
 CREATE TABLE IF NOT EXISTS artifacts (
     id           TEXT PRIMARY KEY,
     task_id      TEXT NOT NULL REFERENCES tasks(id),

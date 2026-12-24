@@ -11,7 +11,8 @@
   leaves the old database as it was (Z26). The same step puts tasks from before the search index into it (D16).
 - **A start no longer reads the whole search table** (50,500 rows: about 80 ms before, 1 ms now) (D7).
 - **The console checks only new records during a run** (100,000 records: about 970 ms per check before, 50 ms now). It
-  reads everything again every 30 seconds, less often when that takes long, and each time you open Integrity (D8).
+  reads everything again when an old record was changed or removed, every 30 seconds (less often when that takes long),
+  and each time you open Integrity (D8).
 - **Deleting a conversation** also deletes the cached summaries of its tool results, its notices, its boards, and copies
   of its text that the database had kept in unused space. Read-only checkpoint files on Windows go too. What could not be
   deleted at that moment is deleted at the next start, and the console says so. The question before a delete and the

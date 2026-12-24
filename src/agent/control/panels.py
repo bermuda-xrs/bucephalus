@@ -72,13 +72,15 @@ def integrity_findings(ctx, again: bool = False) -> list[dict]:
         anchor_id = None
     key = (ctx.conn.execute("PRAGMA data_version").fetchone()[0],
            ctx.conn.total_changes, anchor_id)
+    # a record that was changed or removed, or a trigger that was taken away, calls for a full reading at once
+    edits = (ctx.conn.execute("SELECT n FROM event_edits").fetchone(), ctx.conn.execute("PRAGMA schema_version").fetchone()[0])
     cached = getattr(ctx, "_integrity_sweep", None)
     now = time.monotonic()
-    if again or cached is None or now >= cached[2]:
+    if again or cached is None or now >= cached[2] or edits != cached[4]:
         seen = {}
         findings = verify_all(ctx.conn, ctx.log, ctx.anchor, seen=seen)
         due = time.monotonic() + max(SWEEP_MAX_AGE_S, (time.monotonic() - now) / SWEEP_SHARE)
-        cached = ctx._integrity_sweep = (key, findings, due, seen)
+        cached = ctx._integrity_sweep = (key, findings, due, seen, edits)
     elif cached[0] != key:  # between two full readings, only the records that are new
         cached = ctx._integrity_sweep = (key, verify_all(ctx.conn, ctx.log, ctx.anchor, seen=cached[3]), *cached[2:])
     mem = verify_memory(ctx.memory) if ctx.memory is not None else None

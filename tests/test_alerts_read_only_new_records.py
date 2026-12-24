@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import time
 
 import pytest
@@ -45,12 +46,28 @@ def test_a_record_removed_from_the_end_is_found_at_the_next_poll(ctx, task, chec
     assert "GONE" in critical(panels.integrity_findings(ctx))[0]["detail"]
 
 
-def test_a_change_in_an_older_record_is_found_by_the_full_reading_and_by_the_integrity_page(ctx, task, checked, monkeypatch):
-    ctx.conn.execute("UPDATE events SET payload_json='{}' WHERE task_id=? AND seq=5", (task.id,))
+OLDER = "WHERE task_id=? AND seq=5"
+
+
+@pytest.mark.parametrize("how", ["UPDATE events SET payload_json='{}' " + OLDER, "DELETE FROM events " + OLDER])
+@pytest.mark.parametrize("own", [True, False])
+def test_a_change_in_an_older_record_is_found_at_the_next_poll(ctx, task, checked, how, own):
+    conn = ctx.conn if own else sqlite3.connect(ctx.config.resolve_state(ctx.config.db_path), isolation_level=None)
+    conn.execute(how, (task.id,))
+    assert "chain break" in critical(panels.integrity_findings(ctx))[0]["detail"]
+
+
+def test_a_change_made_after_the_counter_was_taken_away_is_found_too(ctx, task, checked):
+    ctx.conn.execute("DROP TRIGGER trg_event_edited")
+    ctx.conn.execute("UPDATE events SET payload_json='{}' " + OLDER, (task.id,))
+    assert "chain break" in critical(panels.integrity_findings(ctx))[0]["detail"]
+
+
+def test_a_change_that_hides_from_the_counter_is_found_by_the_integrity_page_and_the_next_full_reading(ctx, task, checked, monkeypatch):
+    ctx.conn.execute("UPDATE events SET payload_json='{}' " + OLDER, (task.id,))
+    ctx.conn.execute("DELETE FROM event_edits")
     assert critical(panels.integrity(ctx)["findings"])
-    ctx._integrity_sweep = None
-    monkeypatch.setattr(panels, "SWEEP_MAX_AGE_S", 0.0)
-    monkeypatch.setattr(panels, "SWEEP_SHARE", 1e9)
+    ctx._integrity_sweep = (*ctx._integrity_sweep[:1], [], 0.0, *ctx._integrity_sweep[3:])
     assert critical(panels.integrity_findings(ctx))
 
 

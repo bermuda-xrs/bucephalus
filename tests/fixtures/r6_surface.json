@@ -608,15 +608,15 @@
        "--accept"
       ],
       "dest": "accept",
-      "nargs": 0,
+      "nargs": "?",
       "const": true,
-      "default": false,
+      "default": null,
       "type": null,
       "choices": null,
       "required": false,
-      "help": "bless the files as they are now (after a hand edit)",
-      "metavar": null,
-      "kind": "_StoreTrueAction"
+      "help": "bless the files after a hand edit; with the fingerprint that `memory` prints, only if they are still what it showed",
+      "metavar": "FINGERPRINT",
+      "kind": "_StoreAction"
      }
     ],
     "commands": {}

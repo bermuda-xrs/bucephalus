@@ -151,9 +151,9 @@ def reopen(conn: sqlite3.Connection, log: EventLog, task: Task, note: str, budge
     with transaction(conn) as w:
         w.execute("UPDATE tasks SET contract_json=?, budget_json=? WHERE id=?",
                   (task.contract.model_dump_json(), budget.model_dump_json(), task.id))
-        inner = EventLog(w)
-        inner.append(task.id, "task.reopened", {"note": note, "budget": json.loads(budget.model_dump_json())})
-        set_status(w, inner, task, TaskStatus.PENDING, "reopened")
+        new_log = EventLog(w)
+        new_log.append(task.id, "task.reopened", {"note": note, "budget": json.loads(budget.model_dump_json())})
+        set_status(w, new_log, task, TaskStatus.PENDING, "reopened")
     return task
 
 
@@ -167,11 +167,11 @@ def superseded(conn: sqlite3.Connection, task_id: str) -> bool:
 
 def steer(conn: sqlite3.Connection, log: EventLog, task_id: str, correction: str) -> Task:
     with transaction(conn) as w:
-        inner = EventLog(w)
+        new_log = EventLog(w)
         parent = load_task(w, task_id)
-        inner.append(task_id, "human.steered", {"correction": correction})
+        new_log.append(task_id, "human.steered", {"correction": correction})
         contract = parent.contract.model_copy(update={"goal": parent.contract.goal + f"\n\n[steered] {correction}"})
-        child = create_task(w, inner, contract, parent.budget.model_copy(), parent_id=task_id)
+        child = create_task(w, new_log, contract, parent.budget.model_copy(), parent_id=task_id)
         if parent.status in OPEN:
-            set_status(w, inner, parent, TaskStatus.PAUSED, SUPERSEDED)
+            set_status(w, new_log, parent, TaskStatus.PAUSED, SUPERSEDED)
     return child
