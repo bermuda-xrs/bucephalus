@@ -162,11 +162,15 @@ def test_catastrophic_regression_is_a_veto(ctx, workspace):
     assert vetoed.verdict == "reject" and "catastrophic" in vetoed.reason
 
 
-def test_decay_demotes_unused_skills(ctx):
+def test_decay_demotes_unused_skills(ctx, monkeypatch):
+    from agent.skills import store
     from agent.skills.gate import decay_pass
 
     sid = ctx.skills.store("stale", GOOD_SKILL, {"applies_when": "x"}, {})
+    now = store.time.time()
+    monkeypatch.setattr(store.time, "time", lambda: now - 31 * 86400)
     ctx.skills.set_status(sid, "promoted")
+    monkeypatch.undo()
     actions = decay_pass(ctx)
     assert any(a["action"] == "demoted" and a["why"] == "unused" for a in actions)
     assert ctx.skills.load(sid, verify=False)["status"] == "demoted"

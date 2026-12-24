@@ -80,8 +80,8 @@ def _retargeted(view: dict, base: str | None) -> str | None:
 def open_steps(ctx) -> list[str]:
     # pushed, and nobody has merged it, asked about it or found it closed since
     out = []
-    for (tid,) in ctx.conn.execute("SELECT id FROM tasks WHERE origin=? AND EXISTS (SELECT 1 FROM events e WHERE e.task_id=tasks.id "
-                                   "AND e.type IN ('pr.opened', 'pr.pushed')) ORDER BY created_at, id", (GITHUB,)).fetchall():
+    for (tid,) in ctx.log.select("DISTINCT task_id", "WHERE type IN ('pr.opened', 'pr.pushed') AND task_id IN "
+                                 "(SELECT id FROM tasks WHERE origin=?) ORDER BY task_id", (GITHUB,)):
         seq = ctx.log.last(tid, "pr.opened", "pr.pushed")["seq"]
         if not (round_open(ctx.log, tid) or ctx.log.has(tid, "pr.merged", "pr.merge_asked", since=seq)
                 or ctx.log.has(tid, "approval.asked", since=seq, match={"tool": "pr_merge"})

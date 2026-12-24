@@ -7,12 +7,12 @@ import time
 from concurrent.futures import Future, wait
 from email.utils import parsedate_to_datetime
 
-from ..channel.telegram import ITS_OWN_TASK
 from ..gitmode import GitModeError
 from ..security.origin import GITHUB
 from ..kernel.asks import answers, ask, consume, to_resume, unusable
 from ..security.capabilities import render_preview
 from .app import AppSetupError
+from ..kernel.events import NOT_A_PART
 from ..kernel.receipts import WAIT_S, execute_once, idempotency_key
 from ..kernel.integrity import IntegrityError
 from ..kernel.types import TaskStatus
@@ -201,7 +201,7 @@ def _to_run(ctx, hurry: bool) -> list[str]:
     out, limit = to_resume(ctx.conn, GITHUB), ctx.config.limits.max_retries
     # one that is "running" was left by a program that ended; if a program still runs it, the run lock refuses
     for tid, status in ctx.conn.execute("SELECT id, status FROM tasks WHERE origin=? AND (status IN ('pending', 'failed') "
-                                        f"OR status='running' AND {ITS_OWN_TASK}) ORDER BY created_at, id", (GITHUB,)).fetchall():
+                                        f"OR status='running' AND {NOT_A_PART}) ORDER BY created_at, id", (GITHUB,)).fetchall():
         if status == "failed":
             failed = repair.awaiting_retry(ctx.log, tid)
             n = len(ctx.log.events(tid, "retry.started", match={"what": "The task"})) + 1 if failed else 0

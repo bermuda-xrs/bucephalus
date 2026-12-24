@@ -14,7 +14,7 @@ from .. import keystore, retries
 from ..execute.loop import run_task
 from ..kernel.asks import answers, owner, to_resume
 from ..kernel.db import chain_lock, transaction
-from ..kernel.events import EventLog, sha256_hex
+from ..kernel.events import NOT_A_PART, EventLog, sha256_hex
 from ..kernel.tasks import create_task, load_task, set_status
 from ..kernel.types import Budget, TaskContract, TaskStatus
 from ..runlock import RunLockBusy
@@ -37,10 +37,6 @@ QUIET_S = 5 * 86400.0
 REFUSED = f"{TELEGRAM}:refused"
 
 OWED = f"{TELEGRAM}:owed"
-
-# a delegated part goes on with the task that gave it away, never by itself
-ITS_OWN_TASK = ("NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id=tasks.parent_id AND e.type='delegation.opened' "
-                "AND json_extract(e.payload_json, '$.child_task_id')=tasks.id)")
 
 
 class Transport(Protocol):
@@ -308,7 +304,7 @@ class TelegramBot:
 
     def _waiting(self) -> list[str]:
         rows = self.ctx.conn.execute(
-            f"SELECT id FROM tasks WHERE origin=? AND status IN ('pending', 'running') AND {ITS_OWN_TASK} "
+            f"SELECT id FROM tasks WHERE origin=? AND status IN ('pending', 'running') AND {NOT_A_PART} "
             "ORDER BY created_at, rowid", (TELEGRAM,)).fetchall()
         return [r[0] for r in rows]
 
@@ -331,7 +327,7 @@ class TelegramBot:
             "SELECT t.id FROM webhook_deliveries d JOIN tasks t ON t.id=d.delivery_id WHERE d.hook=? "
             "AND t.status IN ('done', 'failed', 'halted') ORDER BY d.created_at, d.rowid", (OWED,)).fetchall()]
 
-    def _tell_owed(self, task_id: str) -> None:
+    def _tell_owed(self, task_id: str, note: str = "") -> None:
         if task_id not in self._owed():
             return
         row = self.ctx.conn.execute(
@@ -339,7 +335,7 @@ class TelegramBot:
             "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
         last = self.ctx.log.last(task_id, "task.status_changed")
         status = last and last["payload"].get("reason") or load_task(self.ctx.conn, task_id).status.value
-        self._tell_result(task_id, f"{task_id} {status}\n\n{row[0] if row else ''}")
+        self._tell_result(task_id, f"{task_id} {status}\n\n{note}{row[0] if row else ''}")
 
     def _due(self, task_id: str) -> bool:
         # asked under the run lock: another program may have ended the task since it was listed
@@ -422,7 +418,8 @@ class TelegramBot:
                 self._tell_result(task_id, f"{task_id} failed: {why}")
             return {"action": "failed", "error": why}
         if result.status == "not_due":
-            self._tell_owed(task_id)
+            self._owe(task_id)
+            self._tell_owed(task_id, "It was finished outside this chat.\n\n")
             return {"action": "not_due"}
         if result.status == "paused" and result.approval_id:
             self._ask(task_id, result.approval_id)
