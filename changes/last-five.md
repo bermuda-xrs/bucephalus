@@ -10,3 +10,5 @@
 - Cached tokens count at the input price unless the config gives `cache_read_per_mtok`. They counted as free when only the
   input and output price were set, so a run could pass its budget.
 - The console says why a task failed, and the foot of its sidebar is no longer cut off.
+- The time that the computer sleeps no longer counts against a task's time budget. Closing the laptop during a task could
+  end it as out of budget.

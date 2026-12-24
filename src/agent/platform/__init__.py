@@ -36,6 +36,7 @@ INTERFACE = {
     "background_popen_flags": "Popen keyword arguments for a helper server that runs with no window",
     "spawn_tree": "start argv so that the returned closer kills it and every descendant (a job object on "
                   "Windows, a new session on POSIX); returns (proc, closer)",
+    "awake_seconds": "seconds on a clock that stands still while the machine sleeps",
     "hold_awake": "keep the machine from sleeping while on is True, from the calling thread; no-op where not needed",
     "wsl_exe": "the path of wsl.exe, which runs throwaway WSL2 distros, or None where there is none",
 }
