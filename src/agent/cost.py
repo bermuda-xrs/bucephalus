@@ -51,7 +51,9 @@ OWN = {"input_cost_per_mtok", "output_cost_per_mtok", "cache_read_per_mtok", "ca
 
 def price(cfg) -> Price:
     if cfg.model_fields_set & OWN:
-        return Price(cfg.input_cost_per_mtok, cfg.output_cost_per_mtok, cfg.cache_read_per_mtok, cfg.cache_write_per_mtok)
+        i, stated = cfg.input_cost_per_mtok, cfg.model_fields_set
+        return Price(i, cfg.output_cost_per_mtok, cfg.cache_read_per_mtok if "cache_read_per_mtok" in stated else i,
+                     cfg.cache_write_per_mtok if "cache_write_per_mtok" in stated else i * 1.25)
     listed = price_of(cfg.model)
     return _highest(PRICES) if listed == Price() and cfg.bills_per_token else listed
 
@@ -140,7 +142,7 @@ def _tell_estimated(ctx, task_id: str) -> None:
     ctx.log.append(task_id, "budget.warning", {"estimated": row[0], "model": plain(row[1], 80)})
     notice(ctx, task_id, "price", {"text": (
         f"{plain(row[1], 80)} has no known price, so its cost is an estimate at the highest known price. "
-        f"Set input_cost_per_mtok and output_cost_per_mtok on the backend {row[0]} to use the real price (0 if it is free)")})
+        f"Set input_cost_per_mtok and output_cost_per_mtok on the backend {row[0]} to use the real price (0 if it is free), and cache_read_per_mtok if cached tokens cost less")})
 
 
 def check_after(ctx, task_id: str) -> None:

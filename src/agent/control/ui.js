@@ -537,7 +537,7 @@ function runCard(it) {
         aria-controls="ch-${esc(it.task_id)}" aria-expanded="${!!S.changes && S.changes.task === it.task_id}">Changes</button></div>
       <div class="changes" id="ch-${esc(it.task_id)}" ${S.changes && S.changes.task === it.task_id ? "" : "hidden"}>${S.changes && S.changes.task === it.task_id ? changesBody() : ""}</div>
       <div class="rewind" id="rw-${esc(it.task_id)}" ${S.rewind && S.rewind.task === it.task_id ? "" : "hidden"}>${S.rewind && S.rewind.task === it.task_id ? rewindBody() : ""}</div>` : ""}
-    ${!live && !it.answer && TERMINAL(it.status) ? `<p class="note">It finished without an answer.</p>` : ""}
+    ${!live && !it.answer && TERMINAL(it.status) ? `<p class="note">${it.why ? `It stopped: ${esc(it.why)}` : "It finished without an answer."}</p>` : ""}
   </section>
   ${it.answer ? answerCard(it) : ""}`;
 }
@@ -793,7 +793,7 @@ async function looseItem(taskId) {
   try { const p = await api(`/tasks/${taskId}/plan`); plan = {plan_id: p.plan_id, status: p.status, body: p.plan}; }
   catch (e) { if (e.status !== 404) toast(e.message, true); }
   return {task_id: taskId, goal: t.goal, scope: t.scope, status: t.status, created_at: t.created_at,
-          budget: t.budget, spent_usd: t.spent_usd, task_usd: t.task_usd, plan, approvals: gates.pending, answer: t.answer_shown, who: t.who, pr: t.pr, retries: t.retries};
+          budget: t.budget, spent_usd: t.spent_usd, task_usd: t.task_usd, plan, approvals: gates.pending, answer: t.answer_shown, who: t.who, why: t.why, pr: t.pr, retries: t.retries};
 }
 async function openTaskAlone(taskId) {
   const nav = ++S.nav;

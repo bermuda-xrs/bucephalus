@@ -1154,3 +1154,21 @@ def test_a_task_shows_what_the_monitor_found(console, ctx, loose):
         "Serious: It asked for a folder outside its scope.", "Not checked: the monitor's reply could not be read",
         "For your information: It read <b>one</b> file twice."]
     assert "Not this task" not in console.text()
+
+
+@pytest.mark.parametrize("width", [1000, 1211, 1600])
+def test_the_foot_of_the_sidebar_is_not_cut_off(console, width):
+    console.page.set_viewport_size({"width": width, "height": 900})
+    console.open()
+    past = console.page.evaluate("""() => { const edge = document.querySelector('.side').getBoundingClientRect().right;
+        return [...document.querySelectorAll('.side-foot summary, .side-foot .row button')].filter(b => b.getBoundingClientRect().right > edge)
+            .map(b => b.textContent.trim()); }""")
+    assert past == []
+
+
+def test_a_failed_task_says_why(console, ctx):
+    cid, tid = console.conversation("this one fails", run=False)
+    console.set(tid, "failed", "the model stopped answering")
+    console.open(task=tid)
+    console.shows("the model stopped answering")
+

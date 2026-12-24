@@ -173,3 +173,16 @@ def test_two_board_children_together_cannot_spend_past_the_run_cap(ctx, workspac
     for c in children:
         run_task(ctx, c.id)
     assert run_ledger(ctx.conn, root.id)["api_usd"] <= cap + each
+
+
+@pytest.mark.parametrize("own, want", [
+    ({"input_cost_per_mtok": 2.0, "output_cost_per_mtok": 8.0}, 2.0 + 2.5),
+    ({"input_cost_per_mtok": 2.0, "output_cost_per_mtok": 8.0, "cache_read_per_mtok": 0.2, "cache_write_per_mtok": 0.0}, 0.2),
+    ({"input_cost_per_mtok": 0.0, "output_cost_per_mtok": 0.0}, 0.0)])
+def test_cached_tokens_are_never_free_by_accident(own, want):
+    from agent.config import BackendConfig
+    from agent.cost import price
+    from agent.models.base import TokenUsage
+
+    used = TokenUsage(input_tokens=0, output_tokens=0, cache_read_tokens=1_000_000, cache_write_tokens=1_000_000)
+    assert price(BackendConfig(kind="openai", model="x-1", **own)).of(used) == pytest.approx(want)

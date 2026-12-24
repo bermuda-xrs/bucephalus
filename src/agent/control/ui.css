@@ -119,7 +119,7 @@ code, pre, kbd, .mono { font-family: var(--mono); font-size: 12.5px; }
 .brand::before { content: "BVCEPHALVS"; font: 400 14px/1 var(--display); letter-spacing: .42em; color: var(--text);
                  margin-right: -.42em; }
 .side-foot { flex: none; border-top: 1px solid var(--line); padding-top: 6px; display: flex; flex-direction: column; gap: 4px; }
-.pages { display: flex; gap: 2px; position: relative; }
+.pages { display: flex; flex-wrap: wrap; gap: 2px; position: relative; }
 .pages summary { list-style: none; cursor: pointer; color: var(--dim); padding: 4px 6px; }
 .pages summary::-webkit-details-marker { display: none; }
 .pages summary:hover, .pages details[open] summary { color: var(--text); }
@@ -128,7 +128,7 @@ code, pre, kbd, .mono { font-family: var(--mono); font-size: 12.5px; }
 .page-menu button { text-align: left; background: none; border: 0; color: var(--dim); cursor: pointer; padding: 6px 10px; }
 .page-menu button:hover, .page-menu button[aria-current="true"] { color: var(--text); background: var(--g-raised); }
 .health { margin: 0 6px; color: var(--dim); font: 11.5px/1.4 var(--mono); }
-.side-foot .row { flex-wrap: nowrap; gap: 0; white-space: nowrap; }
+.side-foot .row { flex-wrap: wrap; gap: 0; white-space: nowrap; }
 .page-menu, .more-menu { --glass: 94%; }
 .side .group { font-size: 11px; color: var(--dim); margin: 10px 8px 2px; font-weight: 400; }
 .earlier { margin: 0 0 10px; }

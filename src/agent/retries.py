@@ -5,6 +5,7 @@ import uuid
 from dataclasses import dataclass
 
 from .kernel.types import Taint, TaskStatus
+from .shown import clean
 from .ledger.entries import LedgerEntry
 
 WHY = {
@@ -61,6 +62,11 @@ def tell(ctx, task_id: str, what: str, n: int, why: str, stopped: bool = False) 
 
 def shown(ctx, task_id: str) -> list[str]:
     return [e["payload"]["text"] for e in ctx.log.events(task_id, "retry.started", "retry.stopped")]
+
+
+def why_ended(ctx, task) -> str:
+    last = ctx.log.last(task.id, "task.status_changed") if task.status in (TaskStatus.FAILED, TaskStatus.HALTED) else None
+    return clean(last["payload"].get("reason") or "") if last else ""
 
 
 def recent(ctx, since: float) -> list[dict]:

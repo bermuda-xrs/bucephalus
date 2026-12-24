@@ -52,7 +52,8 @@ no subscription login and none is planned; it is an API key or nothing.
 - **API key** (prepaid credits, billed apart from any subscription): the existing OpenAI-compatible backend,
   `{kind: openai, model: grok-4.6, base_url: "https://api.grok.com/v1", api_key_env: XAI_API_KEY}` with a key from
   console.x.ai. Add `input_cost_per_mtok` and `output_cost_per_mtok`: without them its calls are charged at the
-  highest known price, as an estimate, so that the budget still stops it.
+  highest known price, as an estimate, so that the budget still stops it. Cached tokens count at the input price unless
+  `cache_read_per_mtok` says otherwise.
 
 ## Running it
 

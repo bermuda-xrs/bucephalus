@@ -176,6 +176,7 @@ def thread(ctx, cid: str) -> dict:
             "approvals": ctx.pending_approvals(tid),
             "answer": shown_answer(answer[0]) if answer else None,
             "who": who(ctx, load_task(ctx.conn, tid)),
+            "why": retries.why_ended(ctx, load_task(ctx.conn, tid)),
             "pr": pr_state(ctx.conn, tid).view(),
             "retries": retries.shown(ctx, tid),
         })
