@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 from math import comb
 
+from ..kernel.db import transaction
 from ..kernel.types import Budget, GateDecision, TaskContract
 from ..workspace import reset_workspace
 
@@ -27,9 +28,19 @@ class TaskSpec:
     catastrophic: bool = False
     fixtures: dict = field(default_factory=dict)
     grader_dir: str | None = None
+    budget_usd: float | None = None
+    budget_seconds: int | None = None
 
 
 class ContaminationError(RuntimeError):
+    ...
+
+
+class TrialSetFixed(RuntimeError):
+    ...
+
+
+class TrialNotRun(RuntimeError):
     ...
 
 
@@ -59,8 +70,42 @@ def check_contamination(ctx, skill_id: str, task_key: str) -> None:
         )
 
 
+def _trial_set(conn, skill_id: str) -> dict[str, bool] | None:
+    row = conn.execute("SELECT trial_set_json FROM skills WHERE id=?", (skill_id,)).fetchone()
+    return json.loads(row[0]) if row and row[0] else None
+
+
+def _marked_in_suites(conn) -> set[str]:
+    return {r[0] for r in conn.execute("SELECT task_key FROM suite_tasks WHERE catastrophic=1")}
+
+
+def _refuse_new_tasks(skill_id: str, held: dict[str, bool] | None, keys: set[str]) -> None:
+    if held is not None and (extra := sorted(keys - held.keys())):
+        raise TrialSetFixed(
+            f"the trials of skill {skill_id[:12]} are fixed to the {len(held)} tasks of its first run; "
+            f"{len(extra)} other task(s) cannot be added: {', '.join(extra[:5])}. "
+            "Results that are known must not decide which tasks count. A new version of the skill starts fresh.")
+
+
+def fix_trial_set(ctx, skill_id: str, specs: list[TaskSpec]) -> None:
+    for s in specs:
+        check_contamination(ctx, skill_id, s.key)
+    with transaction(ctx.conn) as w:
+        held = _trial_set(w, skill_id)
+        _refuse_new_tasks(skill_id, held, {s.key for s in specs})
+        if held is None:
+            marked = _marked_in_suites(w)
+            held = {k: k in marked for k, _, _ in fetch_paired_outcomes(w, skill_id)}
+        for s in specs:
+            held[s.key] = held.get(s.key, False) or s.catastrophic
+        w.execute("UPDATE skills SET trial_set_json=? WHERE id=?", (json.dumps(held), skill_id))
+
+
 def run_paired_trial(ctx, skill_id: str, task_spec: TaskSpec, seed: int | None = None) -> None:
     check_contamination(ctx, skill_id, task_spec.key)
+    _refuse_new_tasks(skill_id, _trial_set(ctx.conn, skill_id), {task_spec.key})
+    if fetch_paired_outcomes(ctx.conn, skill_id, {task_spec.key}):
+        return
     arms = ["control", "skill"]
     random.Random(seed).shuffle(arms)
 
@@ -71,18 +116,20 @@ def run_paired_trial(ctx, skill_id: str, task_spec: TaskSpec, seed: int | None =
             skills = skills + [ctx.skills.load(skill_id)]
         results[arm] = run_task_isolated(ctx, task_spec, skills)
 
-    for arm in ("control", "skill"):
-        res = results[arm]
-        ctx.conn.execute(
-            """INSERT INTO skill_trials(skill_id, task_key, arm, success, score,
-                                        paid_tokens, free_tokens, wall_ms, created_at)
-               VALUES (?,?,?,?,?,?,?,?,?)""",
-            (
-                skill_id, task_spec.key, arm, int(res.success), res.score,
-                res.paid_tokens, res.free_tokens, res.wall_ms, time.time(),
-            ),
-        )
-    ctx.conn.commit()
+    with transaction(ctx.conn) as w:
+        if fetch_paired_outcomes(w, skill_id, {task_spec.key}):
+            return
+        for arm in ("control", "skill"):
+            res = results[arm]
+            w.execute(
+                """INSERT INTO skill_trials(skill_id, task_key, arm, success, score,
+                                            paid_tokens, free_tokens, wall_ms, created_at)
+                   VALUES (?,?,?,?,?,?,?,?,?)""",
+                (
+                    skill_id, task_spec.key, arm, int(res.success), res.score,
+                    res.paid_tokens, res.free_tokens, res.wall_ms, time.time(),
+                ),
+            )
 
 
 @dataclass
@@ -93,6 +140,17 @@ class TrialOutcome:
     free_tokens: int
     wall_ms: int
     task_id: str
+
+
+def _why_not_run(ctx, result, n_calls: int) -> str | None:
+    if result.status in ("crashed", "lease_lost"):
+        return f"it ended {result.status}"
+    if result.status == "budget_exhausted" and not n_calls:
+        return "its budget ended before the first model call"
+    if result.status == "paused" and ctx.conn.execute(
+            "SELECT 1 FROM approvals WHERE id=? AND tool='plan_limit'", (result.approval_id,)).fetchone():
+        return "the plan limit was reached"
+    return None
 
 
 def run_task_isolated(ctx, task_spec: TaskSpec, skills: list[dict]) -> TrialOutcome:
@@ -109,15 +167,18 @@ def run_task_isolated(ctx, task_spec: TaskSpec, skills: list[dict]) -> TrialOutc
         grader_dir=task_spec.grader_dir,
         artifact_scope=task_spec.artifact_scope,
     )
+    limits = ctx.config.limits
     budget = Budget(
-        usd=ctx.config.limits.default_task_budget_usd,
-        seconds=ctx.config.limits.default_task_budget_seconds,
+        usd=limits.default_task_budget_usd if task_spec.budget_usd is None else task_spec.budget_usd,
+        seconds=limits.default_task_budget_seconds if task_spec.budget_seconds is None else task_spec.budget_seconds,
     )
     task = create_task(ctx.conn, ctx.log, contract, budget, origin=BENCH)
     ctx.set_frozen_skills(task.id, skills)
     t0 = time.time()
     result = run_task(ctx, task.id)
     m = ctx.telemetry.metrics(task.id)
+    if why := _why_not_run(ctx, result, m.n_calls):
+        raise TrialNotRun(why)
     return TrialOutcome(
         success=is_done(result.status),
         score=1.0 if is_done(result.status) else 0.0,
@@ -133,14 +194,14 @@ def fetch_paired_outcomes(
 ) -> list[tuple[str, int, int]]:
     rows = conn.execute(
         """SELECT task_key, arm, success FROM skill_trials
-           WHERE skill_id=? ORDER BY task_key""",
+           WHERE skill_id=? ORDER BY rowid""",
         (skill_id,),
     ).fetchall()
     by_key: dict[str, dict[str, int]] = {}
     for key, arm, success in rows:
         if task_keys is not None and key not in task_keys:
             continue
-        by_key.setdefault(key, {})[arm] = success
+        by_key.setdefault(key, {}).setdefault(arm, success)  # the first result stands; older databases hold repeats
     return [
         (k, v["control"], v["skill"])
         for k, v in sorted(by_key.items())
@@ -157,7 +218,9 @@ def evaluate_skill(
     pairs = fetch_paired_outcomes(ctx.conn, skill_id, task_keys)
     n = len(pairs)
     cfg = ctx.config.gate
-    catastrophic_keys = catastrophic_keys or set()
+    planned = _trial_set(ctx.conn, skill_id)
+    marked = _marked_in_suites(ctx.conn) if planned is None else {k for k, m in planned.items() if m}
+    catastrophic_keys = (catastrophic_keys or set()) | marked
 
     b = sum(1 for _, c, s in pairs if s == 1 and c == 0)
     c_ = sum(1 for _, c, s in pairs if s == 0 and c == 1)
@@ -166,6 +229,13 @@ def evaluate_skill(
     p = binom_greater(b, discordant) if discordant else 1.0
     stats = {"n": n, "b": b, "c": c_, "discordant": discordant,
              "lift_pp": round(lift_pp, 2), "p": round(p, 5)}
+
+    planned_keys = {k for k in planned or {} if task_keys is None or k in task_keys}
+    if missing := sorted(planned_keys - {k for k, _, _ in pairs}):
+        return GateDecision.insufficient(
+            f"{len(missing)} of the {len(planned_keys)} trials of this version have not run yet: "
+            f"{', '.join(missing[:5])}", **stats
+        )
 
     if n < cfg.min_paired_trials:
         return GateDecision.insufficient(
@@ -231,35 +301,34 @@ def promote(ctx, skill_id: str, decision: GateDecision, human_approved: bool) ->
 
 
 def decay_pass(ctx, days: int = 30, drop: float = 0.10) -> list[dict]:
-    from .arsenal import decay
+    from .arsenal import MIN_USES, decay
 
     actions = decay(ctx, days)
     cutoff = time.time() - days * 86400
-    for s in ctx.skills.promoted():
+    promoted = ctx.conn.execute("SELECT id, name FROM skills WHERE status='promoted' ORDER BY name, version").fetchall()
+    for skill_id, name in promoted:
         rows = ctx.conn.execute(
             """SELECT success FROM skill_invocations
                WHERE skill_id=? AND created_at>=?""",
-            (s["id"], cutoff),
+            (skill_id, cutoff),
         ).fetchall()
         if not rows:
-            ctx.skills.set_status(s["id"], "demoted")
-            actions.append({"skill": s["name"], "action": "demoted", "why": "unused"})
+            ctx.skills.set_status(skill_id, "demoted")
+            actions.append({"skill": name, "action": "demoted", "why": "unused"})
+            continue
+        if len(rows) < MIN_USES:
             continue
         rate = sum(r[0] for r in rows) / len(rows)
-        baseline = _promoted_success_rate(ctx, s["id"])
+        baseline = _promoted_success_rate(ctx, skill_id)
         if baseline is not None and rate < baseline - drop:
-            ctx.skills.set_status(s["id"], "demoted")
+            ctx.skills.set_status(skill_id, "demoted")
             actions.append(
-                {"skill": s["name"], "action": "demoted",
+                {"skill": name, "action": "demoted",
                  "why": f"regression {rate:.2f} vs {baseline:.2f}"}
             )
     return actions
 
 
 def _promoted_success_rate(ctx, skill_id: str) -> float | None:
-    rows = ctx.conn.execute(
-        "SELECT success FROM skill_trials WHERE skill_id=? AND arm='skill'", (skill_id,)
-    ).fetchall()
-    if not rows:
-        return None
-    return sum(r[0] for r in rows) / len(rows)
+    pairs = fetch_paired_outcomes(ctx.conn, skill_id)
+    return sum(s for _, _, s in pairs) / len(pairs) if pairs else None

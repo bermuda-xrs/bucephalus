@@ -246,6 +246,7 @@ def test_paired_enforces_the_declared_profile(monkeypatch, capsys, tmp_path):
 
     monkeypatch.setattr(mod, "open_measurement", fake_open)
     monkeypatch.setattr(mod, "load_suite", lambda spec, ctx=None: _fake_specs())
+    monkeypatch.setattr(mod, "fix_trial_set", lambda *a: None)
     monkeypatch.setattr(mod, "run_paired_trial", lambda *a, **k: None)
     monkeypatch.setattr(mod, "evaluate_skill",
                         lambda ctx, sid, task_keys=None: type(
@@ -278,6 +279,7 @@ def test_paired_split_filter_keeps_the_contamination_boundary(monkeypatch, capsy
         mod, "open_measurement",
         lambda config, *, profile=None, isolate, why="": _FakeCtx(profile or "mixed"))
     monkeypatch.setattr(mod, "load_suite", lambda spec, ctx=None: _fake_specs())
+    monkeypatch.setattr(mod, "fix_trial_set", lambda *a: None)
     monkeypatch.setattr(mod, "run_paired_trial",
                         lambda ctx, sid, spec, seed=None: ran.append(spec.key))
     monkeypatch.setattr(mod, "evaluate_skill",

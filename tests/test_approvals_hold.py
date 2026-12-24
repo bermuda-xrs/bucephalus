@@ -182,7 +182,7 @@ def test_telegram_offers_no_approve_button_when_a_part_was_not_sent(asks):
 
 
 @pytest.mark.parametrize("kind", ["retry", "price", "approval", "budget", "schedule", "github.trouble", "telegram.trouble",
-                                  "web.wait", "mcp.trouble"])
+                                  "web.wait", "mcp.trouble", "skill.trouble"])
 def test_every_kind_of_notice_can_be_read_on_the_command_line_and_in_the_console(ctx, kind):
     from types import SimpleNamespace
 
