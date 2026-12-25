@@ -256,3 +256,17 @@ def test_a_record_found_damaged_while_the_task_parks_halts_it(ctx, task, monkeyp
     with pytest.raises(IntegrityError, match="damaged"):
         run_task(ctx, task.id)
     assert ctx.log.last(task.id, "task.status_changed")["payload"]["reason"] == "integrity_halt"
+
+
+def test_a_record_that_is_really_broken_halts_the_task_and_keeps_its_place(ctx, task):
+    from agent.kernel.integrity import verify_all
+
+    set_status(ctx.conn, ctx.log, load_task(ctx.conn, task.id), TaskStatus.FAILED, "max_steps")
+    seq = ctx.log.last(task.id, "task.status_changed")["seq"]
+    ctx.conn.execute("UPDATE events SET payload_json='broken' WHERE task_id=? AND seq=?", (task.id, seq))
+    with pytest.raises(IntegrityError, match="damaged"):
+        run_task(ctx, task.id)
+    assert load_task(ctx.conn, task.id).status == TaskStatus.FAILED
+    assert ctx.log.last(task.id, "task.status_changed", since=seq)["payload"]["reason"] == "integrity_halt"
+    assert f"chain break at seq {seq}" in [f["detail"] for f in verify_all(ctx.conn, ctx.log, ctx.anchor)]
+    assert not ctx.backends["cloud"].calls

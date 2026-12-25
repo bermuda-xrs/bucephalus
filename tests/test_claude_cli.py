@@ -408,3 +408,22 @@ def test_a_plan_without_the_long_window_is_not_a_spent_plan(fake):
     with pytest.raises(BackendError, match="1M context") as e:
         fake([assistant({"type": "text", "text": text}, error="rate_limit"), result(is_error=True, result=text)]).complete("P", "t")
     assert not isinstance(e.value, PlanLimit)
+
+
+STOPPED = {"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}}}
+
+
+@pytest.mark.parametrize("lines, lost", [
+    ([STOPPED, assistant(tool("git_push", {"remote": "backup"}), stop=None), result()], "cut"),
+    ([assistant(tool("git_push", {"remote": "backup"}), stop="max_tokens"), result(stop_reason="tool_use")], "cut"),
+    ([assistant(tool("git_push", {"remote": "backup"}), stop=None), result(stop_reason="max_tokens")], "cut"),
+    ([assistant(tool("git_push", {"remote": "backup"}), stop="tool_use"), result(stop_reason="tool_use")], "")])
+def test_a_tool_call_cut_at_the_output_limit_is_marked(fake, lines, lost):
+    assert fake(lines).complete("P", "t").lost_call == lost
+
+
+@pytest.mark.parametrize("model, sent", [("claude-haiku-4-5", False), ("haiku", True)])
+def test_an_effort_is_not_sent_to_a_model_that_takes_none(fake, model, sent):
+    fake(OK, model=model).complete("P", "t", schema={"type": "object"})
+    extra = json.loads(json.loads(fake.call()["files"]["settings.json"])["env"]["CLAUDE_CODE_EXTRA_BODY"])
+    assert ("effort" in extra["output_config"]) is sent

@@ -247,3 +247,14 @@ def test_an_empty_section_in_the_config_can_be_measured_and_overridden():
     raw = {"backends": {"cloud": {"kind": "mock", "model": "m"}}, "limits": None, "autonomy": None, "channels": None}
     assert evals.measurement_raw(raw)["limits"] == {"max_parallel_tools": 1}
     assert evals.apply_overrides(raw, {"limits.max_steps": 3})["limits"] == {"max_steps": 3}
+
+
+def test_tune_on_a_damaged_config_shows_no_value_from_it(ctx, tmp_path):
+    from types import SimpleNamespace
+
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text('ui:\n  theme: "https://me:hunter2@host/v1\n', encoding="utf-8")
+    ctx.config.source_path = str(cfg)
+    with pytest.raises(ValueError) as e:
+        evals.cmd_tune(ctx, SimpleNamespace(model="m:1b"), SimpleNamespace(print=print))
+    assert "line" in str(e.value) and "hunter2" not in str(e.value)

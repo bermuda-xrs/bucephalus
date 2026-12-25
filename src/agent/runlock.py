@@ -5,6 +5,7 @@ import os
 import time
 from pathlib import Path
 
+from .paths import replace_file
 from .platform import current as _platform
 
 
@@ -44,6 +45,13 @@ def lock_status(lock_path) -> dict:
 _HELD: set = set()
 
 
+def _clear(sp: Path) -> None:
+    try:
+        sp.unlink()
+    except PermissionError:  # Windows keeps a file that a reader has open, but lets us empty it
+        sp.write_text("{}", encoding="utf-8")
+
+
 class RunLock:
     def __init__(self, path: str | Path, label: str = "measurement", wait_s: float = 0.0):
         self.path = Path(path)
@@ -77,15 +85,19 @@ class RunLock:
                 "automatically when the process dies."
             ) from None
 
-        self._fh.seek(0)
-        self._fh.write(f"{os.getpid():<20}")
-        self._fh.flush()
-        _HELD.add(self)
-        sp = status_path(self.path)
-        tmp = sp.with_name(sp.name + ".tmp")
-        tmp.write_text(json.dumps({"pid": os.getpid(), "label": self.label,
-                                   "started_at": time.time()}), encoding="utf-8")
-        os.replace(tmp, sp)
+        try:
+            self._fh.seek(0)
+            self._fh.write(f"{os.getpid():<20}")
+            self._fh.flush()
+            _HELD.add(self)
+            sp = status_path(self.path)
+            tmp = sp.with_name(sp.name + ".tmp")
+            tmp.write_text(json.dumps({"pid": os.getpid(), "label": self.label,
+                                       "started_at": time.time()}), encoding="utf-8")
+            replace_file(tmp, sp)
+        except BaseException:
+            self.release()
+            raise
         return self
 
     def release(self) -> None:
@@ -94,7 +106,7 @@ class RunLock:
         try:
             sp = status_path(self.path)
             if json.loads(sp.read_text(encoding="utf-8")).get("pid") == os.getpid():
-                sp.unlink()
+                _clear(sp)
         except (OSError, ValueError):
             pass
         try:
