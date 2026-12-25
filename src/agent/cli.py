@@ -291,8 +291,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     console = PlainConsole()
-    ctx = AgentContext.open(args.config)
+    ctx = None
     try:
+        ctx = AgentContext.open(args.config)
         if args.cmd in ("status", "new"):
             banner(ctx, console)
         return args.fn(ctx, args, console)
@@ -300,7 +301,8 @@ def main(argv: list[str] | None = None) -> int:
         console.print(Text.assemble((type(e).__name__, "bold red"), f": {e}"))
         return 1
     finally:
-        ctx.close()
+        if ctx is not None:
+            ctx.close()
 
 
 if __name__ == "__main__":

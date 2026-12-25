@@ -16,7 +16,7 @@ from ..cost import price
 from ..frozen import interpreter_argv
 from ..kernel.types import ModelResponse, TokenUsage
 from . import base, inert_mcp, tiers
-from .base import TOO_LONG, BackendBase, BackendError, Billing, NotLoggedIn, PlanLimit, Retryable
+from .base import CUT, TOO_LONG, BackendBase, BackendError, Billing, NotLoggedIn, PlanLimit, Retryable
 from .stall import StallWatch, injected_stall, next_call_index
 
 ALWAYS = {"DISABLE_AUTOUPDATER": "1", "DISABLE_FEEDBACK_COMMAND": "1"}
@@ -127,7 +127,9 @@ class ClaudeCliBackend(BackendBase):
     def _files(self, d: Path, prefix, tools, max_tokens, schema) -> None:
         extra: dict = {"max_tokens": max(max_tokens, self.cfg.max_output_tokens)}
         if schema:
-            extra["output_config"] = {"effort": self.cfg.effort, "format": {"type": "json_schema", "schema": schema}}
+            takes = tiers.accepts_effort(tiers.Resolved(self.route), self.cfg.effort)
+            extra["output_config"] = {**({"effort": self.cfg.effort} if takes else {}),
+                                      "format": {"type": "json_schema", "schema": schema}}
         mcp = [*interpreter_argv(), inert_mcp.__file__, str(d / "tools.json")]
         for fname, body in (("system.md", prefix),
                             ("settings.json", json.dumps({"env": {"CLAUDE_CODE_EXTRA_BODY": json.dumps(extra)}})),
@@ -182,7 +184,7 @@ class ClaudeCliBackend(BackendBase):
         parts: list[str] = []
         blocks: list[dict] = []
         calls: dict[str, dict] = {}
-        result, err, stop, served = None, None, None, ""
+        result, err, stop, served, cut = None, None, None, "", False
         while True:
             try:
                 line = lines.get(timeout=self.cfg.claude_cli.read_idle_s)
@@ -202,6 +204,7 @@ class ClaudeCliBackend(BackendBase):
             kind = ev.get("type")
             if kind == "stream_event":
                 delta = (ev.get("event") or {}).get("delta") or {}
+                cut = cut or delta.get("stop_reason") in CUT
                 piece = delta.get("text") if delta.get("type") == "text_delta" else ""
                 if piece:
                     parts.append(piece)
@@ -213,6 +216,7 @@ class ClaudeCliBackend(BackendBase):
                 msg = ev.get("message") or {}
                 err = ev.get("error") or err
                 stop = msg.get("stop_reason") or stop
+                cut = cut or stop in CUT
                 served = str(msg.get("model") or served)
                 for b in msg.get("content") or []:
                     if isinstance(b, dict) and b.get("type") == "tool_use":
@@ -259,11 +263,12 @@ class ClaudeCliBackend(BackendBase):
         if tiers.tier_of(tiers.bare(served)):
             self.price = price(self.cfg.model_copy(update={"model": served}))
         text = "".join(parts) or "".join(str(b.get("text", "")) for b in blocks) or said
+        cut = cut or stop in CUT
         first = next(iter(calls.values()), None)
         if first is not None:
             text = json.dumps({"kind": "action", "tool": first["name"], "args": first["input"]})
-        raw = {"stop_reason": "tool_use" if first else stop, "model": self.route,
+        raw = {"stop_reason": "max_tokens" if cut else "tool_use" if first else stop, "model": self.route,
                "content": [*([{"type": "text", "text": "".join(parts)}] if parts else []), *calls.values()],
                "list_price_usd": result.get("total_cost_usd"), "billing": "plan",
                "num_turns": result.get("num_turns")}
-        return self._response(text, watch.usage or TokenUsage(), t0, raw)
+        return self._response(text, watch.usage or TokenUsage(), t0, raw, lost_call="cut" if first and cut else "")

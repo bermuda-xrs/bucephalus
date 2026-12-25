@@ -14,6 +14,12 @@ DISABLE_THINKING_UP_TO = {
     "claude-opus-4-8": "max", "claude-opus-4-7": "max", "claude-opus-4-6": "max", "claude-sonnet-4-6": "max",
 }
 _LEVELS = ("low", "medium", "high", "xhigh", "max")
+# An exact id in the config is not looked up, so the older ids that take less are listed here.
+_NO_ADAPTIVE = frozenset({"claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-4-5"})
+_EFFORTS = {
+    "claude-opus-4-6": ("low", "medium", "high", "max"), "claude-sonnet-4-6": ("low", "medium", "high", "max"),
+    "claude-opus-4-5": ("low", "medium", "high"), "claude-sonnet-4-5": (), "claude-haiku-4-5": (),
+}
 
 
 @dataclass(frozen=True)
@@ -71,12 +77,20 @@ def thinking_param(r: Resolved, want: str, effort: str) -> dict | None:
     if want == "disabled":
         top = DISABLE_THINKING_UP_TO.get(r.id)
         return {"type": "disabled"} if top and _LEVELS.index(effort) <= _LEVELS.index(top) else None
-    return None if _ok(r.caps, "thinking", "types", "adaptive") is False else {"type": "adaptive"}
+    takes = _ok(r.caps, "thinking", "types", "adaptive")
+    if takes is None:
+        takes = bare(r.id) not in _NO_ADAPTIVE
+    return {"type": "adaptive"} if takes else None
+
+
+def accepts_effort(r: Resolved, effort: str) -> bool:
+    known = _ok(r.caps, "effort", effort)
+    return effort in _EFFORTS.get(bare(r.id), _LEVELS) if known is None else known
 
 
 def effort_param(r: Resolved, effort: str) -> str | None:
-    if _ok(r.caps, "effort") is False:
+    if _ok(r.caps, "effort") is False or (r.caps is None and _EFFORTS.get(bare(r.id)) == ()):
         return None
-    if _ok(r.caps, "effort", effort) is False:
-        raise BackendError(f"{r.id} does not accept effort '{effort}' (Models API)")
+    if not accepts_effort(r, effort):
+        raise BackendError(f"{r.id} does not accept effort '{effort}'; set another effort on this backend")
     return effort

@@ -418,6 +418,13 @@ def test_estimates_adjust_for_a_tier_name(ctx, served):
     assert cal.fitted and cal.slope == pytest.approx(2.0, abs=0.01)
 
 
+def test_our_own_estimates_say_nothing_about_the_estimates(ctx):
+    _calls(ctx, "claude-opus-5-5", 2.0)
+    _calls(ctx, "claude-opus-5-5", 1.0)
+    ctx.conn.execute("UPDATE calls SET price_flag='tokens_estimated' WHERE input_tokens=est_input_tokens")
+    assert tokens.calibration(ctx.conn, "cloud", "claude-opus-5-5").slope == pytest.approx(2.0, abs=0.01)
+
+
 def test_estimates_for_a_tier_follow_the_model_it_resolves_to(ctx):
     _calls(ctx, "claude-opus-5-5", 2.0)
     tiers.resolve(_listing("claude-opus-5-5", "claude-opus-6"), "opus")

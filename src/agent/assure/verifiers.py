@@ -39,6 +39,26 @@ def _workdir(contract: TaskContract, root: str | None) -> Path:
     return base / (contract.artifact_scope or ["."])[0]
 
 
+def _folders(contract: TaskContract, root: str | None) -> tuple[list[Path], list[str]]:
+    base = Path(root) if root else Path.cwd()
+    folders: list[Path] = []
+    files: list[str] = []
+    for s in contract.artifact_scope or ["."]:
+        p = base / s
+        if any(p.resolve().is_relative_to(d.resolve()) for d in folders):
+            continue
+        if p.is_dir():
+            folders.append(p)
+        elif p.is_file():
+            files.append(s)
+    return folders, files
+
+
+def _joined(found: list[tuple[Path, str]], files: list[str]) -> str:
+    out = found[0][1] if len(found) == 1 else "\n".join(f"== {d.name} ==\n{text}" for d, text in found)
+    return out + (f"\nNot checked, because this check looks at folders only: {', '.join(files)}" if files else "")
+
+
 class AlwaysPass:
     kind = "always_pass"
     inspects = "nothing"
@@ -94,6 +114,26 @@ def _pytest_settings(workdir: Path) -> list[str]:
     return [str(p) for p in out]
 
 
+NO_TESTS, NONE_PASSED = 5, 77
+NONE_RAN = ("No test passed, because every test was skipped or marked as expected to fail. That checks nothing, so it is not "
+            "a pass. At least one test must run and pass; if these tests cannot run here, use another check for this task.\n")
+_COUNTING = """
+class _Seen:
+    passed, why = 0, []
+
+    def pytest_runtest_logreport(self, report):
+        self.passed += report.when == 'call' and report.passed
+        self.pytest_collectreport(report)
+
+    def pytest_collectreport(self, report):
+        if report.skipped and isinstance(report.longrepr, tuple):
+            self.why.append(str(report.longrepr[2])[:200])
+
+
+_seen = _Seen()
+"""
+
+
 class PytestVerifier:
     kind = "pytest"
     inspects = "workspace"
@@ -103,30 +143,52 @@ class PytestVerifier:
 
     def check(self, artifact: str, contract: TaskContract,
               root: str | None = None, task=None) -> VerifyResult:
-        from ..execute.sandbox import run_sandboxed
-
         workdir = _workdir(contract, root)
         if not workdir.is_dir():
             return _refuse(self.kind, f"no workspace at {workdir}")
-        protected, here = _protected(self.ctx, task), workdir.resolve()
-        hidden = [f"--ignore={p.relative_to(here)}" for p in map(Path, protected) if p != here and p.is_relative_to(here)]
+        protected = _protected(self.ctx, task)
+        folders, files = _folders(contract, root)
+        ran = []
+        for i, d in enumerate(folders):
+            r = self._run(d, folders, folders[:i], protected)
+            if refused := _unread(self.kind, r):
+                return refused
+            ran.append((d, r["returncode"], (r["stdout"] + r["stderr"])[-6000:] + _left_out(r) or f"returncode={r['returncode']}"))
+        # a folder without tests is no failure beside one that has them
+        failed = [text for _, code, text in ran if code not in (0, NO_TESTS, NONE_PASSED)]
+        codes = {code for _, code, _ in ran}
+        passed = not failed and 0 in codes
+        out = _joined([(d, text) for d, _, text in ran], files)
+        if not failed and not passed and NONE_PASSED in codes:
+            out = NONE_RAN + out
+        return VerifyResult(
+            passed=passed, score=1.0 if passed else min(map(_pytest_score, failed), default=0.0),
+            observation=out, verifier_id=self.kind,
+        )
+
+    def _run(self, workdir: Path, folders: list[Path], done: list[Path], protected: list[str]) -> dict:
+        from ..execute.sandbox import run_sandboxed
+
+        here = workdir.resolve()
+        hidden = [f"--ignore={p.relative_to(here)}" for p in (*map(Path, protected), *(d.resolve() for d in done))
+                  if p != here and p.is_relative_to(here)]
+        beside = [(str(d), str(d.resolve().relative_to(here.parent))) for d in folders
+                  if d != workdir and d.resolve().is_relative_to(here.parent) and not d.resolve().is_relative_to(here)
+                  and d.resolve() != here.parent]
         harness = (
             f"import os, sys\nos.chdir(os.path.realpath({workdir.name!r}))\n"
             "os.environ['PYTEST_XDIST_AUTO_NUM_WORKERS'] = '0'\n"
             "sys.dont_write_bytecode = True\nsys.path.insert(0, os.getcwd())\n"
-            "import pytest\nsys.exit(pytest.main(['-q', '--no-header', "
+            f"import pytest\n{_COUNTING}"
+            "_code = pytest.main(['-q', '--no-header', "
             "'-p', 'no:cacheprovider', '-p', 'no:logging', "
-            f"'-p', 'no:faulthandler', *{hidden!r}, '.']))\n")
-        r = run_sandboxed(harness, allowed_paths=[str(workdir)], timeout_s=120, protected_paths=protected,
-                          readable_paths=_pytest_settings(workdir), **_fences(self.ctx))
-        if refused := _unread(self.kind, r):
-            return refused
-        out = (r["stdout"] + r["stderr"])[-6000:] + _left_out(r)
-        passed = r["returncode"] == 0
-        return VerifyResult(
-            passed=passed, score=1.0 if passed else _pytest_score(out),
-            observation=out or f"returncode={r['returncode']}", verifier_id=self.kind,
-        )
+            f"'-p', 'no:faulthandler', *{hidden!r}, '.'], plugins=[_seen])\n"
+            f"if not _seen.passed and (_code == 0 or _code == {NO_TESTS} and _seen.why):\n"
+            "    print('Reasons given: ' + '; '.join(dict.fromkeys(_seen.why[:5])) if _seen.why else '')\n"
+            f"    _code = {NONE_PASSED}\n"
+            "sys.exit(_code)\n")
+        return run_sandboxed(harness, allowed_paths=[str(workdir), *beside], timeout_s=120, protected_paths=protected,
+                             readable_paths=_pytest_settings(workdir), **_fences(self.ctx))
 
 
 def _pytest_score(output: str) -> float:
@@ -177,25 +239,34 @@ class RuffVerifier:
             return _refuse(self.kind, "ruff is not installed, so nothing was "
                                       "checked - a missing check is not a pass")
         workdir = _workdir(contract, root)
-        if not workdir.is_dir() or not any(workdir.rglob("*.py")):
-            return _refuse(self.kind, f"no Python files under {workdir} to lint")
-        config = _ruff_config(writable)
-        proc = subprocess.run(  # noqa: S603
+        folders, files = _folders(contract, root)
+        lintable = [d for d in folders if any(d.rglob("*.py"))]
+        if not workdir.is_dir() or not lintable:
+            return _refuse(self.kind, f"no Python files under {', '.join(map(str, folders)) or workdir} to lint")
+        found, clean = [], True
+        for d in lintable:
+            proc = self._run(exe, d, writable)
+            if "No Python files found" in proc.stderr:
+                return _refuse(self.kind, f"ruff skipped every Python file under {d}, so nothing was checked")
+            clean = clean and proc.returncode == 0
+            found.append((d, (proc.stdout + proc.stderr)[-4000:] or "clean"))
+        return VerifyResult(
+            passed=clean,
+            score=1.0 if clean else 0.5,
+            observation=_joined(found, files),
+            verifier_id=self.kind,
+        )
+
+    def _run(self, exe: str, folder: Path, writable: list[Path]):
+        here = folder.resolve()
+        config = _ruff_config([here, *writable])
+        return subprocess.run(  # noqa: S603
             [exe, "check", "--no-cache", "--output-format", "concise",
              *(["--config", str(config)] if config else ["--isolated"]),
              *(["--no-respect-gitignore"] if _has_ignore_files(writable) else []),
-             str(writable[0])],
+             str(here)],
             # ruff reads the paths in a --config file from the current folder, not from the file's own
             capture_output=True, text=True, timeout=120, cwd=config.parent if config else None,
-        )
-        out = (proc.stdout + proc.stderr)[-4000:]
-        if "No Python files found" in proc.stderr:
-            return _refuse(self.kind, f"ruff skipped every Python file under {workdir}, so nothing was checked")
-        return VerifyResult(
-            passed=proc.returncode == 0,
-            score=1.0 if proc.returncode == 0 else 0.5,
-            observation=out or "clean",
-            verifier_id=self.kind,
         )
 
 

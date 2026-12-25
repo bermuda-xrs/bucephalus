@@ -64,4 +64,5 @@ def calibration(conn, backend: str, model: str) -> Calibration:
         f"""SELECT est_input_tokens, input_tokens FROM calls
             WHERE backend=? AND model IN ({",".join("?" * len(same))}) AND purpose='step' AND outcome='returned'
               AND COALESCE(cache_read_tokens, 0) = 0 AND est_input_tokens IS NOT NULL
+              AND COALESCE(price_flag, '') != 'tokens_estimated'
             ORDER BY id DESC LIMIT 500""", (backend, *same)).fetchall())
