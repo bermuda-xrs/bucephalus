@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import time
 import sqlite3
 import sys
 from math import sqrt
@@ -136,6 +137,17 @@ def test_emitted_tree_matches_the_table():
     )
 
 
+def _remove(path):
+    # on Windows a virus scanner can hold a file for a moment after it was written
+    for left in range(50, -1, -1):
+        try:
+            return path.unlink(missing_ok=True)
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(0.1)
+
+
 def test_every_eval_task_can_fail():
     """A verifier that cannot catch a wrong answer measures nothing.
 
@@ -161,8 +173,8 @@ def test_every_eval_task_can_fail():
             answer.write_text(json.dumps(wrong), encoding="utf-8")
             passed, score = ns["check"]()
         finally:
-            answer.unlink(missing_ok=True)
-            os.chdir(cwd)
+            os.chdir(cwd)  # first: left in bench/, this process would refuse every later test that needs a user folder
+            _remove(answer)
         assert not passed, f"{t.id} passed a deliberately wrong answer"
         assert score == 0.0 or score < 0.5, f"{t.id} scored {score} on garbage"
 

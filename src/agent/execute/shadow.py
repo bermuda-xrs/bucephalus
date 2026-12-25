@@ -9,6 +9,7 @@ from ..keystore import scrubbed
 
 BIG_FILE_BYTES = 10 * 1024 * 1024
 GIT_TIMEOUT_S = 120
+AS_IT_IS = "* -text -filter -ident -working-tree-encoding\n"  # outranks every .gitattributes in the project
 
 
 class ShadowUnavailable(RuntimeError):
@@ -78,6 +79,11 @@ class ShadowRepo:
         if not (self.git_dir / "HEAD").exists():
             self.git_dir.mkdir(parents=True, exist_ok=True)
             self._git("init", "--quiet")
+        attributes = self.git_dir / "info" / "attributes"
+        if not attributes.is_file() or attributes.read_text(encoding="utf-8") != AS_IT_IS:
+            (self.git_dir / "index").unlink(missing_ok=True)  # git would keep the changed copy of a file that looks untouched
+            attributes.parent.mkdir(exist_ok=True)
+            attributes.write_text(AS_IT_IS, encoding="utf-8", newline="\n")
 
     def _links(self) -> list[str]:
         out = []

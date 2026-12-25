@@ -586,7 +586,8 @@ function rewindBody() {
   const {task, cps, step} = S.rewind;
   if (!cps.length) return `<p class="note">This task has no checkpoints: it changed nothing.</p>`;
   return `<label>Go back to <select id="rws-${esc(task)}" data-change="rewindStep">${cps.map(c =>
-      `<option value="${c.step}" ${c.step === step ? "selected" : ""}>before step ${c.step}</option>`).join("")}</select></label>
+      `<option value="${c.event}" ${c.event === step ? "selected" : ""}>before step ${c.step}${
+        cps.filter(x => x.step === c.step).length > 1 ? `, ${new Date(c.at * 1000).toLocaleString()}` : ""}</option>`).join("")}</select></label>
     <div class="row"><button class="btn" data-action="doRewind" ${args(task, "code")}>Files only</button>
     <button class="btn" data-action="doRewind" ${args(task, "conversation")}>Conversation only</button>
     <button class="btn primary" data-action="doRewind" ${args(task, "both")}>Both</button>
@@ -598,15 +599,15 @@ async function showRewind(taskId) {
   if (S.rewind && S.rewind.task === taskId) { S.rewind = null; return opened(box.id, false); }
   try {
     const cps = await api(`/tasks/${taskId}/checkpoints`);
-    S.rewind = {task: taskId, cps, step: cps.length ? cps[cps.length - 1].step : null};
+    S.rewind = {task: taskId, cps, step: cps.length ? cps[cps.length - 1].event : null};
     const now = document.getElementById(`rw-${taskId}`);
     if (now) { now.innerHTML = rewindBody(); opened(now.id, true); }
   } catch (e) { toast(e.message, true); }
 }
 async function doRewind(taskId, what) {
-  const step = S.rewind && S.rewind.task === taskId ? S.rewind.step : null;
+  const event = S.rewind && S.rewind.task === taskId ? S.rewind.step : null;
   try {
-    const out = await post(`/tasks/${taskId}/rewind`, {what, step: what === "undo" ? null : step});
+    const out = await post(`/tasks/${taskId}/rewind`, {what, event: what === "undo" ? null : event});
     const kept = out.kept.length ? ` Left as they are, too big for a checkpoint: ${out.kept.join(", ")}.` : "";
     toast((what === "undo" ? "Files put back." : `Rewound to step ${out.step}. Resume to carry on.`) + kept);
     S.rewind = null;

@@ -530,3 +530,38 @@ def test_a_ban_on_a_family_of_tools_cannot_be_lifted(ctx, task):
     ctx.restrict_tools(task.id, ToolPolicy(frozenset(), "no servers", ("mcp__",)))
     with pytest.raises(ToolNotExposed, match="mcp__"):
         ctx.restrict_tools(task.id, ToolPolicy(frozenset({"run_code"}), "no code"))
+
+
+def _denied(tail):
+    return tail.count("A human DENIED write_file")
+
+
+def test_a_refusal_reaches_the_model_after_a_crash_and_only_once(asks):
+    t, aid = _park(asks, _write())
+    asks.resolve_approval(aid, False)
+    cloud, real = asks.backends["cloud"], asks.backends["cloud"].complete
+
+    def die(**k):
+        raise RuntimeError("the server went away")
+
+    for _ in range(2):
+        cloud.complete = die
+        assert run_task(asks, t.id).status == "crashed"
+    cloud.complete = real
+    cloud.queue(_write("another"))
+    assert run_task(asks, t.id).status == "paused"
+    assert _denied(cloud.calls[-1]["tail"]) == 1
+    assert "hello" in cloud.calls[-1]["tail"]
+
+
+def test_a_refusal_is_shown_once_when_nothing_crashed(asks):
+    t, aid = _park(asks, _write())
+    asks.resolve_approval(aid, False)
+    cloud = asks.backends["cloud"]
+    cloud.queue(_write("another"))
+    r = run_task(asks, t.id)
+    assert r.status == "paused" and _denied(cloud.calls[-1]["tail"]) == 1
+    asks.resolve_approval(r.approval_id, False)
+    cloud.queue(FINAL)
+    assert run_task(asks, t.id).status == "done"
+    assert _denied(cloud.calls[-1]["tail"]) == 2, "two refusals, each shown once"
