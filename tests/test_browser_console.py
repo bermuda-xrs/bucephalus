@@ -1490,3 +1490,25 @@ def test_a_damaged_task_says_so_and_the_others_are_still_followed(console, ctx, 
     console.until(f"document.querySelector('#tools-{good}').textContent.includes('read_file')")
     page.evaluate("refreshThread()")
     assert not page.evaluate(f"S.streams.has('{bad}')")
+
+
+def test_a_stream_that_closes_does_not_drop_a_task_that_was_just_opened(console):
+    tid = console.task("run it twice", "paused")
+    console.open(conv="")
+    page = console.page
+    page.evaluate("""() => { const real = window.fetch; window.asked = []; window.pipes = [];
+        window.fetch = (u, o) => !String(u).startsWith("/stream") ? real(u, o) : new Promise(ok => {
+            asked.push(String(u));
+            ok(new Response(new ReadableStream({start(c) { pipes.push(c); }})));
+        }); }""")
+    page.evaluate("t => { openStream(t); openStream('t_other'); }", tid)
+    console.until("pipes.length === 1")
+    page.evaluate("""t => pipes[0].enqueue(new TextEncoder().encode(`id: t_other:7\nevent: tool.called\ndata: {"tool": "x"}\n\n`
+        + `id: ${t}:end\nevent: stream.end\ndata: {}\n\n`))""", tid)
+    console.until(f"!S.streams.has('{tid}')")
+    page.evaluate("t => { openStream(t); pipes[0].close(); }", tid)
+    console.until("asked.length > 1")
+    assert page.evaluate("asked.slice(1)") == [f"/stream?task=t_other:7&task={tid}:-1"]
+    assert sorted(page.evaluate("[...S.streams.keys()]")) == sorted([tid, "t_other"])
+    page.evaluate("closeStreams(); follow()")
+    assert page.evaluate("asked.length") == 2, "nothing is asked for when no task is followed"

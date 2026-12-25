@@ -906,10 +906,13 @@ function openStream(taskId) {
   S.trails.set(taskId, {tools: [], live: "", waiting: false, step: null});   // the replay rebuilds it
   S.drawn = null;
   const tools = $("#tools-" + taskId); if (tools) tools.innerHTML = "";
+  if (S.live) S.live.abort();
+  S.live = null;   // from here the old connection can no longer take this task off the list
   clearTimeout(S.followSoon); S.followSoon = setTimeout(follow, 0);
 }
 async function follow() {   // one connection for every task: a browser allows about six per host, shared by all its tabs
   if (S.live) S.live.abort();
+  if (!S.streams.size) { S.live = null; return; }
   const ctl = S.live = new AbortController();
   try {
     const q = [...S.streams].map(([id, seq]) => `task=${encodeURIComponent(id)}:${seq}`).join("&");
