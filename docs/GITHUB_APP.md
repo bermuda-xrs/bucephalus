@@ -72,7 +72,7 @@ Until the App is set up, unattended work also uses your `gh` login.
   credential helper bound to `https://github.com` that reads an environment variable for `git push`). It never enters the sandbox, model processes,
   events, or logs. The App key is removed from every child environment like any keystore key.
 - If something is missing (the key, `app_id` or `installation_id`) or GitHub refuses the token, Bucephalus says
-  which part and points here. `bucephalus github poll` stops with that message; a push is refused with it.
+  which part and points here. `bucephalus github poll` stops with that message; an approved push is kept and tried again.
 
 To stop using the App, remove `app_id` and `installation_id` from `config.yaml`, run `bucephalus github app-forget`,
 then uninstall the App on GitHub.

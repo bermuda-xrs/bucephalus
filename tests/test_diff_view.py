@@ -121,3 +121,16 @@ def test_without_a_shadow_repo_there_are_no_diffs(run, monkeypatch):
 
     monkeypatch.setattr(shadow.ShadowRepo, "snapshot", refuse)
     assert task_diffs(ctx, task.id) == []
+
+
+def test_a_task_that_ran_twice_keeps_the_calls_of_each_run_apart(ctx, task, workspace):
+    ctx.config.mechanisms.shadow_checkpoints = True
+    ctx.config.autonomy.approve_scoped_writes = True
+    push = '<action tool="git_push">{}</action>'
+    ctx.backends["cloud"].queue(_write("one\n"), push)
+    ctx.resolve_approval(run_task(ctx, task.id).approval_id, False)
+    ctx.backends["cloud"].queue(_write("side\n", "work/b.txt"), FINAL)
+    run_task(ctx, task.id)
+    first, *_, second = [x for x in task_diffs(ctx, task.id) if x["step"] == 0]
+    assert ["a.txt" in t for t in first["tools"]] == [True]
+    assert ["b.txt" in t for t in second["tools"]] == [True]

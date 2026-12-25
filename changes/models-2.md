@@ -1,9 +1,0 @@
-## Model calls, part 2: failed calls, busy servers and stalls - 2026-12-24 (no HARNESS_VERSION change: no prompt bytes)
-
-- **Failed calls are counted.** A refusal, an answer cut off half way and a stall now count toward the run budget, the ledger and the usage page. The tokens the provider reported are used; without them the count is an estimate, marked `tokens_estimated` in the `calls` table. A request that never reached the model, or that the server turned down, costs nothing. Every request is counted once, also when it is tried again.
-- **Busy OpenAI-style servers.** HTTP 408, 409, 429 and 5xx are tried again like Claude's: up to `limits.max_retries` times, with a notice each time, after the wait the server asks for, at most a minute. A spent quota and a plan limit are still not tried again. A wait given as a date is understood too, also for Claude.
-- **A prompt that is too long** is reported as that, and no longer as a spent plan, for Grok, Copilot and the `claude` program. It never causes a switch to another model.
-- **The `claude` program** receives only the settings it needs to run and sign in. Keys of other services, cloud accounts and settings that change who is billed stay out, by the same filter that Grok and Copilot use. `claude auth login` and `CLAUDE_CODE_OAUTH_TOKEN` work as before.
-- **Stalls.** A `claude` program that stops reading the prompt ends as a stall after `read_idle_s` seconds. A Copilot turn may take as long as it needs while it shows signs of life; three minutes of silence is a stall. A slow or cancelled Copilot answer now stops the turn. A Claude API answer that falls silent half way is a stall, not a crash.
-- **Local-only profile.** Every address in a backend's settings is checked, and a ChatGPT sign-in always counts as outside.
-- **Local model server.** A slow server is waited for. It is no longer started a second time.

@@ -17,7 +17,6 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D83 | decided: webhooks answer on loopback only; reaching them from another machine needs its own plan |
 | D93 | open: Sign in with ChatGPT and `api_mode: responses` have made no live call; no `codex exec` fallback |
 | D87 | open: `claude_cli` has made no live call; `scripts/measure_claude_cli_cache.py --yes` (the user's Pro plan) decides the relay |
-| D82 | known: a schedule added before 2026-11-08 is sealed as it stands at its first tick |
 | D89 | open: W2 recall is built; its needle and cache-hit measurement waits for the user |
 | D86 | open: rulesets are not read before a push; the merge commit's names wait on D96 |
 | D85 | known: a plan-limit switch lasts for the process; a subscription run has no token cap yet |
@@ -36,8 +35,29 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D103 | open: G-E self-hosted Actions runner is planned, not built |
 | D104 | open: G-F read-only GitHub MCP server is planned, not built |
 | D90 | open: search is BM25 only, and `run` has no writer yet |
+| D105 | open: a GitHub program that stops between a finished task and its push leaves the push undone |
+| D106 | known: what the sandbox still allows, and what was not tried on a real Mac or in the packaged app |
 
 ---
+
+## D106 - limits of the sandbox after the second review (2026-12-25)
+
+- The pytest check may read a `.env` or `config.yaml` deeper in the task's folder, because a project's own tests often do.
+  `run_code` and `run_command` may not. `run_sandboxed(..., protected_names=True)` would close it for the check too.
+- The guard lives in the same process as the program (D32). A program that searches Python's internals can reach it.
+- On macOS a program that sets its own alarm cancels the one that ends it after its time. Children of a program that may
+  start programs can outlive a Bucephalus that was killed, on Linux and macOS.
+- Keeping a file's access list on macOS is tested in CI only. The packaged app's UTF-8 option (`packaging/build.py`) has
+  not been built yet.
+- Copilot (D97) gives no sign that an answer was cut at the output limit, so a cut tool call is not noticed there.
+
+## D105 - a finished GitHub task whose push was lost (2026-12-25)
+
+A GitHub task that was running when its program stopped is taken up again, and so is a lost merge step. One gap is left:
+when the program stops after the task is done and before its push, or before the question about the push, nobody takes up
+the push. A repair round that is stopped at that point stays open. The work is in the task's worktree, and
+`bucephalus pr <task>` pushes it by hand.
+**What closes it:** the poller takes up done tasks without a push, with care for tasks from before that change.
 
 ## D104 - G-F read-only GitHub MCP server: planned, not built (2026-12-21, Wave D)
 
@@ -166,8 +186,9 @@ and `effort.<level>`, which the adapter uses. It has no field for whether `think
 - `tiers.DISABLE_THINKING_UP_TO` lists the ids that accept disabled thinking and the highest effort they accept it
   at; any other id, a new one included, gets no `thinking` field when config asks for `disabled` (adaptive runs).
 - The adapter never sends `tool_choice`, so forced tool use needs no capability; effort is always sent explicitly.
-- A pinned id skips the Models API, so it has no capability record: adaptive thinking and every effort level are
-  assumed, as before M1.
+- A pinned id skips the Models API, so it has no capability record. `tiers` holds what the older ids take (the 4.5
+  models no adaptive thinking, Haiku 4.5 and Sonnet 4.5 no effort, Opus 4.5 up to `high`, the 4.6 models no `xhigh`);
+  for any other pinned id, adaptive thinking and every effort level are assumed. No live call has confirmed the list.
 - Mythos ids are not a tier and are priced only when listed in `cost.PRICES`.
 **What closes it:** a Models API capability for disabled thinking; then the table goes.
 
@@ -515,13 +536,6 @@ a power the user did not sign for.
 | MoA, cloud providers, OAuth | Data leaves the machine, and a benchmark run on a cloud provider no longer measures what the profile claims. | Only under `profile=mixed`, labelled in every result. The Keys page already refuses provider keys under `local`. |
 | Their docs in an iframe | The CSP forbids frames, and it would advertise their product. | None wanted; the Docs page reads our own files. |
 
-## D82 - a schedule from before sealing is trusted at its first tick (2026-11-08)
-
-Since 2026-11-08 a schedule's spec, goal and budget are sealed in the anchor when it is added, and a firing whose
-row no longer matches is refused, recorded as `tampered`, pauses the schedule and is reported by `verify`. A schedule
-added before then has no seal; its first tick (or Run now) seals it as it stands. An edit to the database before that
-first tick would be sealed with it. Closes when no unsealed schedule remains: remove and re-add old ones to be sure.
-
 ## D83 - webhooks are loopback only (2026-11-09)
 
 `POST /hooks/{name}` is the one console route that takes no bearer token, so it is the one that must never face a
@@ -621,7 +635,7 @@ docs leave open, and the code guesses:
 - `earliest_refresh_at` is ignored; the token is refreshed 5 minutes before `expires_in` runs out;
 - the ID token is not verified (no JWKS check, no nonce check): Bucephalus reads no identity from it, so
   `login_status` reports no plan name;
-- a refresh is serialized per process only; two processes refreshing at once can race the rotating refresh token;
+- two programs do not refresh at once (a lock file beside the keystore), so the rotating refresh token is not raced;
 - no separate weekly-cap code exists in the docs: `subscription_sharing_usage_limit_exceeded` (the 5-hour limit on
   Plus, or an app limit) is the `PlanLimit`.
 Not built: the `codex exec --json` fallback (X2 S3 step 5). Build it, like `claude_cli`, only if SIWC fails in
