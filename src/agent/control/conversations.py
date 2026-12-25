@@ -6,7 +6,7 @@ import uuid
 
 from ..cost import spend_view, spent_usd
 from ..kernel.db import transaction
-from ..kernel.events import EventLog
+from ..kernel.events import EventLog, IntegrityError
 from ..kernel.scope import run_root
 from ..kernel.tasks import create_task, load_task
 from ..kernel.types import Budget, TaskContract
@@ -150,9 +150,19 @@ def add_message(ctx, cid: str, text: str, scope: list[str], budget_usd: float | 
     return {"task_id": task.id, "conversation_id": cid, "position": pos}
 
 
-def thread(ctx, cid: str) -> dict:
+def _from_record(ctx, tid: str) -> dict:
     from .. import retries
-    from ..github.pr import pr_state
+    from ..github.pr import PrState, pr_state
+
+    try:
+        task = load_task(ctx.conn, tid)
+        return {"who": who(ctx, task), "why": retries.why_ended(ctx, task), "pr": pr_state(ctx.conn, tid).view(),
+                "retries": retries.shown(ctx, tid), "damaged": ""}
+    except IntegrityError as e:  # the other tasks of the conversation are still shown
+        return {"who": None, "why": "", "pr": PrState(False, None).view(), "retries": [], "damaged": str(e)}
+
+
+def thread(ctx, cid: str) -> dict:
     from ..plan.planner import load_plan
 
     conv = get_row(ctx.conn, cid)
@@ -175,10 +185,7 @@ def thread(ctx, cid: str) -> dict:
                       "body": plan.body()} if plan else None),
             "approvals": ctx.pending_approvals(tid),
             "answer": shown_answer(answer[0]) if answer else None,
-            "who": who(ctx, load_task(ctx.conn, tid)),
-            "why": retries.why_ended(ctx, load_task(ctx.conn, tid)),
-            "pr": pr_state(ctx.conn, tid).view(),
-            "retries": retries.shown(ctx, tid),
+            **_from_record(ctx, tid),
         })
     runs = {run_root(ctx.conn, i["task_id"]) for i in items}
     spent = {"usd": round(sum(spent_usd(ctx.conn, r) for r in runs), 6),

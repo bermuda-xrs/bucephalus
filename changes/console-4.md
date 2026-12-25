@@ -11,5 +11,5 @@
 - A Markdown file with very many brackets no longer freezes the page.
 - Importing a suite says in plain words which file has a wrong type or names a check that does not exist, and refuses two files with the same key. Nothing is imported then.
 - A program that connects to the live stream of a task again gets everything after the last recorded event, also the end. Live output no longer carries a number of its own.
-- One damaged record no longer takes the graph or the live output of the other tasks down. The damaged task says what is wrong with it.
+- One damaged record no longer takes the graph, its conversation or the live output of the other tasks down. The damaged task says what is wrong with it.
 - A task that is started again is followed live also when its old connection closes at that moment.

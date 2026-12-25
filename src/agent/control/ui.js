@@ -480,7 +480,7 @@ function renderItem(it) {
       ${S.conv ? `<button class="link" data-action="branchConversation" ${args(S.conv, it.task_id)}
         title="Move what follows into a new conversation that still sees the exchanges up to here">Cut here</button>` : ""}</div>
     ${findingsCard(it.task_id)}
-    ${S.damaged.has(it.task_id) ? `<p class="caveat">This task cannot be followed live: ${esc(S.damaged.get(it.task_id))}</p>` : ""}
+    ${it.damaged ? `<p class="caveat">${esc(it.damaged)}</p>` : S.damaged.has(it.task_id) ? `<p class="caveat">This task cannot be followed live: ${esc(S.damaged.get(it.task_id))}</p>` : ""}
     ${stateCard(it)}
     ${(it.approvals || []).map(g => approvalCard(g, it)).join("")}
   </article>`;

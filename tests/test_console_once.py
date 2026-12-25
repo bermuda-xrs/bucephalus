@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agent import stream as bus
+from agent.control import conversations
 from agent.control.events import stream_events, stream_many
 from agent.control.server import create_app
 from agent.control.server.shared import _runs
@@ -319,3 +320,16 @@ def test_a_damaged_task_leaves_the_stream_of_the_others_open(ctx, followed, dama
         seen.append((b["id"].split(":")[0], b["event"], json.loads(b["data"])))
     assert [(e, d) for t, e, d in seen if t == followed.id][-2:] == [("task.damaged", {"detail": SAYS.format(followed.id)}), ("stream.end", {})]
     assert [e for t, e, _ in seen if t == other.id][-3:] == ["tool.returned", "task.status", "stream.end"]
+
+
+def test_a_conversation_with_a_damaged_task_still_shows_its_other_tasks(ctx, api):
+    cid = conversations.create(ctx.conn, "g")["id"]
+    bad, good = (conversations.add_message(ctx, cid, g, ["work"], None, None)["task_id"] for g in ("the bad one", "the good one"))
+    for t in (bad, good):
+        set_status(ctx.conn, ctx.log, load_task(ctx.conn, t), TaskStatus.FAILED, "max_steps")
+    ctx.conn.execute("UPDATE events SET payload_json='broken' WHERE task_id=?", (bad,))
+    r = api.get(f"/conversations/{cid}")
+    assert r.status_code == 200, r.text
+    first, second = r.json()["items"]
+    assert first["goal"] == "the bad one" and first["damaged"] == SAYS.format(bad)
+    assert second["damaged"] == "" and second["why"] == "max_steps"
