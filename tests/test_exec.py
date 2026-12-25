@@ -87,3 +87,22 @@ def test_stream_json_escapes_characters_that_steer_a_terminal(exec_):
     assert code == 0
     assert not [c for c in out if c in odd and ord(c) > 0x7f]
     assert _lines(out)[-1]["answer"] == odd
+
+
+def test_a_pause_with_nothing_to_approve_names_only_the_command_that_works(ctx, exec_):
+    from agent.execute.tools.spec import reader
+    from agent.kernel.tasks import pause
+
+    ctx.tools.register(reader("wait", lambda c, t: {"ok": bool(pause(c.conn, t.id))}, {"type": "object", "properties": {}}, "x"))
+    code, out = exec_("--output-format", "stream-json", script=('<action tool="wait">{}</action>', FINAL))
+    last = _lines(out)[-1]
+    assert code == 4 and last["approval_id"] is None
+    assert last["next"] == f"bucephalus run {last['task_id']}"
+
+
+def test_a_pause_for_an_approval_names_both_commands(ctx, exec_):
+    ctx.config.autonomy.auto_review = False
+    write = '<action tool="write_file">{"path": "work/a.txt", "content": "x"}</action>'
+    _, out = exec_("--output-format", "stream-json", script=(write,))
+    last = _lines(out)[-1]
+    assert last["next"] == f"bucephalus approvals --decide {last['approval_id']} --yes && bucephalus run {last['task_id']}"

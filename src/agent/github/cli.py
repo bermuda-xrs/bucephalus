@@ -8,7 +8,7 @@ from rich.text import Text
 from .. import keystore
 from ..gitmode import GitModeError
 from ..kernel.tasks import load_task
-from . import app, intake
+from . import app, checks, intake
 from .client import Gh
 from .pr import pr_open
 from .runner import Poller, run_pending
@@ -77,7 +77,8 @@ def cmd_github(ctx, args, console) -> int:
         return 0
     try:
         if args.action == "run":
-            for r in run_pending(ctx, Gh(cwd=ctx.config.root), hurry=True):
+            gh = Gh(cwd=ctx.config.root)
+            for r in (*run_pending(ctx, gh, hurry=True), *checks.look(ctx, gh)):
                 console.print(Text(json.dumps(r, default=str)))
             return 0
         if not intake.listed(ctx.conn, "repo"):

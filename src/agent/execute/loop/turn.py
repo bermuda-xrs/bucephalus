@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from ...config import fill_ratio
@@ -28,8 +29,9 @@ from .checks import (EVALUATOR_RETURN, MAX_PAGE_HOLDS, MAX_STOP_BLOCKS, MAX_VERI
 from .dispatch import _changes_something, _release_decided, execute_action
 from .notes import (STUCK_HALT, _any_change_since, _changed_since, _error_of, _last_receipt_seq, _stuck_patterns,
                     _update_carry, _update_progress, _warn_if_stuck, _with_checklist)
-from .outcome import TaskPaused, TaskResult, _final_sweep, _verify, finish, is_done, not_started
-from .protocol import _canonical, _envelope, _fetch_body, _needs_body, _tool_list, parse_action
+from .outcome import TaskPaused, TaskResult, _final_sweep, _verify, finish, is_done, not_started, set_paused
+from .protocol import (ParsedAction, _canonical, _envelope, _fetch_body, _needs_body, _tool_list, _was_cut,
+                       parse_action)
 from .session import _checkpoint, _restore_park_seed, _session_boundary, _write_park_seed
 
 
@@ -41,33 +43,47 @@ def _verified_state(ctx, task_id: str) -> dict:
 
 
 def run_task(ctx, task_id: str, due=None) -> TaskResult:
-    from ...plan.board import by_hand, is_board, run_board
+    from ...plan.board import by_hand, is_board, run_board, try_again
     from ...runlock import task_lock
 
     with task_lock(ctx, task_id):
         if due is not None and not due():
             return TaskResult(task_id, "not_due")
-        task, board = load_task(ctx.conn, task_id), is_board(ctx, task_id)
+        task, started = load_task(ctx.conn, task_id), False
         if (refused := not_started(ctx, task)) is not None:
             return refused
-        retry = retries.failed_before(ctx, task, board)
-        if retry is not None and not retries.begin(ctx, task, retry):
-            return TaskResult(task_id, "retry_limit", reason=retries.shown(ctx, task_id)[-1])
-        if board:
-            return run_board(ctx, task_id)
-        with by_hand(ctx, task):
-            return _run_task(ctx, task_id, retry)
+        try:
+            board = is_board(ctx, task_id)
+            retry = retries.failed_before(ctx, task, board)
+            if board and retry is not None and retry.n <= retry.limit and (stuck := try_again(ctx, task_id)):
+                return TaskResult(task_id, "retry_limit", reason=retries.refuse(ctx, task, retry, stuck))
+            if retry is not None and not retries.begin(ctx, task, retry):
+                return TaskResult(task_id, "retry_limit", reason=retries.shown(ctx, task_id)[-1])
+            if board:
+                started = True
+                return run_board(ctx, task_id)
+            with by_hand(ctx, task):
+                started = True
+                return _run_task(ctx, task_id, retry)
+        except IntegrityError:
+            if not started:  # a run that started has set its own end
+                _halt(ctx, task)
+            raise
 
 
 def open_run(ctx, task) -> None:
     try:
         resume(ctx.conn, task.id, ctx.log, ctx.anchor)
     except IntegrityError:
-        set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "integrity_halt")
+        _halt(ctx, task)
         raise
     ctx.log.append(task.id, "integrity.verified", _verified_state(ctx, task.id))
     set_status(ctx.conn, ctx.log, task, TaskStatus.RUNNING)
     checkpoint(ctx.log, ctx.anchor, task.id)
+
+
+def _halt(ctx, task) -> None:
+    set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "integrity_halt")
 
 
 def _run_task(ctx, task_id: str, retry: retries.Retry | None = None) -> TaskResult:
@@ -80,7 +96,8 @@ def _run_task(ctx, task_id: str, retry: retries.Retry | None = None) -> TaskResu
         if load_task(ctx.conn, task.id).status == TaskStatus.RUNNING:
             ctx.log.append(task.id, "task.crashed", {"error": f"{type(e).__name__}: {e}"})
             charge(ctx.conn, ctx.log, task)
-            set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED, "crashed")
+            set_status(ctx.conn, ctx.log, task, TaskStatus.FAILED,
+                       "integrity_halt" if isinstance(e, IntegrityError) else "crashed")
         raise
 
 
@@ -230,7 +247,7 @@ def _work(ctx, task, retry: retries.Retry | None) -> TaskResult:
                 {"backend": backend.name, "output_tokens": resp.usage.output_tokens},
             )
 
-            parsed = _canonical(ctx, backend, parse_action(resp.text), resp.text)
+            parsed = _lost_call(ctx, resp) or _canonical(ctx, backend, parse_action(resp.text), resp.text)
             if _needs_body(ctx, backend, parsed):
                 parsed = _fetch_body(ctx, task, backend, prefix, tail, parsed, step)
             if parsed.thought or parsed.carry:
@@ -417,12 +434,29 @@ def _work(ctx, task, retry: retries.Retry | None) -> TaskResult:
         return _final_sweep(ctx, task, "crashed", best_answer, 0)
 
 
+CALL_CUT = ("Your reply reached the output limit before its tool call{tool} was complete. Nothing was written or run. Send a "
+            "smaller call: a short first part of a long text or program now, then add the rest with further calls.")
+CALL_BROKEN = ("The arguments of your tool call{tool} did not arrive whole. Nothing was written or run. Send the call again "
+               "with complete arguments.")
+_CALL_RX = re.compile(r'<action\s+tool="|<code>|"kind"\s*:\s*"(?:action|code)"')
+
+
+def _lost_call(ctx, resp) -> ParsedAction | None:
+    parsed = parse_action(resp.text)
+    if not resp.lost_call and not (parsed.kind == "none" and _was_cut(resp) and _CALL_RX.search(resp.text)):
+        return None
+    tool = f" to {parsed.tool}" if parsed.tool else ""
+    # the same raw text each time, so that a model whose every call is cut is stopped as stuck
+    return ParsedAction("none", raw=f"lost call{tool}",
+                        error=say(ctx, (CALL_BROKEN if resp.lost_call == "broken" else CALL_CUT).format(tool=tool)))
+
+
 def _park(ctx, task, entries, p: TaskPaused) -> TaskResult:
     charge(ctx.conn, ctx.log, task)
     _write_park_seed(ctx, task, entries)
-    set_status(ctx.conn, ctx.log, task, TaskStatus.PAUSED, p.reason)
+    reason = set_paused(ctx, task, p.reason)
     checkpoint(ctx.log, ctx.anchor, task.id)
-    return TaskResult(task.id, "paused", reason=p.reason, approval_id=p.approval_id)
+    return TaskResult(task.id, "paused", reason=reason, approval_id=p.approval_id)
 
 
 def _compact(ctx) -> bool:

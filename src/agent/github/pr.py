@@ -92,7 +92,7 @@ def pr_push(ctx, task, gh: Gh, remote: str = "origin", branch: str | None = None
     if url := gh.open_pr(branch, pr_state(ctx.conn, task.id).url):
         if ctx.log.has(task.id, "github.repaired"):
             gh.run("pr", "edit", url, "--body-file", "-", stdin=pr_body(ctx, task, w))
-        ctx.log.append(task.id, "pr.pushed", {"url": url, "branch": branch, "head": head, "who": w})
+        ctx.log.append(task.id, "pr.pushed", {"url": url, "branch": branch, "base": default or "main", "head": head, "who": w})
         out = {"url": url, "branch": branch, "who": w}
     else:
         out = _draft(ctx, task, gh, default, branch, w, head)
@@ -152,5 +152,5 @@ def _draft(ctx, task, gh: Gh, default: str, branch: str, w: dict, head: str) -> 
     url = next((ln.strip() for ln in reversed(r.stdout.splitlines()) if ln.strip().startswith("http")), None)
     if r.returncode != 0 or url is None:
         raise GitHubUnreachable(f"gh pr create failed: {(r.stderr or r.stdout).strip()[:300]}")
-    ctx.log.append(task.id, "pr.opened", {"url": url, "branch": branch, "base": default, "head": head, "who": w})
+    ctx.log.append(task.id, "pr.opened", {"url": url, "branch": branch, "base": default or "main", "head": head, "who": w})
     return {"url": url, "branch": branch, "who": w}

@@ -1307,6 +1307,21 @@
      },
      {
       "flags": [
+       "--at"
+      ],
+      "dest": "at",
+      "nargs": null,
+      "const": null,
+      "default": null,
+      "type": "int",
+      "choices": null,
+      "required": false,
+      "help": "the checkpoint with this number in --list",
+      "metavar": "NUMBER",
+      "kind": "_StoreAction"
+     },
+     {
+      "flags": [
        "--what"
       ],
       "dest": "what",

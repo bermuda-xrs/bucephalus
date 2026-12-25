@@ -6,7 +6,9 @@ from typing import Any
 
 from ...kernel.integrity import checkpoint
 from ...kernel.asks import answers
-from ...kernel.tasks import charge, set_status
+from ...kernel.db import transaction
+from ...kernel.events import EventLog
+from ...kernel.tasks import SUPERSEDED, charge, set_status, superseded
 from ...kernel.types import TaskStatus
 from ...ledger.artifacts import write_artifact
 from ...assure.verifiers import inspects
@@ -27,6 +29,13 @@ class TaskResult:
     steps: int = 0
     reason: str = ""
     approval_id: str | None = None
+
+
+def set_paused(ctx, task, reason: str) -> str:
+    with transaction(ctx.conn) as w:  # a person can correct the task while its last step still runs; that reason stays
+        reason = SUPERSEDED if superseded(w, task.id) else reason
+        set_status(w, EventLog(w), task, TaskStatus.PAUSED, reason)
+    return reason
 
 
 def is_done(status: str) -> bool:
@@ -126,8 +135,10 @@ def finish(
     if answer is not None:  # before the status: a finished task cannot be run again to get a lost answer
         write_artifact(ctx.conn, task.id, "answer", answer if isinstance(answer, str) else json.dumps(answer, indent=2),
                        heard_taint(ctx, task.id), {"source": "final"})
-    set_status(ctx.conn, ctx.log, task, mapping.get(status, TaskStatus.FAILED), status)
-    if mapping.get(status, TaskStatus.FAILED) != TaskStatus.PAUSED:
+    if mapping.get(status, TaskStatus.FAILED) == TaskStatus.PAUSED:
+        set_paused(ctx, task, status)
+    else:
+        set_status(ctx.conn, ctx.log, task, mapping.get(status, TaskStatus.FAILED), status)
         ctx.end_session(task.id, status)
     checkpoint(ctx.log, ctx.anchor, task.id)
 

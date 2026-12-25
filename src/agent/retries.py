@@ -103,6 +103,15 @@ def begin(ctx, task, retry: Retry) -> bool:
     return True
 
 
+def refuse(ctx, task, retry: Retry, why: str) -> str:
+    text = (f"The task was not tried again, because no blocked item can go on ({clean(why)[:300]}). Raise limits.max_retries, "
+            f"or make a new plan with: bucephalus plan {task.id} --board")
+    detail = {"what": "The task", "retry": retry.n, "max": retry.limit, "why": why, "stopped": True, "text": text}
+    ctx.log.append(task.id, "retry.stopped", detail)
+    notice(ctx, task.id, "retry", detail)
+    return text
+
+
 def _done_before(ctx, task_id: str) -> list[str]:
     rewound = ctx.log.last(task_id, "task.rewound")
     intents, out = {}, []

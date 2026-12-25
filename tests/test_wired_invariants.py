@@ -79,12 +79,16 @@ def test_skill_invocations_are_recorded_so_decay_has_data(ctx, workspace, script
     assert not any(a["skill"] == "useful" and a["why"] == "unused" for a in actions)
 
 
-def test_decay_still_demotes_a_genuinely_unused_skill(ctx):
+def test_decay_still_demotes_a_genuinely_unused_skill(ctx, monkeypatch):
+    from agent.skills import store
     from agent.skills.gate import decay_pass
 
     sid = ctx.skills.store("stale", "# stale\nwhen never\n\n## step\nx\n",
                            {"applies_when": "never"}, {})
+    now = store.time.time()
+    monkeypatch.setattr(store.time, "time", lambda: now - 31 * 86400)
     ctx.skills.set_status(sid, "promoted")
+    monkeypatch.undo()
     assert any(a["why"] == "unused" for a in decay_pass(ctx))
 
 

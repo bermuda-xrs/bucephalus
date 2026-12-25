@@ -12,7 +12,8 @@ if TYPE_CHECKING:
 from .. import keystore
 from ..config import BackendConfig
 from ..kernel.types import ModelResponse, TokenUsage
-from .base import BackendBase, BackendError, Billing, Retryable, retry_after
+from ..tokens import count_tokens
+from .base import CUT, BackendBase, BackendError, Billing, Retryable, retry_after
 from .ollama import DROPPED
 from .stall import (
     ModelStall,
@@ -56,6 +57,10 @@ def _usage(total, details, out) -> TokenUsage:
 def _with_output(watch: StallWatch) -> TokenUsage:
     u = watch.usage or TokenUsage()
     return u if u.output_tokens else u.model_copy(update={"output_tokens": watch.n})
+
+
+def _unreported(watch: StallWatch) -> int | None:
+    return None if watch.exact else max(watch.n, count_tokens("".join(watch.heard)))
 
 
 TRANSIENT = re.compile(r"server_error|rate_limit_exceeded|overloaded(_error)?|408|429|5\d\d")
@@ -130,17 +135,20 @@ class OpenAICompatibleBackend(BackendBase):
 
         read = _ChatStream(self, watch)
         text = self._stream("/chat/completions", body, read, on_chunk, t0, watch)
+        cut, lost = read.finish_reason in CUT, ""
         if read.calls:
             first = read.calls[min(read.calls)]
+            lost = _lost(cut, first["arguments"])
             text = json.dumps({"kind": "action", "tool": first["name"], "args": _args(first["arguments"])})
         else:
-            self._refuse_no_answer(text, tools, read.finish_reason == "length")
+            self._refuse_no_answer(text, tools, cut)
         watch.finish()
         return self._response(
             text,
             _with_output(watch),
             t0,
             {"finish_reason": read.finish_reason, "usage_reported": watch.exact},
+            lost_call=lost, unreported_output=_unreported(watch),
         )
 
     def _responses(self, prefix, tail, tools, max_tokens, temperature, schema, on_chunk, t0, watch) -> ModelResponse:
@@ -165,9 +173,11 @@ class OpenAICompatibleBackend(BackendBase):
         text = json.dumps({"kind": "action", "tool": blocks[0]["name"], "args": blocks[0]["input"]}) \
             if blocks else said
         reason = (final.get("incomplete_details") or {}).get("reason")
-        stop = "tool_use" if blocks else "max_tokens" if reason == "max_output_tokens" else "end_turn"
+        cut = reason in CUT
+        stop = "max_tokens" if cut else "tool_use" if blocks else "end_turn"
+        lost = _lost(cut, next(iter(read.calls.values()))["arguments"]) if blocks else ""
         if not blocks:
-            self._refuse_no_answer(said, tools, stop == "max_tokens")
+            self._refuse_no_answer(said, tools, cut)
         watch.finish()
         return self._response(
             text,
@@ -175,6 +185,7 @@ class OpenAICompatibleBackend(BackendBase):
             t0,
             {"stop_reason": stop, "model": self.model, "usage_reported": watch.exact,
              "content": [*([{"type": "text", "text": said}] if said else []), *blocks]},
+            lost_call=lost, unreported_output=_unreported(watch),
         )
 
     def _stream(self, path: str, body: dict, read, on_chunk, t0: float, watch: StallWatch) -> str:
@@ -271,6 +282,16 @@ class OpenAICompatibleBackend(BackendBase):
         raise e
 
 
+def _lost(cut: bool, raw: str) -> str:
+    if cut:
+        return "cut"
+    try:
+        json.loads(raw or "{}")
+    except ValueError:
+        return "broken"
+    return ""
+
+
 def _args(raw: str) -> dict:
     try:
         args = json.loads(raw or "{}")
@@ -300,7 +321,7 @@ class _ChatStream:
         if err := chunk.get("error"):
             err = err if isinstance(err, dict) else {"message": str(err)}
             raise self.backend._typed(err.get("code") or err.get("type"), 0, err.get("message") or "")
-        if u := chunk.get("usage"):
+        if (u := chunk.get("usage")) and u.get("prompt_tokens"):  # some servers send a usage of zeros
             self.watch.report(_usage(u.get("prompt_tokens"), u.get("prompt_tokens_details"), u.get("completion_tokens")))
         choices = chunk.get("choices") or []
         if not choices:
@@ -343,7 +364,7 @@ class _ResponsesStream:
         if e is None:
             return None
         kind = e.get("type", "")
-        if u := (e.get("response") or {}).get("usage"):
+        if (u := (e.get("response") or {}).get("usage")) and u.get("input_tokens"):
             self.watch.report(_usage(u.get("input_tokens"), u.get("input_tokens_details"), u.get("output_tokens")))
         if kind == "response.output_text.delta":
             return e.get("delta") or ""

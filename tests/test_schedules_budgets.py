@@ -20,6 +20,7 @@ from agent.context import AgentContext
 from agent.control.server import create_app
 from agent.cost import BudgetStop
 from agent.execute import cli as execute_cli
+from agent.execute.loop import run_task
 from agent.kernel.integrity import verify_all
 from agent.kernel.tasks import create_task, load_task, set_status, steer
 from agent.kernel.types import Budget, TaskContract, TaskStatus, TokenUsage
@@ -485,3 +486,21 @@ def test_a_scheduled_run_goes_on_when_the_question_of_its_child_is_answered(ctx,
     assert sched.runnable(ctx.conn) == []
     ctx.resolve_approval(aid, approve)
     assert sched.runnable(ctx.conn) == [top], "the parent goes on, and takes its child with it"
+
+
+@pytest.mark.parametrize("reply", [FINAL, '<action tool="git_push">{}</action>'], ids=["stops", "asks at the same time"])
+def test_a_run_corrected_while_it_works_does_not_block_its_schedule(ctx, reply):
+    base = _base()
+    _sched(ctx, created=base)
+    tid, kids = _fired(ctx, base), []
+
+    def corrected(prefix, tail):
+        kids.append(steer(ctx.conn, ctx.log, tid, "only one line").id)
+        return reply if reply != FINAL else '<action tool="list_dir">{"path": "work"}</action>'
+
+    ctx.backends["cloud"]._responder = corrected
+    [ran] = sched.run_due(ctx)
+    assert (ran["task_id"], ran["status"]) == (tid, "paused")
+    ctx.backends["cloud"]._responder = lambda prefix, tail: FINAL
+    assert run_task(ctx, kids[0]).status == "done"
+    assert _actions(sched.tick(ctx, now=base + 125)) == ["fired"]

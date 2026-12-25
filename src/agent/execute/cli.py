@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 
 from ..kernel.tasks import create_task
@@ -52,12 +53,13 @@ def cmd_rewind(ctx, args, console) -> int:
     if args.list:
         cps = list_checkpoints(ctx, args.task_id)
         for c in cps:
-            console.print(f"step {c['step']}  {(c['sha'] or '-')[:10]}  {c['entries']} ledger entries")
+            when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(c["at"]))
+            console.print(f"--at {c['event']}  step {c['step']}  {when}  {(c['sha'] or '-')[:10]}  {c['entries']} ledger entries")
         if not cps:
             console.print("this task has no checkpoints")
         return 0 if cps else 1
     try:
-        out = undo(ctx, args.task_id) if args.undo else rewind(ctx, args.task_id, args.step, args.what)
+        out = undo(ctx, args.task_id) if args.undo else rewind(ctx, args.task_id, args.step, args.what, args.at)
     except RewindError as e:
         console.print(str(e), style="red")
         return 1
@@ -137,8 +139,9 @@ def cmd_exec(ctx, args, console) -> int:
         finally:
             unsubscribe()
         if result.status == "paused":
+            allow = f"bucephalus approvals --decide {result.approval_id} --yes && " if result.approval_id else ""
             return done("paused", EXIT_PARKED, approval_id=result.approval_id, reason=result.reason,
-                        next=f"bucephalus approvals --decide {result.approval_id} --yes && bucephalus run {task.id}")
+                        next=f"{allow}bucephalus run {task.id}")
         ok = is_done(result.status)
         return done(result.status, 0 if ok else 2, result.answer, steps=result.steps)
     except Exception as e:  # noqa: BLE001
@@ -192,7 +195,9 @@ def register(sub) -> None:
     rw = sub.add_parser("rewind", help="put a task's files, conversation or both back to a step")
     rw.add_argument("task_id")
     rw.add_argument("--list", action="store_true", help="list the checkpoints")
-    rw.add_argument("--step", type=int, help="default: the latest checkpoint")
+    which = rw.add_mutually_exclusive_group()
+    which.add_argument("--step", type=int, help="default: the latest checkpoint")
+    which.add_argument("--at", type=int, metavar="NUMBER", help="the checkpoint with this number in --list")
     rw.add_argument("--what", choices=["code", "conversation", "both"], default="both")
     rw.add_argument("--undo", action="store_true", help="put the files back as before the last rewind")
     rw.set_defaults(fn=cmd_rewind)

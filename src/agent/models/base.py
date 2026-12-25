@@ -15,6 +15,8 @@ from ..kernel.types import ModelResponse, TokenUsage
 
 log = logging.getLogger(__name__)
 
+CUT = frozenset({"length", "max_tokens", "max_output_tokens", "model_context_window_exceeded"})
+
 OTHERS = re.compile(r"^(ANTHROPIC|OPENAI|XAI|GH|GITHUB|COPILOT|CLAUDE_CODE|AWS|AZURE|GOOGLE|GCLOUD|CLOUDSDK|CLOUD_ML|VERTEX)_"
                     r"|_KEY$|_TOKEN$|_PAT$|SECRET|PASSWORD|PASSPHRASE|CREDENTIAL", re.I)
 TOO_LONG = re.compile(r"context[ _-]?(length|window|size|limit)|maximum context|(long|\b\d+[km]) context|\btoo (long|large)\b"
@@ -123,13 +125,14 @@ class BackendBase:
         if not text.strip():
             raise (BackendError if text else Retryable)(f"{self.name} sent an empty reply")
 
-    def _response(self, text: str, usage: TokenUsage, t0: float, raw: dict) -> ModelResponse:
+    def _response(self, text: str, usage: TokenUsage, t0: float, raw: dict, **more) -> ModelResponse:
         return ModelResponse(
             text=text,
             usage=usage,
             backend=self.name,
             wall_ms=int((time.time() - t0) * 1000),
             raw=raw,
+            **more,
         )
 
 

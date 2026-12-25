@@ -30,6 +30,17 @@ def test_the_child_runs_isolated_and_is_told_it_is_inside():
     assert "isolated-path False" in r["stdout"], "the work directory is importable"
 
 
+@pytest.mark.parametrize("args, env", [(["-X", "utf8"], {}), ([], {"PYTHONUTF8": "1"})])
+def test_the_packaged_entry_speaks_utf8_whatever_the_system_uses(args, env):
+    # the entry of the packaged app, run here by the ordinary interpreter with another system encoding
+    code = "import sys; sys.stdout.write(sys.stdin.read()); sys.stderr.write('\u2713')"
+    drive = f"import sys; sys.path.insert(0, 'src')\nfrom agent.frozen import _interpret\n_interpret({[*args, '-c', code]!r})"
+    clean = {k: v for k, v in os.environ.items() if k not in ("PYTHONUTF8", CHILD_ENV)}
+    p = subprocess.run([sys.executable, "-c", drive], input="\u2713 \u0392\u03bf\u03c5".encode(), capture_output=True, timeout=60,
+                       env={**clean, "PYTHONIOENCODING": "ascii", **env}, cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    assert (p.returncode, p.stdout.decode(), p.stderr.decode()) == (0, "\u2713 \u0392\u03bf\u03c5", "\u2713")
+
+
 @frozen_only
 def test_frozen_the_sandbox_starts_the_binary_as_an_interpreter():
     assert interpreter_argv() == [sys.executable, SANDBOX_CHILD_FLAG]

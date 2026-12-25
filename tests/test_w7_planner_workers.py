@@ -366,3 +366,69 @@ def test_a_paused_items_lease_stops_counting_while_it_is_paused(ctx, task, monke
     monkeypatch.setattr(board, "_work", lambda c, cid: (children.append(cid), _finish(c, cid))[1])
     assert board.run_board(ctx, task.id, worker="other").status == "done"
     assert children[-1] == children[0]
+
+
+# ---- the work of an item that is done but was not merged
+
+def _no_commit(monkeypatch, times=99):
+    from agent import gitmode
+
+    real, left = gitmode.commit_scope, [times]
+
+    def broken(*a, **k):
+        left[0] -= 1
+        if left[0] >= 0:
+            raise gitmode.GitModeError("git commit-tree failed: disk full")
+        return real(*a, **k)
+
+    monkeypatch.setattr(gitmode, "commit_scope", broken)
+
+
+def _notices(ctx, task):
+    return [t for (t,) in ctx.conn.execute(
+        "SELECT json_extract(detail_json, '$.text') FROM notifications WHERE task_id=? ORDER BY rowid", (task.id,))]
+
+
+@needs_git
+@pytest.mark.parametrize("retries", [0, 1])
+def test_an_item_whose_commit_failed_is_not_done_and_the_user_is_told_where_it_is(ctx, task, repo, monkeypatch, retries):
+    ctx.config.limits.max_retries = retries
+    plan = _board(ctx, task, ["work/a"], ["work/b"], after={"2": ["1"]})
+    monkeypatch.setattr(board, "_work", _commit)
+    _no_commit(monkeypatch)
+    r = run_task(ctx, task.id)
+    assert r.status == "failed" and _status(ctx, task, plan) == ["blocked", "blocked"]
+    assert _events(ctx, task, "board.item_done") == []
+    child = _events(ctx, task, "board.item_blocked")[0]["child"]
+    assert (repo / ".bucephalus-worktrees" / child / "work" / "a" / "f.txt").is_file()
+    told = _notices(ctx, task)
+    assert len(told) == retries + 1
+    for text in (told[-1], r.answer):
+        assert "not merged" in text and f".bucephalus-worktrees/{child}" in text and "disk full" in text
+
+
+@needs_git
+def test_an_item_whose_commit_failed_once_is_done_again_and_merged(ctx, task, repo, monkeypatch):
+    plan = _board(ctx, task, ["work/a"])
+    monkeypatch.setattr(board, "_work", _commit)
+    _no_commit(monkeypatch, times=1)
+    assert run_task(ctx, task.id).status == "done" and _status(ctx, task, plan) == ["done"]
+    assert _git(repo, "show", f"bucephalus/{task.id}:work/a/f.txt") == "item 1"
+
+
+@needs_git
+def test_a_board_without_a_branch_of_its_own_does_not_call_unmerged_work_done(ctx, task, repo, monkeypatch):
+    from agent import gitmode
+
+    ctx.config.limits.max_retries = 0
+    plan = _board(ctx, task, ["work/a"])
+    monkeypatch.setattr(board, "_work", _commit)
+
+    def broken(*a):
+        raise gitmode.GitModeError("the branch could not be made")
+
+    monkeypatch.setattr(gitmode, "open_branch", broken)
+    assert run_task(ctx, task.id).status == "failed" and _status(ctx, task, plan) == ["blocked"]
+    child = _events(ctx, task, "board.item_blocked")[0]["child"]
+    assert f"branch bucephalus/{child}" in _notices(ctx, task)[-1]
+    assert _git(repo, "show", f"bucephalus/{child}:work/a/f.txt") == "item 1"

@@ -13,7 +13,8 @@ from .instrument.telemetry import Telemetry
 from .kernel.db import open_db
 from .kernel.events import EventLog, sha256_hex
 from .kernel.integrity import Anchor
-from .kernel.types import ModelResponse, Taint
+from .cost import Price
+from .kernel.types import ModelResponse, Taint, TokenUsage
 from .ledger.entries import LedgerEntry
 from .models.registry import (build_backends, cache_reporting_backend_names,
                               cloud_backend_names)
@@ -152,10 +153,13 @@ class AgentContext:
                 raise
             to = plan_limit.failover(self, task_id, b, e)
             return self.call_model(task, to, purpose, escalated=escalated, **kwargs)
+        guessed = resp.unreported_output is not None and b.price != Price()
+        if guessed:
+            resp.usage = TokenUsage(input_tokens=est, output_tokens=resp.unreported_output)
         cost = b.price.of(resp.usage)
         served = (resp.raw or {}).get("model")
         complete_call(self.conn, cid, resp.usage, cost, resp.wall_ms, model=served,
-                      price_flag="tier_max" if b.price.estimated else None)
+                      price_flag="tier_max" if b.price.estimated else "tokens_estimated" if guessed else None)
         if getattr(b, "tier", None) and (b.name, served) not in self._announced:
             self._announced.add((b.name, served))
             self.log.append(task_id, "model.resolved", {"backend": b.name, "tier": b.tier, "model": served})

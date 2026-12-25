@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -261,10 +265,13 @@ def test_a_task_held_by_another_run_is_not_run_twice(run):
     assert load_task(ctx.conn, task.id).status == before
 
 
-def test_a_rewind_voids_the_approvals_of_the_steps_it_undoes(run):
-    ctx, task, _ = run
+def test_a_rewind_voids_the_approvals_of_the_steps_it_undoes(ctx, task, workspace):
+    ctx.config.mechanisms.shadow_checkpoints = True
+    ctx.config.autonomy.approve_scoped_writes = True
     tool = ctx.tools.get("write_file")
     keep = ctx.request_approval(task, tool, {"path": "work/k", "content": "k"}, "r", 0)
+    ctx.backends["cloud"].queue(_write("one"), _write("twotwo"), FINAL)
+    run_task(ctx, task.id)
     pending = ctx.request_approval(task, tool, {"path": "work/p", "content": "p"}, "r", 1)
     approved = ctx.request_approval(task, tool, {"path": "work/a", "content": "a"}, "r", 2)
     ctx.resolve_approval(approved, True)
@@ -274,3 +281,157 @@ def test_a_rewind_voids_the_approvals_of_the_steps_it_undoes(run):
     assert ctx.resolve_approval(pending, True)["already_decided"] is True
     voided = [e["approval_id"] for e in _events(ctx, task, "approval.consumed") if e["outcome"] == "void"]
     assert sorted(voided) == sorted([pending, approved])
+
+
+# ---- a task that ran more than once: its step numbers start again in every run
+
+GIT_PUSH = '<action tool="git_push">{}</action>'
+JS = Path(__file__).resolve().parents[1] / "src" / "agent" / "control" / "ui.js"
+
+
+@pytest.fixture
+def two_runs(ctx, task, workspace):
+    ctx.config.mechanisms.shadow_checkpoints = True
+    ctx.config.autonomy.approve_scoped_writes = True
+    ctx.backends["cloud"].queue(_write("one"), _write("two"), _write("three"), GIT_PUSH)
+    ctx.resolve_approval(run_task(ctx, task.id).approval_id, False)
+    ctx.backends["cloud"].queue(_write("four"), _write("five"), GIT_PUSH)
+    ctx.resolve_approval(run_task(ctx, task.id).approval_id, False)
+    return ctx, task, workspace
+
+
+def _held(ctx, task):
+    return [(c["event"], c["step"]) for c in list_checkpoints(ctx, task.id) if c["sha"]]
+
+
+def test_a_checkpoint_of_any_run_can_be_named(two_runs):
+    ctx, task, ws = two_runs
+    before = ["", "one", "two", "three", "three", "four", "five"]
+    cps = _held(ctx, task)
+    assert [s for _, s in cps] == [0, 1, 2, 3, 0, 1, 2] and len({e for e, _ in cps}) == 7
+    for (event, step), text in list(zip(cps, before))[1:]:
+        out = rewind(ctx, task.id, event=event, what="code")
+        assert (out["event"], out["step"]) == (event, step)
+        assert (ws / "a.txt").read_text(encoding="utf-8") == text
+
+
+def test_a_step_number_of_two_runs_is_refused_and_the_choices_are_named(two_runs):
+    ctx, task, ws = two_runs
+    first, last = [e for e, s in _held(ctx, task) if s == 2]
+    with pytest.raises(RewindError, match=rf"2 checkpoints are at step 2.*{first}, {last}.*--at"):
+        rewind(ctx, task.id, step=2)
+    assert (ws / "a.txt").read_text(encoding="utf-8") == "five"
+    assert rewind(ctx, task.id, step=3, what="code")["step"] == 3, "only one run came this far"
+    with pytest.raises(RewindError, match="no checkpoint 99999"):
+        rewind(ctx, task.id, event=99999)
+
+
+def test_the_command_line_lists_and_takes_the_number_of_a_checkpoint(two_runs, capsys):
+    from rich.console import Console
+
+    from agent.cli import build_parser
+
+    ctx, task, ws = two_runs
+
+    def cli(*argv):
+        args = build_parser().parse_args(["rewind", task.id, *argv])
+        return args.fn(ctx, args, Console(width=400)), capsys.readouterr().out
+
+    event = [e for e, s in _held(ctx, task) if s == 1][-1]
+    assert f"--at {event}  step 1" in cli("--list")[1]
+    code, out = cli("--step", "1")
+    assert code == 1 and "--at" in out and str(event) in out
+    assert cli("--at", str(event), "--what", "code")[0] == 0
+    assert (ws / "a.txt").read_text(encoding="utf-8") == "four"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_the_console_goes_to_the_checkpoint_that_it_shows(two_runs):
+    from fastapi.testclient import TestClient
+
+    from agent.control.server import create_app
+
+    ctx, task, ws = two_runs
+    app = create_app(ctx)
+    c = TestClient(app, base_url="http://127.0.0.1", headers={"Authorization": f"Bearer {app.state.token}"})
+    cps = c.get(f"/tasks/{task.id}/checkpoints").json()
+    ui = JS.read_text(encoding="utf-8")
+    code = ("const S = {rewind: null}, esc = String, args = () => '', toast = () => {}, opened = () => {}, afterChange = () => {};\n"
+            f"const box = {{id: 'b'}}, document = {{getElementById: () => box}}, api = async () => ({json.dumps(cps)});\n"
+            "let sent; const post = async (_, body) => { sent = body; return {step: 0, kept: []}; };\n"
+            + "\n".join(re.search(rf"^(async )?function {f}\(.*?^}}", ui, re.S | re.M).group(0)
+                        for f in ("rewindBody", "showRewind", "doRewind"))
+            + "\n(async () => { await showRewind('t'); await doRewind('t', 'code');"
+              " console.log(JSON.stringify({sent, html: box.innerHTML})); })();")
+    r = subprocess.run(["node", "-"], input=code, capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert r.returncode == 0, r.stderr
+    got = json.loads(r.stdout)
+    labels = re.findall(r"<option[^>]*>(.*?)</option>", got["html"])
+    assert len(set(re.findall(r'<option value="(\d+)"', got["html"]))) == len(labels) == 7
+    assert "before step 3" in labels and "before step 1" not in labels, "a step of two runs also shows its time"
+    (ws / "a.txt").write_text("changed since", encoding="utf-8")
+    assert c.post(f"/tasks/{task.id}/rewind", json=got["sent"]).status_code == 200
+    assert (ws / "a.txt").read_text(encoding="utf-8") == "five", "the console starts at the latest checkpoint"
+
+
+def _deploy(ctx, workspace):
+    from agent.execute.tools.spec import ToolSpec
+    from agent.kernel.types import Taint
+
+    ctx.tools.register(ToolSpec(
+        "deploy", lambda c, k, where: {"ok": bool((workspace / "deployed").write_text(where))},
+        {"type": "object", "properties": {"where": {"type": "string"}}, "required": ["where"]},
+        True, Taint.USER, Taint.TRUSTED, always_ask="a deploy always asks"))
+    return '<action tool="deploy">{"where": "prod"}</action>'
+
+
+def test_an_approval_of_a_later_run_does_not_survive_a_rewind(two_runs):
+    ctx, task, ws = two_runs
+    ctx.backends["cloud"].queue(_deploy(ctx, ws))
+    r = run_task(ctx, task.id)
+    ctx.resolve_approval(r.approval_id, True)
+    rewind(ctx, task.id, step=3)
+    ctx.backends["cloud"].queue(FINAL)
+    run_task(ctx, task.id)
+    assert not (ws / "deployed").exists()
+
+
+def test_an_approval_asked_before_the_checkpoint_is_still_used(ctx, task, workspace):
+    ctx.config.mechanisms.shadow_checkpoints = True
+    ctx.config.autonomy.approve_scoped_writes = True
+    _deploy(ctx, workspace)
+    aid = ctx.request_approval(task, ctx.tools.get("deploy"), {"where": "prod"}, "r", 5)
+    ctx.backends["cloud"].queue(_write("one"), FINAL)
+    run_task(ctx, task.id)
+    rewind(ctx, task.id)
+    ctx.resolve_approval(aid, True)
+    ctx.backends["cloud"].queue(FINAL)
+    run_task(ctx, task.id)
+    assert (workspace / "deployed").read_text() == "prod"
+
+
+def test_an_approval_of_a_part_that_was_started_later_is_withdrawn_too(run):
+    from agent.kernel.types import Budget, TaskContract
+
+    ctx, task, _ = run
+    tool = ctx.tools.get("write_file")
+
+    def part():
+        t = create_task(ctx.conn, ctx.log, TaskContract(goal="part", artifact_scope=["work"]), Budget(usd=0.1, seconds=60),
+                        parent_id=task.id)
+        return t, ctx.request_approval(t, tool, {"path": "work/p", "content": "p"}, "r", 0)
+
+    child, of_child = part()
+    ctx.log.append(task.id, "delegation.opened", {"child_task_id": child.id})
+    _, of_correction = part()
+    ctx.resolve_approval(of_child, True)
+    rewind(ctx, task.id, step=0)
+    status = dict(ctx.conn.execute("SELECT id, status FROM approvals").fetchall())
+    assert status == {of_child: "void", of_correction: "pending"}
+
+
+def test_a_task_from_before_checkpoints_had_numbers_still_lists_and_rewinds(run):
+    ctx, task, ws = run
+    assert all("event" not in e and "at" not in e for e in _events(ctx, task, "checkpoint.shadow")), "the record did not change"
+    rewind(ctx, task.id, step=1, what="code")
+    assert (ws / "a.txt").read_text(encoding="utf-8") == "one"

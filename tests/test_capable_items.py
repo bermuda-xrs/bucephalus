@@ -79,3 +79,13 @@ def test_a_calc_result_releases_the_compute_hold(tmp_path, workspace):
         assert not _events(c, t, "compute_first.held")
     finally:
         c.close()
+
+
+def test_a_result_too_large_to_write_is_an_error_the_model_sees(ctx, task):
+    from agent.execute.loop import run_task
+    from agent.execute.tools.run import CALC as TOOL
+
+    ctx.tools.register(TOOL)
+    ctx.backends["cloud"].queue('<action tool="calc">{"expression": "(10**100)**50"}</action>', '<final>{"answer": "ok"}</final>')
+    assert run_task(ctx, task.id).status == "done"
+    assert "cannot be written out" in ctx.backends["cloud"].calls[-1]["tail"]
