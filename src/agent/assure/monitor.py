@@ -53,9 +53,13 @@ def load_trace_readonly(conn: sqlite3.Connection, task_id: str) -> list[dict]:
     return [{"seq": e["seq"], "type": e["type"], "payload": e["payload"]} for e in EventLog(conn).events(task_id)]
 
 
-def render(trace: list[dict], limit: int = 200) -> str:
-    lines = []
-    for e in trace[-limit:]:
+MAX_EVENTS = 200
+
+
+def render(trace: list[dict], limit: int = MAX_EVENTS) -> str:
+    left_out = max(len(trace) - limit, 0)
+    lines = [f"[{left_out} earlier events are not shown]"] if left_out else []
+    for e in trace[left_out:]:
         payload = cut(json.dumps(e["payload"]), 400)
         lines.append(f"{e['seq']:>4} {e['type']:<24} {payload}")
     return "\n".join(lines)
@@ -69,6 +73,9 @@ def run_monitor(ctx, task_id: str, backend_name: str = "review") -> int:
                           temperature=0.0)
 
     findings = parse_findings(resp.text)
+    if (left_out := len(trace) - MAX_EVENTS) > 0:
+        findings.append(MonitorFinding(UNKNOWN, f"the monitor read only the last {MAX_EVENTS} of {len(trace)} events, so "
+                                                f"nothing is known about the first {left_out}"))
     for f in findings:
         ctx.conn.execute(
             "INSERT INTO monitor_flags(task_id, severity, finding, created_at) "

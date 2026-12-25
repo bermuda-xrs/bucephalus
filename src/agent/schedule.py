@@ -111,8 +111,9 @@ class Cron:
         return max(self._repeated(base, min(t, base + MAX_SHIFT_S)), default=e)
 
     def _next_on_the_clock(self, t: float) -> float:
+        # a time in the hour that spring skips comes later than the clock says, so the search starts before t
         d = (datetime.fromtimestamp(t).replace(second=0, microsecond=0)
-             + timedelta(minutes=1))
+             + timedelta(minutes=1) - timedelta(seconds=MAX_SHIFT_S))
         end = d + timedelta(days=HORIZON_DAYS)
         while d < end:
             if d.month not in self.month:
@@ -135,7 +136,7 @@ class Cron:
         d = datetime.fromtimestamp(t).replace(second=0, microsecond=0)
         if d.fold:  # the first pass of this hour got further than the clock shows now
             d += timedelta(seconds=MAX_SHIFT_S)
-        stop = datetime.fromtimestamp(floor).replace(second=0, microsecond=0)
+        stop = datetime.fromtimestamp(floor).replace(second=0, microsecond=0) - timedelta(seconds=MAX_SHIFT_S)
         while d >= stop:
             if d.month not in self.month:
                 d = d.replace(day=1, hour=0, minute=0) - timedelta(minutes=1)

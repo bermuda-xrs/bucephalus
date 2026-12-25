@@ -228,11 +228,13 @@ def _names_something(v: str, root) -> bool:
 def _path_strings(key: str, value, extra: frozenset = frozenset(), by_value=False, root=None):
     keyed = key in _PATH_KEYS or key in extra or by_value == "all"
 
-    def walk(v):
+    def walk(v, is_key=False):
         if isinstance(v, str):
             uri = _file_uri_path(v) if by_value else None
             if uri is not None:
                 yield uri
+            elif is_key and not re.search(r"[~./\\]|^[A-Za-z]:", v):
+                return  # the name of a field, even if a folder has the same name
             elif keyed or (by_value and (_pathish_value(v) or _names_something(v, root)
                                          or (by_value == "write" and _file_like(v)))):
                 yield v
@@ -240,7 +242,8 @@ def _path_strings(key: str, value, extra: frozenset = frozenset(), by_value=Fals
             for x in v:
                 yield from walk(x)
         elif isinstance(v, dict):
-            for x in v.values():
+            for k, x in v.items():
+                yield from walk(str(k), is_key=True)
                 yield from walk(x)
 
     yield from walk(value)

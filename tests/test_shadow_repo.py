@@ -220,3 +220,41 @@ def test_a_restore_swaps_a_file_and_a_folder_of_the_same_name(repo):
     r.restore(sha)
     assert (root / "work" / "x").read_text(encoding="utf-8") == "a file"
     assert (root / "work" / "y" / "in.txt").read_text(encoding="utf-8") == "inside"
+
+
+LINES = {"lf.txt": b"a\nb\n", "crlf.txt": b"a\r\nb\r\n", "mixed.txt": b"a\r\nb\n", "id.txt": b"$Id$\n"}
+
+
+def _fill(root):
+    for name, data in LINES.items():
+        (root / "work" / name).write_bytes(data)
+
+
+@pytest.mark.parametrize("attributes", ["* text=auto\n", "*.txt text eol=crlf\n", "*.txt text\n", "*.txt ident\n",
+                                        "*.txt working-tree-encoding=UTF-16LE\n"])
+@pytest.mark.parametrize("where", [".gitattributes", "work/.gitattributes"])
+def test_a_restore_gives_back_every_byte_whatever_the_projects_attributes(repo, attributes, where):
+    r, root = repo
+    (root / where).write_text(attributes, encoding="utf-8")
+    _fill(root)
+    sha = r.checkpoint("step 0")
+    for name in LINES:
+        (root / "work" / name).write_bytes(b"changed by the task")
+    r.checkpoint("before rewind")
+    r.restore(sha)
+    assert {name: (root / "work" / name).read_bytes() for name in LINES} == LINES
+
+
+def test_a_shadow_repository_from_before_keeps_every_byte_from_now_on(repo):
+    r, root = repo
+    (root / ".gitattributes").write_text("*.txt text\n", encoding="utf-8")
+    _fill(root)
+    r.checkpoint("step 0")
+    (r.git_dir / "info" / "attributes").unlink(missing_ok=True)
+    (r.git_dir / "index").unlink()
+    r._git("add", "-A", "-f", "--", "work")  # noqa: SLF001 - what an older version left: copies with changed line endings
+    sha = r.checkpoint("step 1")
+    for name in LINES:
+        (root / "work" / name).write_bytes(b"changed by the task")
+    r.restore(sha)
+    assert {name: (root / "work" / name).read_bytes() for name in LINES} == LINES

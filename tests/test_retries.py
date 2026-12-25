@@ -304,3 +304,67 @@ def test_the_setting_is_in_the_config_page_and_zero_is_allowed(ctx):
     assert spec["value"] == 3 and config_page._check("limits.max_retries", spec, 0) == 0
     with pytest.raises(config_page.Refused):
         config_page._check("limits.max_retries", spec, -1)
+
+
+# ---- a board that ended with blocked items is run again
+
+def _blocked_board(ctx, task, *after):
+    from agent.plan import board
+    from agent.plan.planner import approve_plan
+    from agent.plan.types import Plan, PlanStep
+
+    plan = Plan(objective="o", steps=[PlanStep(id=str(n), intent=f"part {n}", success_criterion="always_pass",
+                                               artifact_scope=[f"work/{n}"], depends_on=list(d)) for n, d in enumerate(after, 1)]).seal()
+    board.write_board(ctx, task, plan)
+    approve_plan(ctx, task, plan)
+    return lambda: [i.status for i in board.items(ctx.conn, task.id, plan)]
+
+
+GONE = RuntimeError("the server went away")
+
+
+def _replies(ctx, *replies):
+    left = list(replies)
+
+    def reply(prefix, tail):
+        r = left.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    ctx.backends["cloud"]._responder = reply
+
+
+def test_running_a_board_again_starts_its_blocked_items_again(ctx, task, sent):
+    states = _blocked_board(ctx, task, [], ["1"], [])
+    _replies(ctx, GONE, FINAL)
+    assert run_task(ctx, task.id).status == "failed"
+    assert states() == ["blocked", "blocked", "done"]
+    _replies(ctx, FINAL, FINAL)
+    assert run_task(ctx, task.id).status == "done"
+    assert states() == ["done", "done", "done"]
+    assert [n["retry"] for n in _told(ctx, task)] == [1]
+
+
+def test_a_board_with_nothing_left_to_try_says_so_and_uses_no_retry(ctx, task, sent):
+    states = _blocked_board(ctx, task, ["2"], ["1"])
+    assert run_task(ctx, task.id).status == "failed" and states() == ["blocked", "blocked"]
+    for _ in range(2):
+        r = run_task(ctx, task.id)
+        assert r.status == "retry_limit" and f"bucephalus plan {task.id} --board" in r.reason and "item 1" in r.reason
+    assert load_task(ctx.conn, task.id).status == TaskStatus.FAILED
+    assert [n["stopped"] for n in _told(ctx, task)] == [True, True] and r.reason in sent[-1]
+    assert not ctx.log.has(task.id, "retry.started")
+
+
+def test_an_item_that_used_all_its_retries_goes_on_only_when_the_limit_is_raised(ctx, task):
+    ctx.config.limits.max_retries = 1
+    states = _blocked_board(ctx, task, [])
+    _replies(ctx, GONE)
+    run_task(ctx, task.id)
+    _replies(ctx, GONE)
+    assert run_task(ctx, task.id).status == "failed"
+    assert run_task(ctx, task.id).status == "retry_limit"
+    ctx.config.limits.max_retries = 2
+    _replies(ctx, FINAL)
+    assert run_task(ctx, task.id).status == "done" and states() == ["done"]

@@ -266,7 +266,7 @@ def _schema(raw: dict) -> dict:
     props = {_SAFE.sub("_", str(k)): _value(v, {"type": "string"}) for k, v in _props(raw).items()}
     req = raw.get("required") if isinstance(raw, dict) else None
     return {"type": "object", "properties": props,
-            "required": [r for r in (req if isinstance(req, list) else []) if r in props]}
+            "required": [r for r in (_SAFE.sub("_", str(r)) for r in (req if isinstance(req, list) else [])) if r in props]}
 
 
 def _originals(raw: dict) -> dict[str, str]:

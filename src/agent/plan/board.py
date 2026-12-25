@@ -80,6 +80,7 @@ def _replay(conn, task_id: str, state: dict[str, Item], since: int = -1) -> list
         etype, p = e["type"], e["payload"]
         i = state.setdefault(p["item"], Item(p["item"], "", ""))
         if etype in ("board.item_paused", "board.item_unpaused"):
+            i.note = "" if i.status == "blocked" else i.note
             i.status = "paused" if etype == "board.item_paused" else "todo"
         elif etype == "board.item_taken":
             i.status, i.child = "doing", p["child"]
@@ -190,6 +191,28 @@ def _unpause(ctx, task_id: str, plan) -> None:
         for i in items(w, task_id, plan):
             if i.status == "paused":
                 log.append(task_id, "board.item_unpaused", {"item": i.id, "child": i.child})
+
+
+def try_again(ctx, task_id: str) -> str | None:
+    # puts the blocked items that can be run once more back in line; if nothing is left to run, says why
+    from .planner import verify_plan_pin
+    from ..kernel.tasks import load_task
+
+    plan = verify_plan_pin(ctx, load_task(ctx.conn, task_id))
+    limit = ctx.config.limits.max_retries
+    with chain_lock(), transaction(ctx.conn) as w:
+        its = items(w, task_id, plan)
+        blocked = [i for i in its if i.status == "blocked"]
+        again = [i for i in blocked if i.returns < limit and _existing(ctx, i.child) is not None]
+        if blocked and not again and all(i.status in _FINISHED for i in its):
+            return "; ".join(f"item {i.id}: {i.note or 'blocked'}" for i in blocked)
+        log = EventLog(w)
+        for i in again:
+            log.append(task_id, "board.item_returned", {"item": i.id, "child": i.child, "reasons": i.note})
+        for i in blocked if again else ():
+            if i.child is None:  # it only waited for another item
+                log.append(task_id, "board.item_unpaused", {"item": i.id, "child": None})
+    return None
 
 
 def _held(its: list[Item], child_id: str) -> Item | None:
@@ -341,13 +364,22 @@ def _delegate(ctx, task, plan, item: Item, spec: str, branch: str | None):
     return ran["r"]
 
 
-def _merge(ctx, task, item: Item, child, branch: str) -> None:
-    from ..gitmode import merge_into
+def _merge(ctx, task, item: Item, child, branch: str | None) -> None:
+    from ..gitmode import WORKTREES, GitModeError, merge_into
 
-    row = ctx.log.last(child.id, "git.committed")
-    if row is None:
+    row, tree = ctx.log.last(child.id, "git.committed", "git.skipped"), ctx.log.has(child.id, "git.worktree")
+    if row is None or not (branch or tree):
         return
-    sha = merge_into(ctx.config.root, branch, row["payload"].get("sha"), f"bucephalus {task.id}: item {item.id}")
+    if row["type"] == "git.skipped":
+        where = f"the folder {WORKTREES}/{child.id}" if tree else "the project folder"
+        raise GitModeError(f"its work is not merged, it is only in {where}: {row['payload'].get('why')}")
+    kept = f"its work is not merged, it is only on the branch bucephalus/{child.id}"
+    if not branch:
+        raise GitModeError(f"{kept}: the run has no branch of its own")
+    try:
+        sha = merge_into(ctx.config.root, branch, row["payload"].get("sha"), f"bucephalus {task.id}: item {item.id}")
+    except (GitModeError, OSError) as e:
+        raise GitModeError(f"{kept}: {e}") from e
     ctx.log.append(task.id, "board.item_merged", {"item": item.id, "child": child.id, "sha": sha})
 
 
@@ -373,19 +405,19 @@ def _cycle(ctx, task, plan, item: Item, spec: str, branch: str | None):
             _settle(ctx, task.id, plan, item, "paused", {"reason": str(r.reason)[:300]})
             return "paused", r
     ok = child.status == TaskStatus.DONE
-    why = None if ok else _judged_out(ctx, child.id)
-    if ok and branch and _held(items(ctx.conn, task.id, plan), item.child) is not None:
+    why, unmerged = None if ok else _judged_out(ctx, child.id), False
+    if ok and _held(items(ctx.conn, task.id, plan), item.child) is not None:
         try:
             _merge(ctx, task, item, child, branch)
-        except (GitModeError, OSError) as e:
-            ok, why = False, str(e)[:500]
+        except GitModeError as e:
+            ok, why, unmerged = False, str(e)[:500], True
     if why and item.returns < ctx.config.limits.max_retries:
         retries.tell(ctx, task.id, f"Board item {item.id}", item.returns + 1, why)
         _settle(ctx, task.id, plan, item, "returned", {"reasons": why})
     elif ok:
         _settle(ctx, task.id, plan, item, "done", {})
     else:
-        if why and item.returns:
+        if why and (item.returns or unmerged):
             retries.tell(ctx, task.id, f"Board item {item.id}", item.returns, why, stopped=True)
         _settle(ctx, task.id, plan, item, "blocked", {"note": why or f"task {child.id} {child.status.value}"})
     return "settled", None

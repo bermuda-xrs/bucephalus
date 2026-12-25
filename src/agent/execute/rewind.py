@@ -17,7 +17,23 @@ class RewindError(RuntimeError):
 
 
 def list_checkpoints(ctx, task_id: str) -> list[dict]:
-    return [e["payload"] for e in ctx.log.events(task_id, "checkpoint.shadow")]
+    return [{**e["payload"], "event": e["seq"], "at": e["created_at"]} for e in ctx.log.events(task_id, "checkpoint.shadow")]
+
+
+def _choose(cps: list[dict], step: int | None, event: int | None) -> dict:
+    if event is not None:
+        if (cp := next((c for c in cps if c["event"] == event), None)) is None:
+            raise RewindError(f"no checkpoint {event}; have {[c['event'] for c in cps]}")
+        return cp
+    if step is None:
+        return cps[-1]
+    found = [c for c in cps if c["step"] == step]
+    if not found:
+        raise RewindError(f"no checkpoint at step {step}; have {[c['step'] for c in cps]}")
+    if len(found) > 1:
+        raise RewindError(f"this task ran more than once, so {len(found)} checkpoints are at step {step}: choose one of "
+                          f"{', '.join(str(c['event']) for c in found)}. List them with: rewind --list, then use --at NUMBER")
+    return found[0]
 
 
 @contextmanager
@@ -34,34 +50,39 @@ def _exclusive(ctx, task_id: str):
         lock.release()
 
 
-def _void_approvals(ctx, task_id: str, step: int) -> None:
+def _void_approvals(ctx, task_id: str, cp: dict) -> None:
     with transaction(ctx.conn) as w:
-        rows = w.execute(
-            "SELECT id, tool FROM approvals WHERE task_id=? AND consumed_at IS NULL AND status IN ('pending', 'approved') "
-            "AND CAST(step_id AS INTEGER) >= ?", (task_id, step)).fetchall()
-        for aid, tool in rows:
-            w.execute("UPDATE approvals SET status='void', consumed_at=? WHERE id=?", (time.time(), aid))
-            EventLog(w).append(task_id, "approval.consumed",
-                               {"approval_id": aid, "tool": tool, "decision": "void", "outcome": "void", "why": "rewound"})
+        log = EventLog(w)
+        kept = {e["payload"]["approval_id"] for e in log.events(task_id, "approval.asked") if e["seq"] < cp["event"]}
+        since = {task_id: 0.0}
+        for e in log.events(task_id, "delegation.opened"):
+            since[e["payload"]["child_task_id"]] = 0.0 if e["seq"] > cp["event"] else cp["at"]
+        for tid, at in since.items():
+            rows = w.execute("SELECT id, tool FROM approvals WHERE task_id=? AND consumed_at IS NULL "
+                             "AND status IN ('pending', 'approved') AND created_at>=?", (tid, at)).fetchall()
+            for aid, tool in rows:
+                if aid in kept:
+                    continue
+                w.execute("UPDATE approvals SET status='void', consumed_at=? WHERE id=?", (time.time(), aid))
+                log.append(tid, "approval.consumed",
+                           {"approval_id": aid, "tool": tool, "decision": "void", "outcome": "void", "why": "rewound"})
 
 
-def rewind(ctx, task_id: str, step: int | None = None, what: str = "both") -> dict:
+def rewind(ctx, task_id: str, step: int | None = None, what: str = "both", event: int | None = None) -> dict:
     if what not in MODES:
         raise RewindError(f"what must be one of {', '.join(MODES)}")
     with _exclusive(ctx, task_id):
-        return _rewind(ctx, task_id, step, what)
+        return _rewind(ctx, task_id, step, what, event)
 
 
-def _rewind(ctx, task_id: str, step: int | None, what: str) -> dict:
+def _rewind(ctx, task_id: str, step: int | None, what: str, event: int | None) -> dict:
     task = load_task(ctx.conn, task_id)
     if task.status == TaskStatus.RUNNING:
         raise RewindError("the task is running; pause it first")
     cps = list_checkpoints(ctx, task_id)
     if not cps:
         raise RewindError("this task has no checkpoints")
-    cp = cps[-1] if step is None else next((c for c in cps if c["step"] == step), None)
-    if cp is None:
-        raise RewindError(f"no checkpoint at step {step}; have {[c['step'] for c in cps]}")
+    cp = _choose(cps, step, event)
 
     undo, kept = None, []
     if what in ("code", "both"):
@@ -76,10 +97,11 @@ def _rewind(ctx, task_id: str, step: int | None, what: str) -> dict:
     if what in ("conversation", "both"):
         ctx.log.append(task_id, "task.park_seed",
                        {k: cp[k] for k in ("artifact", "sha256", "entries")})
-    _void_approvals(ctx, task_id, cp["step"])
-    ctx.log.append(task_id, "task.rewound", {"step": cp["step"], "what": what, "sha": cp.get("sha"), "undo": undo, "kept": kept})
+    _void_approvals(ctx, task_id, cp)
+    ctx.log.append(task_id, "task.rewound", {"step": cp["step"], "event": cp["event"], "what": what, "sha": cp.get("sha"),
+                                         "undo": undo, "kept": kept})
     set_status(ctx.conn, ctx.log, task, TaskStatus.PAUSED, f"rewound to step {cp['step']} ({what})")
-    return {"step": cp["step"], "what": what, "undo": undo, "kept": kept}
+    return {"step": cp["step"], "event": cp["event"], "what": what, "undo": undo, "kept": kept}
 
 
 def undo(ctx, task_id: str) -> dict:
