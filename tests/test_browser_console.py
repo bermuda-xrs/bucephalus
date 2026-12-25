@@ -1240,6 +1240,7 @@ def test_allowing_a_delegated_task_carries_it_on(console, ctx, monkeypatch, work
     console.page.locator("#needsList button").first.click()
     console.page.get_by_role("button", name="Allow this once").click()
     console.until("T.some(t => t[0] === 'Allowed once. It carries on.')")
+    console.until("document.querySelector('#items .status').textContent.includes('Done')")   # its words show before it has ended
     console.shows("written it")
     assert _bad(console) == [] and load_task(ctx.conn, child).status.value == "done"
     console.page.evaluate("t => { openTaskAlone(t); }", parent.id)
