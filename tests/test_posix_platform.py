@@ -91,7 +91,7 @@ def test_limits_are_set_by_a_trampoline_in_a_new_session(monkeypatch, mod, cappe
     assert "nproc" not in limits, "RLIMIT_NPROC counts every process the USER owns"
 
 
-def _run_limiter(monkeypatch, fail_on=None):
+def _run_limiter(monkeypatch, fail_on=None, modules=None, **more):
     calls = []
 
     class FakeResource:
@@ -113,9 +113,11 @@ def _run_limiter(monkeypatch, fail_on=None):
         raise SystemExit(code)
 
     monkeypatch.setitem(sys.modules, "resource", FakeResource)
+    for k, v in (modules or {}).items():
+        monkeypatch.setitem(sys.modules, k, v)
     monkeypatch.setattr(os, "execv", fake_execv, raising=False)
     monkeypatch.setattr(os, "_exit", fake_exit)
-    monkeypatch.setattr(sys, "argv", ["-c", json.dumps({"as": 1, "cpu": 2, "fsize": 3}),
+    monkeypatch.setattr(sys, "argv", ["-c", json.dumps({"as": 1, "cpu": 2, "fsize": 3, **more}),
                                       "/bin/child", "x"])
     try:
         exec(compile(posix.LIMITER, "<limiter>", "exec"), {"__name__": "__main__"})  # noqa: S102
@@ -134,6 +136,97 @@ def test_the_trampoline_sets_every_limit_then_becomes_the_child(monkeypatch):
 def test_a_refused_limit_means_the_child_never_runs(monkeypatch):
     calls, code = _run_limiter(monkeypatch, fail_on="AS")
     assert code == posix.REFUSED_EXIT
+
+
+@pytest.mark.parametrize("system", ["linux", "darwin"])
+def test_a_child_has_its_own_clock_and_on_linux_ends_with_its_parent(monkeypatch, system):
+    did = []
+    clock = types.SimpleNamespace(SIGALRM=14, SIGKILL=9, SIG_DFL=0, signal=lambda *a: did.append(("signal", *a)), alarm=lambda s: did.append(("alarm", s)))
+    libc = types.SimpleNamespace(CDLL=lambda name: types.SimpleNamespace(prctl=lambda *a: did.append(("prctl", *a))))
+    monkeypatch.setattr(sys, "platform", system)
+    _, execd = _run_limiter(monkeypatch, modules={"signal": clock, "ctypes": libc}, wall=22)
+    assert did == [("signal", 14, 0), ("alarm", 22)] + ([("prctl", 1, 9, 0, 0, 0)] if system == "linux" else [])
+    assert execd == ("/bin/child", ["/bin/child", "x"])
+
+
+def test_the_childs_own_clock_rings_after_the_callers(monkeypatch):
+    monkeypatch.setattr(posix.subprocess, "Popen", _FakePopen)
+    posix.spawn_limited(["child"], timeout_s=7, memory_bytes=1, max_processes=1, fsize_bytes=1)
+    argv = _FakePopen.last["argv"]
+    assert 7 < json.loads(argv[argv.index("-c") + 2])["wall"] <= 7 + 60
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_macos_keeps_the_access_list_and_attributes_of_a_changed_file(monkeypatch, tmp_path, fails):
+    old, new, asked = tmp_path / "old", tmp_path / "new", []
+    old.write_text("old")
+    new.write_text("new")
+
+    def copyfile(src, dst, state, flags):
+        asked.append((src, dst, flags.value))
+        return -1 if fails else 0
+
+    monkeypatch.setattr(darwin.ctypes, "CDLL", lambda *a, **k: types.SimpleNamespace(copyfile=copyfile))
+    if fails:
+        with pytest.raises(PermissionError, match="access list"):
+            darwin.swap_in(new, old)
+        assert old.read_text() == "old"
+    else:
+        darwin.swap_in(new, old)
+        assert old.read_text() == "new"
+    assert asked == [(os.fsencode(old), os.fsencode(new), 0b101)], "the lists and attributes, not the old time of change"
+
+
+def test_macos_a_new_file_that_cannot_take_the_place_can_still_be_removed(monkeypatch, tmp_path):
+    old, new, ran = tmp_path / "old", tmp_path / "new", []
+    old.write_text("old")
+    new.write_text("new")
+    monkeypatch.setattr(darwin.ctypes, "CDLL", lambda *a, **k: types.SimpleNamespace(copyfile=lambda *a: 0))
+    monkeypatch.setattr(darwin.posix, "swap_in", lambda *a: (_ for _ in ()).throw(PermissionError("denied")))
+    monkeypatch.setattr(darwin.subprocess, "run", lambda argv, **k: ran.append(argv))
+    with pytest.raises(PermissionError, match="denied"):
+        darwin.swap_in(new, old)
+    assert ran == [["/bin/chmod", "-N", str(new)]]
+
+
+@DARWIN_ONLY
+@pytest.mark.parametrize("rule", ["everyone allow read", "everyone deny delete"])
+def test_real_macos_a_saved_file_keeps_its_attribute_and_access_list(tmp_path, rule):
+    from agent.execute.tools.files import _save
+
+    old = tmp_path / "old"
+    old.write_text("old")
+    subprocess.run(["xattr", "-w", "user.note", "kept", str(old)], check=True)
+    subprocess.run(["chmod", "+a", rule, str(old)], check=True)
+    try:
+        _save(old, "new")
+        assert old.read_text() == "new"
+        assert subprocess.run(["xattr", "-p", "user.note", str(old)], capture_output=True, text=True).stdout.strip() == "kept"
+        assert rule in subprocess.run(["ls", "-le", str(old)], capture_output=True, text=True).stdout
+        assert [p.name for p in tmp_path.iterdir()] == ["old"]
+    finally:
+        subprocess.run(["chmod", "-N", str(old)], check=True)
+
+
+@POSIX_ONLY
+def test_real_a_child_does_not_outlive_a_caller_that_was_killed(tmp_path):
+    from agent.proc import _alive
+
+    note = tmp_path / "pid"
+    code = "import os, time\nopen('new', 'w').write(str(os.getpid()))\nos.rename('new', 'work/pid')\ntime.sleep(600)"
+    probe = ("import sys; sys.path.insert(0, 'src')\nfrom agent.platform import posix\nposix.WALL_GRACE_S = 5\n"
+             "from agent.execute.sandbox import run_sandboxed\n"
+             f"run_sandboxed({code!r}, [({str(tmp_path)!r}, 'work')], timeout_s=5)\n")
+    p = subprocess.Popen([sys.executable, "-c", probe], cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    end = time.monotonic() + 60
+    while not note.exists() and time.monotonic() < end:
+        time.sleep(0.05)
+    p.kill()
+    p.wait()
+    pid, end = int(note.read_text()), time.monotonic() + 60
+    while _alive(pid) and time.monotonic() < end:
+        time.sleep(0.2)
+    assert not _alive(pid)
 
 
 def test_the_watchdog_decides_on_the_process_group(monkeypatch):

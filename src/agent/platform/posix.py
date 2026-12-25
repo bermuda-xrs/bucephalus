@@ -13,11 +13,22 @@ from . import LimitsRefused  # noqa: F401
 WATCH_INTERVAL_S = 0.1
 _SIGKILL = getattr(signal, "SIGKILL", 9)
 REFUSED_EXIT = 126
+WALL_GRACE_S = 15  # the caller stops the program first; this is for a caller that is gone
 
 
 LIMITER = """\
 import json, os, resource, sys
 L = json.loads(sys.argv[1])
+if "wall" in L:
+    import signal
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.alarm(L["wall"])
+    if sys.platform.startswith("linux"):
+        try:
+            import ctypes
+            ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0)
+        except Exception:
+            pass
 try:
     if "as" in L:
         resource.setrlimit(resource.RLIMIT_AS, (L["as"], L["as"]))
@@ -274,7 +285,7 @@ def spawn_limited(argv: list[str], *, timeout_s: int, memory_bytes: int,
                   memory_by_rlimit: bool = True, **popen):
     from ..frozen import interpreter_argv
 
-    limits = {"cpu": int(timeout_s) + 1, "fsize": int(fsize_bytes)}
+    limits = {"cpu": int(timeout_s) + 1, "fsize": int(fsize_bytes), "wall": int(timeout_s) + WALL_GRACE_S}
     if memory_by_rlimit:
         limits["as"] = int(memory_bytes)
     wrapped = [*interpreter_argv(), "-c", LIMITER, json.dumps(limits), *argv]

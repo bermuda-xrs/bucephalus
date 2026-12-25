@@ -651,3 +651,63 @@ def test_a_worktree_that_cannot_be_copied_is_unavailable_and_nothing_is_imported
     with pytest.raises(IsolationUnavailable, match="locked"):
         go(tree, image, wsl)
     assert wsl.imported() == []
+
+
+class Stuck(FakeWsl):
+    """A WSL that knows its distros and cannot remove one while `stuck` is true."""
+
+    def __init__(self, how):
+        super().__init__()
+        self.how, self.stuck, self.there = how, True, []
+
+    def __call__(self, args, stdin=None, timeout=None):
+        if args[0] == "--import":
+            self.there.append(args[1])
+        if args[0] == "--unregister" and self.stuck:
+            self.calls.append(list(args))
+            if isinstance(self.how, BaseException):
+                raise self.how
+            return 1, b"in use"
+        if args[0] == "--unregister":
+            self.there.remove(args[1])
+        self.listing = chr(10).join(self.there).encode()
+        return super().__call__(args, stdin, timeout)
+
+
+@pytest.mark.parametrize("how", [subprocess.TimeoutExpired(["wsl"], 5), OSError("wsl is gone"), 1], ids=["slow", "gone", "refused"])
+def test_a_system_that_could_not_be_removed_is_named_and_removed_by_the_next_run(tree, image, caplog, how):
+    wsl = Stuck(how)
+    assert go(tree, image, wsl).output == "ran\n"
+    [left] = wsl.there
+    assert left in caplog.text and "--unregister" in caplog.text
+    assert ["--terminate", left] in wsl.calls
+    wsl.stuck = False
+    caplog.clear()
+    go(tree, image, wsl)
+    assert wsl.there == [] and not caplog.text
+
+
+def test_a_system_that_another_run_is_using_is_not_removed(tree, image):
+    wsl, seen = Stuck(1), []
+    wsl.stuck = False
+
+    class Outer(FakeWsl):
+        def __call__(self, args, stdin=None, timeout=None):
+            if stdin is not None:
+                go(tree, image, wsl)
+                seen.append(list(wsl.there))
+            return wsl(args, stdin, timeout)
+
+    go(tree, image, Outer())
+    assert [len(s) for s in seen] == [1] and wsl.there == []
+
+
+def test_an_import_that_failed_leaves_nothing_to_warn_about(tree, image, caplog):
+    class NeverMade(FakeWsl):
+        def __call__(self, args, stdin=None, timeout=None):
+            got = super().__call__(args, stdin, timeout)
+            return (1, b"There is no distribution with the supplied name.") if args[0] == "--unregister" else got
+
+    with pytest.raises(IsolationUnavailable, match="import said no"):
+        go(tree, image, NeverMade(import_code=1))
+    assert not caplog.text

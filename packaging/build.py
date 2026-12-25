@@ -29,7 +29,7 @@ def build(name: str, entry: Path, extra: list[str], console: bool = True) -> Pat
     import PyInstaller.__main__
 
     args = [str(entry), "--noconfirm", "--onedir",
-            "--console" if console else "--windowed", "--name", name,
+            "--console" if console else "--windowed", "--name", name, "--python-option", "X utf8",
             "--distpath", str(OUT / "dist"), "--workpath", str(OUT / "work"),
             "--specpath", str(OUT), "--collect-submodules", "agent",
             "--collect-data", "agent",

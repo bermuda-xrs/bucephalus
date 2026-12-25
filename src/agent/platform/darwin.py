@@ -5,11 +5,12 @@ import os
 import struct
 import subprocess
 import time
+from pathlib import Path
 
 from . import posix
 from .posix import (  # noqa: F401
     WATCH_INTERVAL_S, awake_seconds, background_popen_flags, exit_note, forks_unseen, has_data_streams, hold_awake, kill_tree_signal,
-    link_names, lock_file, null_names, over_limits, spawn_denied_processes, spawn_tree, stdlib_data, swap_in,
+    link_names, lock_file, null_names, over_limits, spawn_denied_processes, spawn_tree, stdlib_data,
     unlock_file, wsl_exe)
 
 RUSAGE_INFO_V4 = 4
@@ -176,3 +177,17 @@ def limits_note(timeout_s: int, memory_bytes: int, max_processes: int) -> str:
 
 def spawn_limited(argv: list[str], **kw):
     return posix.spawn_limited(argv, memory_by_rlimit=False, **kw)
+
+
+COPYFILE_ACL, COPYFILE_XATTR = 1 << 0, 1 << 2
+
+
+def swap_in(new: Path, old: Path) -> None:
+    lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    if lib.copyfile(os.fsencode(old), os.fsencode(new), None, ctypes.c_uint32(COPYFILE_ACL | COPYFILE_XATTR)) != 0:
+        raise PermissionError(ctypes.get_errno(), f"the access list and attributes of {old} could not be kept")
+    try:
+        posix.swap_in(new, old)
+    except PermissionError:  # the list can forbid deleting, and then the new file could not be cleaned up either
+        subprocess.run(["/bin/chmod", "-N", str(new)], check=False, capture_output=True, timeout=30)
+        raise
