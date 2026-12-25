@@ -442,7 +442,7 @@ class _Loader(yaml.SafeLoader):
             raise yaml.constructor.ConstructorError(None, None, None, node.start_mark) from None
 
 
-def _read_yaml(path: Path) -> dict[str, Any]:
+def read_yaml(path: Path) -> dict[str, Any]:
     # the parser's own message quotes the broken line, and that line can hold a password
     try:
         raw = yaml.load(path.read_text(encoding="utf-8"), _Loader)  # noqa: S506  (a SafeLoader)
@@ -465,7 +465,7 @@ def _read_yaml(path: Path) -> dict[str, Any]:
 def load_config(path: str | Path = "config.yaml",
                 profile: str | None = None) -> Config:
     path = Path(path)
-    raw = _read_yaml(path)
+    raw = read_yaml(path)
     from .paths import ensure_state_dirs, state_root
 
     raw["root"] = str(state_root(path))

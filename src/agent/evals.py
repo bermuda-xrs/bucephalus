@@ -192,10 +192,11 @@ def cmd_tune(ctx, args, console) -> int:
     import yaml
 
     from . import families
+    from .config import read_yaml
     from .models import local
     from .paths import user_data_dir
 
-    raw = yaml.safe_load(Path(ctx.config.source_path).read_text(encoding="utf-8")) or {}
+    raw = read_yaml(Path(ctx.config.source_path))
     if not (raw.get("backends") or {}).get("cloud"):
         console.print(f"tune needs a model service to measure; set backends.cloud in {ctx.config.source_path}")
         return 2
