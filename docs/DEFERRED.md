@@ -35,8 +35,29 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D103 | open: G-E self-hosted Actions runner is planned, not built |
 | D104 | open: G-F read-only GitHub MCP server is planned, not built |
 | D90 | open: search is BM25 only, and `run` has no writer yet |
+| D105 | open: a GitHub program that stops between a finished task and its push leaves the push undone |
+| D106 | known: what the sandbox still allows, and what was not tried on a real Mac or in the packaged app |
 
 ---
+
+## D106 - limits of the sandbox after the second review (2026-12-25)
+
+- The pytest check may read a `.env` or `config.yaml` deeper in the task's folder, because a project's own tests often do.
+  `run_code` and `run_command` may not. `run_sandboxed(..., protected_names=True)` would close it for the check too.
+- The guard lives in the same process as the program (D32). A program that searches Python's internals can reach it.
+- On macOS a program that sets its own alarm cancels the one that ends it after its time. Children of a program that may
+  start programs can outlive a Bucephalus that was killed, on Linux and macOS.
+- Keeping a file's access list on macOS is tested in CI only. The packaged app's UTF-8 option (`packaging/build.py`) has
+  not been built yet.
+- Copilot (D97) gives no sign that an answer was cut at the output limit, so a cut tool call is not noticed there.
+
+## D105 - a finished GitHub task whose push was lost (2026-12-25)
+
+A GitHub task that was running when its program stopped is taken up again, and so is a lost merge step. One gap is left:
+when the program stops after the task is done and before its push, or before the question about the push, nobody takes up
+the push. A repair round that is stopped at that point stays open. The work is in the task's worktree, and
+`bucephalus pr <task>` pushes it by hand.
+**What closes it:** the poller takes up done tasks without a push, with care for tasks from before that change.
 
 ## D104 - G-F read-only GitHub MCP server: planned, not built (2026-12-21, Wave D)
 

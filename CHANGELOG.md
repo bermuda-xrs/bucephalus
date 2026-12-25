@@ -10,6 +10,619 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Tools, plans and approvals, second round - 2026-12-25 (no HARNESS_VERSION change: no prompt bytes)
+
+- A rewind goes to the checkpoint that you choose, also when the task ran more than once. Each run counts its steps from
+  0 again, so one step number can stand for several checkpoints. `bucephalus rewind <task> --list` now shows a number
+  and a time for each one, and `--at NUMBER` picks it. `--step N` still works when only one checkpoint has that step;
+  otherwise it changes nothing and names the numbers to choose from. The console shows the time where a step occurs
+  twice. Tasks from before this version list and rewind in the same way.
+- A rewind withdraws every unused approval that was asked for after the checkpoint, whichever run asked, and also those
+  of a part that the task handed out after it. An approval that was asked for before the checkpoint stays valid.
+- A rewind gives back every byte of a file. Line endings no longer change when the project has a `.gitattributes`.
+  Checkpoints made by an older version keep the line endings that they were saved with.
+- The names inside an object argument of a tool are checked like the values: for text that came from outside, and for
+  paths outside the task's scope. Ordinary field names such as `title` or `Due date` are not affected.
+- In git mode, a board item is done only when its work is merged. If its commit or its merge fails, the item is tried
+  again or blocked, and you are told why and in which folder or on which branch the work is.
+- Running a board with blocked items again starts those items again. If none of them can go on, no retry is used, and
+  you are told to raise `limits.max_retries` or to make a new plan.
+- Correcting a scheduled task while it works no longer stops its schedule.
+- When you refuse an action and the run then crashes, the model is told of the refusal when the task goes on.
+- A tool result that cannot be written out, such as a number with thousands of digits, is an error that the model sees.
+  It no longer ends the run.
+- `bucephalus exec` prints only the command that works when a task pauses with nothing to approve.
+- A required argument of an MCP tool is shown to the model as required, also when its name has a hyphen.
+- A task whose record is found damaged before its run opens ends as failed, with the reason `integrity_halt`, like one
+  whose damage is found later. A finished task stays finished.
+
+## Damaged records are found, and a deletion and a start no longer cross - 2026-12-25 (no HARNESS_VERSION change: no prompt bytes)
+
+- A record that cannot be read is reported as a break in its task's chain, with its number. Before, one such record stopped the whole check, so no other finding was shown. A task with such a record is stopped when it starts, like after any other break.
+- Reading a damaged record says that it is damaged and names `bucephalus verify`.
+- The check now covers the very text and form in which a record is stored, not only what it means. Records from every earlier version still verify, and a long record is checked no slower than before.
+- A record with numbered names, such as 9 and 10, no longer counts as changed.
+- A task that starts while it is being deleted is either deleted and never runs, or runs and is not deleted, and you are told which. The same holds when a new task joins the conversation, or a finished one is steered, at that moment. Other tasks can go on writing while a long record is checked before its deletion.
+- A task that you delete while a check is running is no longer reported as "history rewritten". A task that disappears in any other way is reported at once, also when it had no checkpoint yet.
+- The console notices a changed record also while another part of the program is reading.
+
+## The sandbox: names, tool calls, characters and time - 2026-12-25 (no HARNESS_VERSION change: only a refusal message adds text)
+
+- A protected file stays protected however its name is spelled: in capitals, with a dot or space behind it, or by its short
+  Windows name. Code that the agent runs is now refused the same names as its file tools, at any depth in the task's
+  folders: `.env`, `config.yaml`, `policy.md`, `anchor` and `skills_store`.
+- Text in a file that a program prints can no longer be taken for a tool call.
+- With writes allowed without asking, only a text that stands whole in the program itself reaches your memory or a tool that sends
+  something out. A text, number or name that the program got elsewhere is refused there, and the agent is told to make the
+  call outside the program. So is a sentence that the program fills in with a value. Files that a program opened by itself now count as read by the agent: copying their text into
+  another file through a tool, or into code, is refused inside a program where it would need your approval outside it.
+- Programs and tests run in UTF-8, so printing Greek, Korean or a check mark no longer fails on Windows. Files that a
+  program opens without naming an encoding are now read as UTF-8 too; the packaged app is now built to do the same.
+- `asyncio` works in programs, commands and the pytest check. The network stays closed: a loop
+  gets one pair of sockets that are joined only to each other, and on Windows two ways to the network that the sandbox did
+  not see are closed.
+- A program can no longer end or signal your other programs, unless it may start programs.
+- On Windows, a file that gets a new name in other capitals keeps the change, and gets the new name.
+- A program that leaves another one running no longer holds the run past its time limit.
+- On Linux and macOS, a program ends by itself when Bucephalus is killed: at once on Linux, and at most about 15 seconds
+  after its time limit on macOS.
+- A program that starts another one through a tool gets only the time that is left.
+- An isolated system that could not be removed is tried again, by the next run too, and the log names it and how to remove it.
+- Code with Windows line ends runs unchanged. `Path.home()`, `getpass.getuser()` and copying a file that may be read work.
+- On macOS, a file that the agent changes keeps its access list and attributes.
+- A tool call right after a line that was printed without its end no longer waits until the time is up.
+
+## Review round close - 2026-12-25 (HARNESS_VERSION 31; the prompt digest is that of 30)
+
+- HARNESS_VERSION 31 closes the review round that began on 2026-12-23. A review of the whole code found 256 things, and a
+  second review by fresh readers, of what the fixes had changed, found 68 more. All are fixed, each with a test.
+- The fixed prompt text is the same as in 30. What a model reads can still differ: cut text says that it was cut, a refused
+  or lost call is named, a check says why it failed, and a retry names the failure before it. So a run on 31 does not
+  compare exactly with one on 30.
+- The Changes view and `bucephalus diff` keep the calls of each run apart when a task ran more than once.
+- The Config page names the file and the line of a damaged config, and no text from it.
+
+## Telegram, GitHub, skills and terminal: nothing is left behind after a stop - 2026-12-25 (no HARNESS_VERSION change: no prompt bytes)
+
+- A Telegram or GitHub task that was running when its program stopped is taken up again at the next start. It counts as a
+  retry: you are told, the model is told, and `limits.max_retries` holds. A task that another program still runs is left
+  alone. A task without retries left ends as failed, the sender hears it, and it no longer fills the Telegram queue.
+- A Telegram answer that could not be sent, or that was finished as the bot stopped, is sent at the next start. If the bot
+  stops at the very moment of sending, the answer can arrive twice.
+- A review comment for a GitHub task whose program stopped is kept until the task has run again, instead of being dropped.
+- The merge step after the checks survives a timeout and a restart. An error is told and tried again, up to
+  `limits.max_retries`, and then you are asked. `bucephalus github poll` takes up a merge step that was lost, and so does
+  the next `bucephalus github run` once the checks have ended. You are not asked twice about the same push. When the push is
+  more than a day old, you are asked instead of a merge by itself. A pull request
+  that you merged or closed yourself is left alone, and so is one that was pushed while `github.merge` was `never`.
+- A pull request whose target branch was changed is not merged by itself. You are asked, and the question names the branch. An
+  approval counts only for the branch it named.
+- `bucephalus skills --decay` no longer counts trials as uses of the other skills, and it calls a skill unused only when it
+  was accepted more than 30 days ago.
+- `bucephalus skills --add` with a skill that is already stored says so, instead of ending with an error.
+- In the terminal UI, allowing or refusing a request of a delegated task continues the task that waits for it. Signing a plan
+  while "send back" is open ends the sending back, and the UI no longer crashes on the next message.
+
+## Models and core: cut tool calls, clock changes, honest checks and clear errors - 2026-12-25 (no HARNESS_VERSION change: no fixed prompt text; the model gets a new note only after a call that did not arrive whole)
+
+- **A tool call that did not arrive whole is never run.** When an answer reaches the output limit inside a tool call, or its arguments are damaged, nothing is written or run. The model is told, and asked for a smaller call. A model whose every call is cut is stopped as stuck.
+- **With Ollama's own tool mode, a sentence before a tool call no longer ends the task.** The call is run.
+- **A schedule in the hour that the clock skips in spring runs that day**, at the same distance from midnight: 02:30 runs when the clock shows 03:30. Several times in that hour each run once.
+- **A paid server that reports no usage is charged an estimate** of what was sent and received, so the budget holds. The call is marked as estimated. Free and local servers still cost nothing.
+- **The pytest check needs at least one test that passed.** When every test was skipped or expected to fail, it says so and gives the reasons.
+- **The pytest and ruff checks look at every folder of the task**, not only the first. A single file in the task's scope is named as not checked.
+- **The monitor says how many events it did not read.** A long task no longer comes back as plainly clean when its start was left out.
+- **A damaged config file gives a short message** with the file and the line, and never a value from the file. A setting of the wrong kind is named.
+- **A `.env` file that begins with a byte order mark is read whole**, UTF-16 files from Windows tools included.
+- **A lock that could not be taken is let go**, and a released lock is not shown as held when another program is reading its status.
+- **An exact id of an older Claude model is sent only what it takes**: no adaptive thinking for the 4.5 models, and no effort for Haiku 4.5 and Sonnet 4.5. An effort that the model does not have is named before the call.
+
+## Console: one click does one thing, and only to what you see - 2026-12-25 (no HARNESS_VERSION change: no prompt bytes)
+
+- "Allow this once" and "Refuse" on a delegated task or on an item of a run board now start the task that waits for it. Before, both stayed paused while the page said "It carries on". The page now says so when a task does not go on, and why.
+- A double click on "Draft a plan" makes and pays for one plan, also when two windows ask at the same moment. A double click on "Sign and run", "Run", "Resume", "Send back" or "Allow this once" is quiet instead of an error.
+- "Draft a plan" on a task outside a conversation shows that it is at work.
+- While a conversation loads, or when it cannot be loaded, the page no longer shows the one before it. Pin, archive, merge, export, rename and send wait until it is there, and there is a button to try again.
+- When you keep an unsaved edit, Files goes back to the task of that edit, and saving records it on that task. Before, the page was blank and the edit could be recorded on another task.
+- The secret of a new webhook is kept until it was on the screen. Before, it was lost when you opened another page too soon.
+- An open Rewind or Changes box no longer stops updates in other conversations.
+- A link shows its real address in two more cases in which its text looked like another address. An underscore or a star after a link no longer breaks it.
+- A Markdown file with very many brackets no longer freezes the page.
+- Importing a suite says in plain words which file has a wrong type or names a check that does not exist, and refuses two files with the same key. Nothing is imported then.
+- A program that connects to the live stream of a task again gets everything after the last recorded event, also the end. Live output no longer carries a number of its own.
+- One damaged record no longer takes the graph, its conversation or the live output of the other tasks down. The damaged task says what is wrong with it.
+- A task that is started again is followed live also when its old connection closes at that moment.
+
+## Skills and measurement count what they should - 2026-12-24 (no HARNESS_VERSION change: no prompt bytes)
+
+- A task marked "never break this task" now stops the promotion of a skill that breaks it, in `bench/run.py paired`, `skills --gate` and the console. The mark was stored but never used.
+- One skill version gets one fixed set of trials. Its first `paired` run fixes the tasks, a pair with a result is never run again, and there is no verdict before every pair has a result. Pairs that never got one (a crash, a plan limit, no budget to start) are completed by the same command. A new version starts fresh. Where an older database holds repeated results, the first one counts.
+- Paired trials use the budget that the suite gives a task.
+- A skill needs 5 uses in the last 30 days before a poor success rate can demote it. A skill without any use is still demoted as unused.
+- A skill file with Windows line endings can be loaded after it is stored, and its front matter is read.
+- A damaged skill is left out of a task, the user is told how to repair it, and the task goes on. It also no longer stops the decay pass.
+- With the judge on, the check pass rate counts one result per attempt; it could show 200%.
+- A benchmark reset stays inside its own folder: links in it are removed and what they point to is kept, and a path that goes through a link is refused.
+- Two skills stored at the same moment get two versions, and neither replaces the other.
+- A suite import is saved whole or not at all.
+
+## Schedules and budgets keep their word - 2026-12-24 (no HARNESS_VERSION change: no prompt bytes)
+
+- A budget of $0 now stays $0 everywhere: `new`, `exec`, `schedule add`, the console's tasks, schedules, presets and
+  Config page. It means free models only, so a paid call is refused before it starts, with the reason. Before, $0
+  became the normal budget. No budget given still means the default.
+- A scheduled run whose program died is started again, within `limits.max_retries`, and you are told. Before, its
+  schedule never fired again. A slow run that is still alive is left alone.
+- `bucephalus supervise` gives each run its own thread, so a long run no longer makes other schedules miss their time.
+- Two supervisors on one database cannot run the same task twice, and Run now cannot double a run that just fired.
+- A firing, its task and its record are saved in one step, and so is an edit. A crash in between leaves nothing half done.
+- In the hour that the autumn clock change repeats, schedules that run every hour now run in both passes. A fixed
+  time such as 01:30 still runs once.
+- A schedule without a seal no longer runs. It is paused, and you are told to remove it and add it again if it is yours.
+  This also applies to schedules added before 8 November 2026.
+- Editing a schedule in the console keeps the settings the page does not show: extra folders, the budget and the time
+  limit. A schedule that does not match its seal cannot be edited.
+- The notice at 80% of the run budget now reaches the console, `bucephalus notifications` and Telegram, once per run.
+
+## The sandbox: tests run behind the fences, and nothing is lost on the way back - 2026-12-24 (no HARNESS_VERSION change: no prompt bytes)
+
+- The project's own tests, run by the `pytest` check or by a `verify.py` in the task's folder, can no longer read files
+  outside that folder or start programs. `sandbox.tests_may_start_programs: true` in the config file allows programs for
+  one project, and the refusal names it. Reading and starting programs are now off unless a caller asks for them by name.
+  A grader in `grader_dir` is the user's own and keeps both, but cannot reach the agent's own database and records.
+- On a PC without symlinks, deleting or renaming a file in code now also happens in the real folder. A file that changed
+  outside meanwhile, was left out of the copy, or was moved to a place nothing is kept in stays, and the run says so.
+  A program that was stopped deletes nothing.
+- A program may start with `from __future__`, and error messages give its own line numbers. The guard has its own namespace.
+- A task folder that does not exist yet is created before the program runs, so its output is kept.
+- Links inside a task's folder are left out of the copy and named. Deleting, renaming and writing check the real path.
+- Folders that lie inside each other work. Before, on a PC with symlinks, this failed or could empty the inner files.
+- A file that is locked during the copy back is reported and the rest is copied.
+- A program that prints one endless line can no longer fill the memory, and one tool call is at most 64 million characters.
+- Writing A, then B, then A in one program leaves A.
+- Protected files in a task's own folder are no longer in the copy a program works on. The program's own file is no longer
+  copied into the project when the task's folder is the project itself.
+- Opening an already open file by its number, and writing to the null device, work in the sandbox.
+- Isolated checks: a pull request's program can no longer make its failing check count as "not run". A start that fails or
+  hangs is "could not start", not a failed check. GitHub polling goes on while isolated checks run, and a comment that
+  arrives meanwhile starts a new round. More secret-looking files, and files behind a folder link, stay out.
+- `json_schema` and `expected_value` check the common schema words. A task with a word they do not know is refused when it
+  is created, and an older one fails with the word named. A slow `pattern` is stopped.
+- The lint note after a write uses the same settings as the `ruff` check, never those in the task's own folder.
+
+## The sandbox reads a name the way the system does - 2026-12-24 (no HARNESS_VERSION change: no prompt bytes)
+
+- A path with a step up (`..`) after a linked folder is checked at the place it really leads to, on Linux and macOS.
+- A database is checked by its file, whatever the rest of its address says, and is named by a path only.
+- Checks in one thread no longer pause the checks of the others.
+- Opening a file to read with a flag that empties or deletes it counts as a write.
+- On Windows, files opened through the system's own calls follow the same rules, the registry cannot be changed, and pipes
+  of other programs are refused.
+- The fence stops mistakes and simple tricks. For code you do not trust, use an isolated run: a program in the same process
+  as its guard can still find ways around it.
+- Telegram: a task that started the very moment it was saved could finish without its answer being sent. The task and its
+  chat are now saved in one step.
+
+## Plans, boards and approvals - 2026-12-24 (no HARNESS_VERSION change: only the reviewer's request changed, not the agent's prompt)
+
+- You see the whole action before you decide. A long argument is shown in full in the console, the command line, the
+  terminal screen, Telegram (in numbered messages, up to 24,000 characters) and the editor link.
+- The reviewer reads every argument whole and is told when older evidence was left out. An action too long for it goes
+  to you.
+- A model does not review its own actions. The models that really answered are compared at each review, also after a
+  plan-limit switch. When they are the same, the action waits for you and says why. Saving a preset with one model in
+  both roles asks first; applying one or switching to one says so.
+- One approval gets one decision and is used once, also with two processes. The command line and the terminal screen
+  say when your answer came too late. An approved merge now has the same protection as an approved push.
+- What you were asked is recorded, and an approval that no longer matches its record is not carried out. You are told,
+  and asked again if it is still needed. Approvals from before this version have no record, so they are asked for again.
+- Pausing a board stops it before the next item. Resuming goes on from there.
+- A board step waits for the steps it depends on, whatever the order of the list. If one of them is blocked, or can
+  never be done, the step is blocked too and says why.
+- Steps whose folders differ only in upper and lower case take turns.
+- You can run the task of a paused board item yourself; the board uses its result.
+- A board that ends with an unexpected error is marked as failed and counts against `limits.max_retries`.
+- A plan with two steps of the same number is refused.
+- Drafting a plan no longer makes other running tasks read-only.
+- An approved plan cannot be rejected; pause or steer the task instead. Drafting the same plan again keeps its approval
+  and, for a board, what is already done.
+- Edits sent with an approval (`{"id": "2", "intent": "..."}`) are now part of the approved plan. An edit that cannot be
+  applied approves nothing.
+- Limiting a scheduled or channel task further keeps its ban on MCP tools, and a ban on a family of tools cannot be
+  lifted later.
+
+## Model calls, part 2: failed calls, busy servers and stalls - 2026-12-24 (no HARNESS_VERSION change: no prompt bytes)
+
+- **Failed calls are counted.** A refusal, an answer cut off half way and a stall now count toward the run budget, the ledger and the usage page. The tokens the provider reported are used; without them the count is an estimate, marked `tokens_estimated` in the `calls` table. A request that never reached the model, or that the server turned down, costs nothing. Every request is counted once, also when it is tried again.
+- **Busy OpenAI-style servers.** HTTP 408, 409, 429 and 5xx are tried again like Claude's: up to `limits.max_retries` times, with a notice each time, after the wait the server asks for, at most a minute. A spent quota and a plan limit are still not tried again. A wait given as a date is understood too, also for Claude.
+- **A prompt that is too long** is reported as that, and no longer as a spent plan, for Grok, Copilot and the `claude` program. It never causes a switch to another model.
+- **The `claude` program** receives only the settings it needs to run and sign in. Keys of other services, cloud accounts and settings that change who is billed stay out, by the same filter that Grok and Copilot use. `claude auth login` and `CLAUDE_CODE_OAUTH_TOKEN` work as before.
+- **Stalls.** A `claude` program that stops reading the prompt ends as a stall after `read_idle_s` seconds. A Copilot turn may take as long as it needs while it shows signs of life; three minutes of silence is a stall. A slow or cancelled Copilot answer now stops the turn. A Claude API answer that falls silent half way is a stall, not a crash.
+- **Local-only profile.** Every address in a backend's settings is checked, and a ChatGPT sign-in always counts as outside.
+- **Local model server.** A slow server is waited for. It is no longer started a second time.
+
+## Memory: your own text stays, and search and tasks see what is really there - 2026-12-24 (no HARNESS_VERSION change: no prompt bytes)
+
+- Text in a memory file that is not a memory line, such as a heading or a note you typed and accepted, is no longer
+  lost when the agent writes memory, when memory is tidied, or when a line is forgotten. It stays where it was.
+- That text counts toward the file's limit. The oldest memory lines make room, as before. When your text alone leaves
+  too little room, nothing is changed and the message says what to shorten. `bucephalus memory --consolidate` now lists
+  each line it dropped.
+- Forgetting, accepting and tidying memory, in the console and on the command line, now update the search index at once.
+  Lines nobody has accepted yet are indexed as untrusted.
+- A task that starts while memory is being written waits up to two seconds for it. If memory stays busy, the task runs
+  without it and its log says so (event `memory.busy`); before, the log said memory had been tampered with. The
+  integrity check waits the same way before it raises an alarm. A task gets exactly the text that was checked.
+
+## Local-only runs, schedules, GitHub comments and slow sites: leftovers of phase 3 - 2026-12-24 (no HARNESS_VERSION change: no prompt bytes)
+
+- With `profile: local`, a model that Ollama passes on to the cloud is refused. A cloud tag such as `:cloud` or `-cloud` is
+  refused when the config is read. Before every call the server is also asked where the model runs, so a renamed one is
+  found too. With `profile: mixed` nothing changes.
+- Correcting a scheduled run no longer blocks its schedule. The correction counts as the run.
+- A benchmark task without a budget gets the default budget. A budget of 0 still means free models only.
+- When Ollama answers that it is busy (429 or a 5xx code), the call is tried again up to `limits.max_retries`, and you are
+  told at every retry.
+- A scheduled run goes on when you answer the question of its child task. A GitHub task goes on by itself when you answer
+  its own question or that of its child.
+- Error texts, notices, the Models page, the config page and the harness card show the address of a model server without the
+  user name, the password and the query. A config that is refused is explained by the names of the settings, without their
+  values.
+- A review comment or a failed check that arrives while the task runs, or while it waits for your answer, is kept for the
+  next repair round. It counts toward the limit of kept events per person.
+- Fetching a page has a limit of 60 seconds for robots.txt, redirects and the page together. A web search has the same limit.
+  The model is told when a site was too slow.
+- The Telegram bot answers a picture, voice message, file or other kind that it cannot read. A caption is the task, and the
+  answer says that the rest was not read.
+- The redirects of a web search get the same address check as those of a page.
+- You are told when an MCP server does not start.
+- A list argument of an MCP tool says what is in the list. A list without a usable description may hold anything.
+
+## Saved changes are seen at once, cached tokens have a price, and what was left from the review - 2026-12-24 (prompt text changes; HARNESS_VERSION 31 comes with the end of the round)
+
+- `bucephalus exec --output-format stream-json` escapes characters that can steer a terminal. The JSON holds the same text.
+- `bucephalus tune` on a config without a model says what to set, and an empty section no longer stops it.
+- An approval without a preview reaches the editor instead of ending the task with an error.
+- When a long line of evidence is cut to fit the context, the cut is marked and the line keeps its ticket number.
+- Tests: a run that loses a worker now ends and names the test. Before, it could hang without a word.
+- Each thread has its own database connection. While one thread was reading, another could miss what it had just saved, so
+  a new task could be "not found" for a moment.
+- Cached tokens count at the input price unless the config gives `cache_read_per_mtok`. They counted as free when only the
+  input and output price were set, so a run could pass its budget.
+- The console says why a task failed, and the foot of its sidebar is no longer cut off.
+- The time that the computer sleeps no longer counts against a task's time budget. Closing the laptop during a task could
+  end it as out of budget.
+
+## GitHub: nothing lost, nothing started twice, only our own pull request - 2026-12-24 (no HARNESS_VERSION change: no prompt bytes)
+
+- Only a pull request from our own repository is updated, offered for merge or merged. The address stored for the task is
+  used first, and the branch name only after that. Every `gh` call of a push names the repository of the remote.
+- The checks on `.github` look at the old and the new place of a moved file, at the push and at the merge.
+- An approved push stays approved until it worked. You are told of every retry, up to `limits.max_retries`, then you are asked again. When a run
+  stopped in the middle, so nobody knows whether the push happened, you are asked again. An approved merge is kept while
+  GitHub cannot be read. An automatic push that fails becomes a question instead of being lost.
+- `bucephalus github poll` keeps running after an error. A repository that cannot be read waits by itself, with growing
+  waits, and the others go on. You are told once, in the console, in `bucephalus notifications` and on Telegram.
+- Every page of events and of checks is read. Checks that were not all read never count as passed.
+- The first poll of a repository starts from now. After an update, polling goes on from the last event the older version
+  recorded.
+- An event that arrives both by polling and by webhook is handled once. It counts as handled only after it worked; a
+  webhook that could not be handled is answered with an error, so it can be delivered again.
+- A task from GitHub can run only after its folder, its file and its event exist.
+- A failed check on the commit we pushed opens a repair round also when GitHub names our own account as the sender.
+- While GitHub answers "unknown" about a merge, it is asked again for up to a minute.
+
+## Database and server: records that hold together, deletes that finish, clear answers - 2026-12-24 (no HARNESS_VERSION change: no prompt bytes)
+
+- **One task, several programs.** Two programs that write to one task's record at the same moment both get through, and
+  the hash chain stays valid. Before, one of them failed, and its run ended as crashed (D1, Z65).
+- **A change and its record are saved in one step** for a new task, a status, time spent, a task opened again, a comment,
+  a session, a plan drafted, approved or rejected, a message with its conversation, approvals undone by a rewind, and a
+  delegated task with its tool limits. A crash in between leaves neither (Z15).
+- **A busy database is waited for**, also in two cases where SQLite answers at once: a read still open in the same
+  program, and a new database that another program is still making (D9).
+- **An old database is upgraded once, by one program, in one step.** A second program waits for it, and a crash halfway
+  leaves the old database as it was (Z26). The same step puts tasks from before the search index into it (D16).
+- **A start no longer reads the whole search table** (50,500 rows: about 80 ms before, 1 ms now) (D7).
+- **The console checks only new records during a run** (100,000 records: about 970 ms per check before, 50 ms now). It
+  reads everything again when an old record was changed or removed, every 30 seconds (less often when that takes long),
+  and each time you open Integrity (D8).
+- **Deleting a conversation** also deletes the cached summaries of its tool results, its notices, its boards, and copies
+  of its text that the database had kept in unused space. Read-only checkpoint files on Windows go too. What could not be
+  deleted at that moment is deleted at the next start, and the console says so. The question before a delete and the
+  README list what goes and what stays (D3, D4).
+- **Finished stays finished.** Pause works only on a running task and says why otherwise; a comment on a failed or halted
+  task no longer turns it into a paused one (D11, D15). Watching a finished task ends after a few seconds (D12).
+- A task that runs in another program is reported as busy, not as failed (D10). A model cannot be switched in the
+  moment a run starts (D13).
+- **Shortened evidence** drops the lines without ids first (D5). Two texts that differ only in capitals or indentation
+  each get their own summary, and so does each model (D6).
+- **Memory:** Accept takes only the text you were shown, in the console and with `bucephalus memory --accept
+  <fingerprint>`; `bucephalus memory` prints the fingerprint (Z45). When memory is busy, the answer says so (Z46).
+- **Search** says which words it left out because they are too short or too common, on the command line and to the model
+  in the result of `find` (Z27).
+- **Broken input gets a clear answer** from every route instead of an internal error, and the console shows it as a
+  sentence. A budget that is not a number makes no task (Z4). One broken link no longer hides a folder (D14).
+- **Access:** the token is read from the request headers only, never from the address, and is left out of the server log
+  if an old link still carries it (Z17). The login check looks at the path the server uses and at the whole Host header,
+  whatever version of the web framework is installed (Z19).
+- Closing the console or the app while a task is still writing no longer crashes the program. Closing waits for the call in
+  flight; before, Python could end at once. Saved records were never at risk.
+
+## Console: screen readers, keyboard, lists, links and the monitor's findings - 2026-12-24 (no HARNESS_VERSION change: no prompt bytes)
+
+- An alert is read out when it changes, not again every six seconds. The same for the warning under the model choice.
+- A new answer, a task that ends without one, a plan to sign and a decision to make are each read out once. Text that is still being written is not.
+- The command list scrolls to the selected line.
+- "Choose a skill file" can be reached and used by keyboard, and "Long files" has a name for screen readers.
+- The model list is left alone while someone is using it, and is not drawn again when nothing changed.
+- Sidebar, Files, Changes, Rewind, Send back and each tool call say whether they are open. Opening a tool call keeps the keyboard focus on it.
+- In answers and Markdown files a numbered list goes on after a code block, and a list inside a list keeps its level.
+- A link shows its real address when its text names a different address or hides it. Other links look as before.
+- The edges of text fields and choices are clear enough to see: at least 3:1 on every surface, also over a background image. They were about 1.5:1.
+- A task shows what the monitor found, the most serious first.
+
+## Console: saving, schedules, presets, many live tasks, and a page that rests - 2026-12-24 (no HARNESS_VERSION change: no prompt bytes)
+
+- Saving a file from the Files page keeps the line endings it had, also when they are mixed, and a blank first line. It turned every ending into a Unix one.
+- What is typed while a file is being saved stays, as an unsaved change, with the cursor where it was.
+- Leaving a schedule edit ends it. The next schedule added replaced the one that was being edited.
+- A task names a preset only while the models still match it. Switching the model on the Models page kept the label.
+- A rename, pin, archive or export that fails says so.
+- Deleting the conversation on screen shows the start page and clears its files, also when it was deleted somewhere else. Deleting an empty one says "no records".
+- All live tasks share one connection (`GET /stream?task=<id>:<last event>`). Eight live tasks used eight, more than a browser opens to one address, and the page stopped answering. `/tasks/{id}/stream` is unchanged.
+- An idle page rests: with nothing running and nobody at the page for a minute, it asks every 30 seconds instead of every 6, and at once when someone is back. Measured on a finished conversation, per minute: 63 requests, 690 timer callbacks and 10 redraws before; 10, 13 and at most 1 after. The spinner is a CSS animation, and stands still under "reduce motion".
+- A task outside a conversation shows its real folder and time.
+- Sign and Allow stay off until the integrity check has been read, and go off again when it cannot be. They come back with the next check that passes.
+- A call that never returned says "no answer" once its run has ended.
+- Leaving the graph page always stops its timer. A page opened while the console is still starting stays open.
+
+## Commands and MCP servers: no hang, no lost replies, and commands that work as written - 2026-12-24 (no HARNESS_VERSION change: no prompt bytes)
+
+- MCP servers: the time limit now also covers sending. A server that sends more than 128 million characters, or 1000
+  requests of its own, without answering is stopped. The programs a server started end with it, also when it ends by itself.
+- MCP replies: one reply may be up to 32 million characters (before: 1 million, and a longer one stopped the server). The
+  model gets the first 20,000 and is told how many were left out. A picture is named with its size. A longer reply is
+  dropped, the call says so, and the server goes on.
+- An MCP tool with a description that cannot be used is switched off alone, and one message names it on the console, in
+  the notifications and on Telegram. Before, some of these ended the task. Text from a server is cleaned of control characters.
+- `run_command`: paths with backslashes work on Windows, and a script can import the file beside it.
+- `run_command`: `ruff check` and `ruff format` work, also as `python -m ruff`. They run on a copy of the task's folders,
+  with the same settings as the `ruff` check. Options that name other files (`--config`, `--output-file`, `--cache-dir`)
+  and paths outside the task's folders are refused.
+- `ruff` and `node` are never taken from a folder the task may write to, in a command, in the note after a write and in the
+  `ruff` check. A `ruff` or `node` that is a batch file is not used with file names or options from the model.
+- Code in the sandbox can no longer change the mode, dates or owner of a file outside the task's folders, also not through
+  a link, an open file or an open folder. Deleting, renaming and making files relative to an open folder check the real place.
+- An empty folder that code makes is kept.
+- A file that is locked or cannot be read is left out of the copy a program works on, and the run says so. The `pytest` and
+  `verify.py` checks do not pass while such a file is missing.
+- A task whose scope is one file works on a copy of that file on every system, so replacing or deleting it changes the real file.
+
+## Command line and platforms - 2026-12-24 (no HARNESS_VERSION change: prompt text changes only where a long text is cut)
+
+- The command line and the terminal screen print text from models, files, tools and the web as it is: square brackets are not read as formatting, and control characters are not sent to the terminal. An answer with brackets no longer makes a finished task look failed. In approvals, hidden characters are shown as codes.
+- `bucephalus approvals --decide ID` needs `--yes` or `--no`. Without one of them it decides nothing and says so; before, it denied.
+- In the terminal screen, "send back" ends when you open another task or when its plan changes. Opening an empty conversation leaves no task behind to sign. A key press answers only a request that is on the screen.
+- An update that arrives while the terminal screen closes is dropped.
+- The list of changed files keeps names with spaces whole, and a merge conflict names files in any alphabet.
+- A written file that is not UTF-8 no longer breaks the evidence step.
+- On a Mac in another language, start times of programs are read correctly, so child programs are found and stopped.
+- A run branch that could not be made is no longer reported as open.
+- Names, ids and scopes that end in a line break are refused.
+- `.env` lines that start with `export` are read.
+- An empty config file, section or setting means the defaults. An empty file uses the `cloud` and `review` backends of the `config.yaml` that comes with the project.
+- Text that is cut says so: goals, titles, findings, notices, long Telegram messages, and what a model, a checker or a planner is shown.
+
+## CI and setup - 2026-12-24 (no HARNESS_VERSION change: no prompt bytes)
+
+- The actions that CI takes from outside are named by their exact commit, so a moved tag cannot change what runs. Updating one
+  means changing the commit and the version beside it.
+- The checks may only read the repository, and the checkout leaves no token behind for the code it runs.
+- `setup.ps1` takes its list of libraries from `pyproject.toml` and brings them to the newest allowed versions, as CI does.
+  Run it again now and then: older versions on one PC have hidden failures before.
+- The test for closing the window with an open stream no longer fails on a busy PC.
+
+## Telegram, web pages, the ChatGPT sign-in and the GitHub queue keep going after a failure - 2026-12-24 (no HARNESS_VERSION change: no prompt bytes)
+
+- The Telegram bot keeps running when Telegram cannot be reached. It waits, tries again, and you are told once per break.
+- A Telegram message that cannot be sent is tried again up to `limits.max_retries`, and you are told at every retry. It no
+  longer stops the tasks behind it. The same holds for a task that cannot start.
+- A task you approved in Telegram goes on after a restart of the bot, and when Telegram refuses the reply to the button.
+- The bot hears messages again after a quiet week, when Telegram may start with lower message numbers.
+- The question of a child task is shown in Telegram and in the editor, and can be answered there. The parent then goes on.
+- Revoke in the console also works for a sender who is in the config. The refusal stays until you allow the sender again.
+- The text of a failed Telegram request no longer holds the address of the request.
+- `web_fetch` connects to the very address that was checked, for each redirect, for `robots.txt`, and through a proxy. More
+  kinds of non-public addresses are refused. The name in the certificate is checked as before.
+- When a site asks for more than 60 seconds between two pages, the page is skipped, and you are told what the site asked for.
+- Pages without closing tags are read. The hash of a page is of the page as it arrived.
+- A renewed ChatGPT sign-in is saved in one step, and two programs renew it one after the other. Signing out while it is
+  renewed keeps you signed out. A server that asks us to wait no longer ends the sign-in.
+- The local sign-in page answers each visitor separately, and only the answer that belongs to the sign-in counts.
+- The editor link says which parts of a prompt were not used, and passes on links to files. After an error the session is
+  free again and you see the reason.
+- A GitHub task that breaks is retried with growing waits up to `limits.max_retries`. You are told at every retry, and the
+  tasks after it run.
+- A GitHub event that finds five tasks waiting is kept and started later. You are told once. Each person on the trigger list
+  has room for 20 events; nothing of anyone else is kept.
+- When more comments join a waiting repair round, the task names the file of each one.
+
+## The agent loop: one clock, one meaning of done, and clean stops - 2026-12-24 (no HARNESS_VERSION change: no fixed prompt text; a failed check is now labelled untrusted)
+
+- **Time is charged once.** Parking, stalling, crashing and running out of budget charged the whole run a second time; finishing did not charge the last step. One place now owns the time that is not yet charged, and every way to stop uses it.
+- **A finished task is not started again.** Every client says so and offers a follow-up: a new request in the same conversation, or `steer`. A failed task can still be retried, a paused one resumes, and a GitHub repair round still reopens its task. Pausing or steering a finished task leaves it finished.
+- **A task that waits for an answer keeps its question.** Starting it again returns the same question instead of asking twice.
+- **A task always ends.** A failing or slow last checkpoint or commit, a crash before the first step, and a crash inside the clean-up no longer leave a task "running".
+- **"Done, but not announced" is done** in every client, in evals, in delegation and for GitHub tasks. One function decides.
+- **Reading a reply.** A tag inside the text of a file or a program belongs to that text. A fetched file ends at its own closing fence. A file cut at the output limit is not written; the model is told and sends smaller parts. A tool name that is not text gets an error instead of a crash.
+- **A checklist the tool refused is not drawn**, so an unknown status no longer crashes the task.
+- **The reviewer and the drift check see the plan step that is running**, worked out from the tools and paths used so far, not always step 1.
+- **Resuming.** A pause for a new plan keeps what the model had seen, and an older plan is dropped when a new one is approved. Conversation history is shown once however often a task resumes.
+- **Trust labels.** A final answer carries the trust of what it was built from. The words of a checker or the judge are marked untrusted; the model sees that label on the failure note.
+- **Programs.** `run_code` and `run_command` get at most the time the task has left. `run_code` has a receipt, so a program is not run twice after a crash; if its outcome is unknown, that is what is reported.
+
+## Trust: text from outside no longer passes as yours - 2026-12-23 (no HARNESS_VERSION change: only a child's goal adds text)
+
+- A long passage of untrusted text (12 words in a row) is now recognised inside a larger argument, also when it was
+  re-wrapped, re-cased, shortened or stored as JSON. Short shared phrases stay yours. So do your goal and the messages
+  you send, even when a page quotes them. A file that was read can still be changed and written back to the same path.
+- A file that was read can now be edited by quoting it: `edit_file` was refused every time. Copying text that was read into
+  another file in scope, or into code, asks a person, who sees all of it with the place first; more than 20,000 characters is refused, and
+  Telegram offers no approve button for what it cannot show. The automatic reviewer never
+  decides this. Memory, outward tools and a path that came from outside stay refused.
+- Text a program reads through `call_tool`, the output of hooks, the evaluator's notes and a shortened tool result are
+  recorded as untrusted, like a direct tool result. A child task's answer carries the lowest trust the child saw.
+- A path becomes known only through a call that worked and named it before any untrusted text did, or because the task's
+  own listing, search or program run named a file that exists in its scope. Known paths are kept with the tool receipt,
+  so they survive a restart.
+- A tool that changes something and is called without arguments is now reviewed. `git_push` and `pr_push`, which are
+  made to be called that way, behave as before; so do tools that only read.
+- A child task now has its parent's grading folder protected, and its tool limits are stored with it
+  (event `tools.restricted`), so a restart keeps them.
+- The file patterns of `search` are held to the same rule as those of `glob` and `grep`.
+- When a full context is handed to a child, the child is told the ids of the material and the parent keeps references to
+  it. If the child has to wait, the parent waits too (event `delegation.paused`) and goes on with the same child later.
+  That child's answer format now names its required key; without it no answer could pass the check.
+
+## CI reruns a Windows part that got no machine - 2026-12-23 (no harness version change)
+
+- The automatic rerun skipped a Windows part that never got a machine, because the check that sums up the four parts then really fails. That check's own failure no longer counts; a part that really failed still stops the rerun.
+
+## Backups, keys and memory no longer lose data - 2026-12-23 (no HARNESS_VERSION change: no prompt bytes)
+
+- A backup made while a task starts, a conversation is deleted or memory is written can be restored. Each new backup is checked, and made once more if its parts disagree. If it still fails, it is kept and the console says why.
+- Two backups in the same second get different names. A backup that fails halfway leaves no file in the list.
+- Saving or removing a key stops with a clear message when the key file cannot be read or is damaged, and leaves the file as it is. Before, the other keys were lost. Two programs saving keys at once keep both.
+- Memory that was changed outside Bucephalus is no longer accepted by the next memory write, by tidying, or by `memory --forget` with a word that matches nothing. The write is refused until a person runs `bucephalus memory --accept` or accepts it on the Memory page.
+- Forgetting a line no longer accepts the other lines of memory that was changed outside. The CLI and the console say that the rest still waits, and show any text there that is not a memory line.
+- `memory --consolidate` records the tidied memory, so it is no longer refused afterwards.
+- Two programs writing memory at once keep both entries.
+
+## Model calls: errors, prices and token counts - 2026-12-23 (no HARNESS_VERSION change: no prompt bytes)
+
+- **Claude setup.** `temperature` is never sent to a Claude model, by the API adapter or the `claude` program, whatever the config says. The current library has no such argument, so a config without `accepts_temperature: false` crashed on its first call. The lowest `anthropic` version is now 0.122; 0.40 lacks the fields the adapter sends.
+- **Failed answers.** An error in mid-answer, or a stream that ends without its finish signal, is a failed call for OpenAI-style, Ollama and Claude models. It is tried again only when nothing had arrived yet. In native tool mode an empty reply, or one cut at the output limit, no longer finishes the task.
+- **Refusals.** An OpenAI refusal or content filter is reported as a refusal and is not retried.
+- **Stalls.** Normal and live speed are both counted in streamed pieces, so hidden thinking no longer makes a healthy answer look stalled. Replies under 24 pieces set no normal speed.
+- **Prices.** Cached OpenAI tokens are counted once. A paid model with no known price is charged at the highest known price, marked as an estimate, and the user is told once per task in the console, the terminal, `bucephalus notifications` and Telegram. Subscriptions and local backends stay free, and a price set in the config (0 included) always wins. `opus`, `sonnet` and the other tier names use the model that the live list or the `claude` program named; offline, the newest in the price table. Claude Opus 5.6 and Sonnet 5.6 are in the table.
+- **Cache-hit figure.** It now includes tokens written to the cache, in the run ledger, the task metrics and the usage page.
+- **Room to think.** With `thinking: adaptive`, a request to an OpenAI-style or Ollama model may use the whole `max_output_tokens`, so a short review has tokens left for its answer. `thinking: disabled` keeps the small limit.
+- **Token estimates** adjust for tier names such as `opus`.
+- **Keys.** Spaces and line breaks around a key are removed when it is saved and when it is read, and known keys are removed from model error text.
+- **Your own Ollama.** Port 11434 is refused for OpenAI-style and Claude addresses too.
+
+## A rejected board plan never runs - 2026-12-23 (no HARNESS_VERSION change: no prompt bytes)
+
+- Approving a new plan pinned whatever `spec.md` was on disk, so a rejected board plan could run. The board is now rewritten when it was made for another plan.
+- Progress belongs to one plan: a new plan's step 1 no longer starts as done because the old plan's step 1 was.
+
+## The console opens conversations with a run again - 2026-12-23 (no HARNESS_VERSION change: no prompt bytes)
+
+- Since the GitHub package refactor, a conversation item lacked the `pr` field the run card reads, so opening any conversation with a run failed silently.
+- Conversation items and single tasks now build `pr` in one place. A test checks that an item has every field the cards read, and another draws the real card in Node.
+
+## Rewind never deletes files too big for a checkpoint - 2026-12-23 (no HARNESS_VERSION change: no prompt bytes)
+
+- Files over 10 MB are not in checkpoints, and a rewind deleted them from the task's scope with no way back. They now stay as they are, and the CLI and console name them.
+- A small file that has since grown over the limit is also left alone. If a folder holding a big file would have to become a file, the rewind is refused.
+
+## A resumed task does its actions again, and every retry is visible - 2026-12-23 (no HARNESS_VERSION change: only a retry adds text)
+
+- Step numbers start at 0 on every run, so the same action at the same step returned the earlier run's result and did nothing. Receipts now belong to one run.
+- A run that died before it ended still never repeats an action. An approved action has a receipt of its own, tied to the approval.
+- The harness tells the user at every retry: in the console, the terminal UI, the CLI, `bucephalus notifications` and Telegram when it is on. It also says when retries run out. This covers a failed task started again, a dropped model call and a board item the judge sent back.
+- The model is told too: what failed, which retry this is, and which actions already succeeded.
+- New setting `limits.max_retries`, default 3, 0 for never. It is on the Config page. Retries share the task's budget and wait 2, 4, then 8 seconds between model calls.
+- The Anthropic library (2 retries) and the Claude CLI (up to 10) retried by themselves, unseen. The library's retries are off, and the CLI is stopped at its first retry, so both follow the setting.
+
+## Databases from September 2026 open again - 2026-12-23 (no HARNESS_VERSION change: no prompt bytes)
+
+- A database created between 6 and 22 September could not be opened: a new search trigger named a column the old table lacked. The search table is now upgraded first.
+
+## One bad schedule cannot stop the others - 2026-12-23 (no HARNESS_VERSION change: no prompt bytes)
+
+- A date that never comes, such as 30 February, is refused when a schedule is added or edited.
+- A bad schedule already stored is paused and reported once; the others keep running, and the schedule lists still open.
+- A slot hidden by a clock change is skipped instead of stopping the supervisor.
+
+## Files saved while code runs are kept - 2026-12-23 (no HARNESS_VERSION change: no prompt bytes)
+
+- Where the sandbox works on a copy (Windows without symlink rights), files changed outside during a run went back to their old text. Only files the program changed are copied back now.
+- If both sides changed a file, the outside version stays and the result says so.
+
+## Reading and editing files keeps what was not edited - 2026-12-23 (no HARNESS_VERSION change: no prompt bytes)
+
+- An edit no longer changes the line endings of the whole file. `write_file`, `edit_file`, `edit_lines` and `apply_patch` keep the endings the file has, also when it mixes them. A new file keeps what the model wrote.
+- A file is written to a temporary file next to it and then swapped in. A character that cannot be saved, a crash or a full disk leaves the old file as it was. If the swap is not possible (another program has the file open), it is written in place. The file keeps its owner and who may read it.
+- `read_file` says when a file is longer than 200,000 characters and only the start is shown, and which tools reach the rest.
+- `grep` and `search` stop after 10 seconds of matching and return what they found so far. A pattern that could be slow runs in its own process, so the console keeps working.
+- `apply_patch`: a hunk that only adds lines goes to the line its `@@ -5,0 +6,2 @@` header names, no longer always to the end of the file. If the header names a place that cannot be found, the patch is refused.
+- `edit_file`: the message about several matches shows the count to pass.
+- `edit_lines` checks a line against the text the model was shown, not only against its two-character mark, so an edit after the lines moved cannot hit another line. It needs a `read_file` of that file in the same session.
+
+## Fewer pointless guards - 2026-12-23 (no harness version change)
+
+- Removed `getattr` and `hasattr` fallbacks on fields that our own config, context, task and tool classes always define. In the policy gate, a misspelled field used to mean "no check"; it is now an error.
+- Removed a catch-all that hid a broken library list from the tool manual, and `type: ignore` tags that no type checker reads. Behaviour is unchanged.
+
+## The console is tested in a real browser; page races and lost text fixed - 2026-12-23 (no HARNESS_VERSION change: no prompt bytes)
+
+- `tests/test_browser_console.py` drives the console in the Chrome or Edge already installed: every page, a task in every state, and the main buttons. Any page error or failed request fails the test. CI runs it on Ubuntu; elsewhere it runs when Playwright is installed.
+- A running task outside a conversation is updated in place. It reopened itself every two seconds and closed any page that was open.
+- Unsaved edits in Files are asked about before another task opens or the tab closes.
+- An answer that arrives after the user moved on no longer replaces the page they moved to.
+- Sending twice makes one task, and text typed while a message is sent stays.
+- A comment being typed, and the focus, survive a refresh.
+- Allowing something that was already decided says so. A signed plan that did not start has a Run button. A task outside a conversation updates after a decision.
+
+## Checkers no longer say yes too easily - 2026-12-23 (no HARNESS_VERSION change: no prompt bytes)
+
+- The judge sees files that are new to git, not only changed ones. A new file is shown up to 3,000 characters and all of them up to about 6,000; past that, and for binary files, it is told what was left out. A new or changed file that is protected, has a secret's name or lies behind a link is named, not shown. Files that git ignores are named, and a cut diff says so. The git index is not touched.
+- The judge reads the diff through the project's own git helper, so programs named in the repository's git settings do not run and its attribute files do not change what the judge sees. If git cannot give a diff, the judge is told so instead of reading "none".
+- A judge verdict that is one code block and nothing else is read. Any other text beside it is still a fail.
+- The monitor reports `unknown` when it cannot read a reply, or a line of one. That covers an empty reply, a refusal and other formatting. It is saved with the findings, and `bucephalus monitor` and `bucephalus alerts` show it. Before, it counted as clean.
+- Number checks refuse values that are not finite.
+- `true` and `1`, and `false` and `0`, are different values in `expected_value` and in an `enum`. `1` and `1.0` are still equal.
+- The `ruff` check ignores settings and ignore files inside the folders the task may write. The project's own Ruff settings above those folders still count. If Ruff skips every file, that is not a pass.
+- An output schema may give a list of types, such as `["string", "null"]`, at any depth. Before, the check raised an error and the task could not pass. `"null"` on its own is checked too.
+
+## Windows CI runs in four parts - 2026-12-22 (no harness version change)
+
+- The Windows suite took 19-24 minutes against 2-4 on the other systems. It now runs as four parallel jobs with `pytest --shard K/N`, which puts every test in exactly one part.
+- `test (windows-latest)` is now a job that passes only when all four parts pass, so the ruleset on `main` is unchanged.
+
+## Loose ends after X2 - 2026-12-22 (no harness version change)
+
+- Run board writes retry when Windows refuses to replace a file that a reader has open.
+- A PR body's Verdict section now comes from the judge's last recorded verdict, pass or fail only, so no model text is published. It read a `verdict.md` that nothing wrote.
+- The hanging-hook test gives the hook 8 seconds, so a loaded machine cannot kill it before it starts.
+- DEFERRED: D25 removed (the Anthropic adapter streams), D31 and D90 added to the index, D86 brought up to date.
+
+## The local-record check reads a copy - 2026-12-22 (no harness version change)
+
+- `test_the_live_database_has_an_empty_critical_channel` opened the checkout's own `agent.local.db`, which the test sandbox blocks, so the suite failed in any checkout that has one. It now checks a copy.
+
+## Fewer git processes per commit - 2026-12-22 (no harness version change)
+
+- `git_dirs` asks git for both directories in one call, and a commit reads them once instead of twice. A commit starts 3 fewer processes, about 0.3 s on Windows. The checks on the worktree's identity and on `.git` are the same.
+
+## Changelog and DEFERRED fragments - 2026-12-22 (no HARNESS_VERSION change: no prompt bytes)
+
+- A PR's changelog entry is now its own file, `changes/<slug>.md`, and a new DEFERRED item is
+  `changes/deferred/D<n>.md` (its index row, then its section). Two PRs no longer both edit the top of
+  `CHANGELOG.md` or the end of the DEFERRED index, so merging one no longer leaves the other conflicting.
+- `scripts/fold_fragments.py` folds the fragments into `CHANGELOG.md` and `docs/DEFERRED.md` at a wave close and
+  deletes them; newest entry on top, as before. `--check` only validates. Both files keep their content and layout.
+- `tests/test_doc_fragments.py` fails on a malformed fragment, a D-item number already in DEFERRED, and an index row
+  with no section. The HANDOVER anchor test also finds a D-item that is still a fragment.
+- HANDOVER, KICKSTART and `changes/README.md` say how to add an entry.
+
+## CI reruns jobs that got no machine - 2026-12-22 (no harness version change)
+
+- GitHub sometimes never assigns a macOS runner, which left pull requests waiting for a rerun by hand. `.github/workflows/rerun.yml` now reruns such jobs after 5, then 15, then 30 minutes, and then gives up.
+- Only a job that never started, with GitHub's own "not acquired by Runner" message, is rerun. A test failure, a job cancelled by hand or a branch that has moved on is left alone.
+
 ## Wave D close - 2026-12-21 (HARNESS_VERSION 30 for Wave D; prompt bytes identical to 29)
 
 - HARNESS_VERSION 30 closes Wave D: G-X isolation for untrusted code (#97) and G-D review and CI repair (#98). Neither
