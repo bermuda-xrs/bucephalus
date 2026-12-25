@@ -11,6 +11,8 @@ from pathlib import Path
 
 import yaml
 
+from ..config import read_yaml
+
 PHRASE = "apply config"
 TENFOLD = 10
 LIMITS = {"max_steps": int, "max_retries": int, "max_parallel_tools": int,
@@ -36,7 +38,10 @@ def _path(ctx) -> Path:
 def _load(ctx) -> tuple[dict, str]:
     p = _path(ctx)
     data = p.read_bytes()
-    return yaml.safe_load(data.decode("utf-8")) or {}, hashlib.sha256(data).hexdigest()
+    try:
+        return read_yaml(p), hashlib.sha256(data).hexdigest()
+    except ValueError as e:
+        raise Refused(409, str(e)) from None
 
 
 def _get(raw: dict, path: str, default=None):

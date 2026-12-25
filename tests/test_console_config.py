@@ -182,3 +182,9 @@ def test_environment_values_in_the_config_are_never_returned(ctx, api):
     assert "S3CRET" not in r.text
     rows = {x["path"]: x["value"] for x in r.json()["readonly"]}
     assert rows["mcp_servers.s.env"] == "API_TOKEN" and "HOOK_KEY" in str(rows)
+
+
+def test_a_damaged_config_is_named_without_its_text(api, cfg_file):
+    cfg_file.write_text('ui:\n  theme: "https://me:hunter2@host/v1\n', encoding="utf-8")
+    r = api.get("/config")
+    assert r.status_code == 409 and "line" in r.json()["detail"] and "hunter2" not in r.text
