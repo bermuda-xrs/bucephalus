@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from concurrent.futures import Future
 
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -12,18 +13,42 @@ from ... import retries
 from ...assure.monitor import flags as monitor_flags
 from ...cost import BudgetStop, spend_view, spent_usd
 from ...execute.loop import not_started, run_task
-from ...github.pr import pr_state
 from ...kernel.tasks import create_task, pause
 from ...kernel.types import Budget, TaskContract, TaskStatus
 from ...plan.board import is_board
 from ...plan.planner import approve_plan, draft_plan, load_plan, reject_plan
 from ...runlock import RunLockBusy, task_lock
 from ..events import stream_events, stream_many
-from .shared import _runs, _runs_lock, task_or_404
+from .shared import _runs, _runs_lock, task_or_404, to_run
 
 
 RETRY_NEWS_S = 60
 ELSEWHERE = "This task is already running in another program, so it was not started here."
+_drafts: dict[tuple[int, str], Future] = {}
+_drafts_lock = threading.Lock()
+
+
+def _busy(why: str) -> HTTPException:
+    return HTTPException(409, why, headers={"X-Running": "1"})  # the page may pass over this 409 and no other
+
+
+def _draft_once(ctx, task):
+    key = (id(ctx), task.id)
+    with _drafts_lock:
+        first = _drafts.get(key)
+        if first is None:
+            mine = _drafts[key] = Future()
+    if first is not None:
+        return first.result()
+    try:
+        mine.set_result(draft_plan(ctx, task))
+    except BaseException as e:
+        mine.set_exception(e)
+        raise
+    finally:
+        with _drafts_lock:
+            del _drafts[key]
+    return mine.result()
 
 
 class CreateTask(BaseModel):
@@ -82,14 +107,11 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.get("/tasks/{task_id}")
     def get_task(task_id: str) -> dict:
-        from ...who import who
-        from ..conversations import shown_answer
+        from ..conversations import conversation_of, from_record, shown_answer
 
         task = task_or_404(ctx, task_id)
         plan = load_plan(ctx, task_id)
         step = ctx.log.count(task_id, "model.called")
-        from ..conversations import conversation_of
-
         answer = ctx.conn.execute(
             "SELECT content FROM artifacts WHERE task_id=? AND kind='answer' "
             "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
@@ -110,10 +132,7 @@ def register(app: FastAPI, ctx) -> None:
             "answer_shown": shown_answer(answer[0]) if answer else None,
             "tokens": tokens,
             "conversation_id": conversation_of(ctx.conn, task_id),
-            "who": who(ctx, task),
-            "why": retries.why_ended(ctx, task),
-            "pr": pr_state(ctx.conn, task_id).view(),
-            "retries": retries.shown(ctx, task_id),
+            **from_record(ctx, task_id),
         }
 
     @app.get("/tasks/{task_id}/stream")
@@ -138,7 +157,7 @@ def register(app: FastAPI, ctx) -> None:
     def post_plan(task_id: str) -> dict:
         task = task_or_404(ctx, task_id)
         try:
-            plan = draft_plan(ctx, task)
+            plan = _draft_once(ctx, task)
         except BudgetStop as e:
             raise HTTPException(409, str(e)) from None
         return {"plan_id": plan.id, "plan": plan.body(), "rendered": plan.render()}
@@ -157,6 +176,8 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.post("/tasks/{task_id}/run")
     def post_run(task_id: str, background: bool = True) -> dict:
+        task_or_404(ctx, task_id)
+        task_id = to_run(ctx, task_id)
         task = task_or_404(ctx, task_id)
         if ctx.config.autonomy.plan_required and ctx.approved_plan(task) is None:
             raise HTTPException(409, "autonomy.plan_required: approve a plan first")
@@ -173,7 +194,7 @@ def register(app: FastAPI, ctx) -> None:
             try:
                 result = run_task(ctx, task_id)
             except RunLockBusy:
-                raise HTTPException(409, ELSEWHERE) from None
+                raise _busy(ELSEWHERE) from None
             return {
                 "task_id": result.task_id, "status": result.status,
                 "answer": result.answer, "steps": result.steps,
@@ -182,11 +203,11 @@ def register(app: FastAPI, ctx) -> None:
 
         with _runs_lock:
             if _runs.get(task_id) and _runs[task_id].is_alive():
-                raise HTTPException(409, "this task is already running")
+                raise _busy("this task is already running")
             try:
                 task_lock(ctx, task_id).acquire().release()
             except RunLockBusy:
-                raise HTTPException(409, ELSEWHERE) from None
+                raise _busy(ELSEWHERE) from None
 
             def _work() -> None:
                 try:
@@ -250,9 +271,11 @@ def register(app: FastAPI, ctx) -> None:
         if body.decision not in ("approve", "deny"):
             raise HTTPException(400, "decision must be approve or deny")
         try:
-            return ctx.resolve_approval(approval_id, body.decision == "approve")
+            out = ctx.resolve_approval(approval_id, body.decision == "approve")
         except KeyError:
             raise HTTPException(404, "no such approval") from None
+        run = to_run(ctx, out["task_id"])
+        return {**out, "run": None if task_or_404(ctx, run).status == TaskStatus.DONE else run}
 
     @app.get("/alerts")
     def get_alerts() -> dict:

@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from typing import Iterator
 
+from ..kernel.integrity import IntegrityError
+
 CLIENT_EVENTS = {
     "plan.drafted": "plan.drafted",
     "plan.approved": "plan.approved",
@@ -36,7 +38,8 @@ def to_client_event(internal: dict) -> dict | None:
 
 
 def sse(event: dict) -> str:
-    return f"id: {event['seq']}\nevent: {event['event']}\ndata: {json.dumps(event['data'])}\n\n"
+    number = "" if event["seq"] is None else f"id: {event['seq']}\n"
+    return f"{number}event: {event['event']}\ndata: {json.dumps(event['data'])}\n\n"
 
 
 KEEPALIVE = ": keepalive\n\n"
@@ -59,7 +62,13 @@ def _follow(ctx, since: dict[str, int], live: bool, idle_timeout_s: float) -> It
     last, ended = dict(since), set()
 
     def news(tid: str, replay: bool = False) -> Iterator[tuple[str, dict]]:
-        for e in ctx.log.events(tid, since_seq=last[tid]):
+        try:
+            found = ctx.log.events(tid, since_seq=last[tid])
+        except IntegrityError as e:
+            ended.add(tid)
+            yield tid, {"event": "task.damaged", "seq": None, "data": {"detail": str(e)}}
+            return
+        for e in found:
             last[tid] = e["seq"]
             ce = to_client_event(e)
             if ce and ce["event"] not in ALERT_EVENTS:
@@ -75,7 +84,6 @@ def _follow(ctx, since: dict[str, int], live: bool, idle_timeout_s: float) -> It
     q: "queue.Queue[tuple[str, str, dict]]" = queue.Queue()
     stops = [bus.subscribe(tid, lambda kind, data, tid=tid: q.put((tid, kind, data))) for tid in since]
     try:
-        seq = 10**9
         quiet_since = time.monotonic()
         finished, check_at = set(), quiet_since + END_CHECK_S
         while True:
@@ -102,8 +110,9 @@ def _follow(ctx, since: dict[str, int], live: bool, idle_timeout_s: float) -> It
                 if tid not in last or tid in ended:
                     continue
                 yield from news(tid)
-                seq += 1
-                yield tid, {"event": f"live.{kind}", "seq": seq, "data": data}
+                if tid in ended:
+                    continue
+                yield tid, {"event": f"live.{kind}", "seq": None, "data": data}  # not in the record, so there is no number to go on from
             if time.monotonic() - quiet_since >= idle_timeout_s:
                 quiet_since = time.monotonic()
                 yield "", None
@@ -122,9 +131,12 @@ def stream_events(ctx, task_id: str, since_seq: int = -1,
 
 
 def stream_many(ctx, since: dict[str, int], idle_timeout_s: float = 30.0) -> Iterator[str]:
+    seen = dict(since)
     for tid, event in _follow(ctx, since, True, idle_timeout_s):
         if not tid:
             yield KEEPALIVE
             continue
         event = event or {"event": "stream.end", "seq": "end", "data": {}}
-        yield sse({**event, "seq": f"{tid}:{event['seq']}"})
+        if event["seq"] is not None:
+            seen[tid] = event["seq"]
+        yield sse({**event, "seq": f"{tid}:{seen[tid]}"})

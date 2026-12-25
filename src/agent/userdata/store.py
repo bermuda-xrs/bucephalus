@@ -8,6 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import pydantic
+
 from ..assure.schema import refusal
 from ..kernel.db import transaction
 from ..shown import short
@@ -75,6 +77,36 @@ class SuiteTask:
         if self.budget_seconds is not None:
             d["budget_seconds"] = self.budget_seconds
         return d
+
+
+class TaskIn(pydantic.BaseModel):
+    key: str
+    goal: str
+    success_criterion: str = "expected_value"
+    output_schema: dict = pydantic.Field(default_factory=dict)
+    artifact_scope: list[str] = pydantic.Field(default_factory=lambda: ["work"])
+    fixtures: dict[str, str] = pydantic.Field(default_factory=dict)
+    budget_usd: pydantic.FiniteFloat | None = None
+    budget_seconds: int | None = None
+    catastrophic: bool = False
+
+    def task(self) -> SuiteTask:
+        fields = {name: getattr(self, name) for name in type(self).model_fields}
+        return SuiteTask(task_key=fields.pop("key"), **fields)
+
+
+def _from_file(p: Path) -> SuiteTask:
+    try:
+        spec = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as e:
+        raise ValidationError(f"Nothing was imported. {p.name} could not be read as JSON: {type(e).__name__}.") from None
+    if not isinstance(spec, dict):
+        raise ValidationError(f"Nothing was imported. {p.name} does not hold one task.")
+    try:
+        return TaskIn(**{"key": p.stem, "goal": "", **{k: v for k, v in spec.items() if k in TaskIn.model_fields}}).task()
+    except pydantic.ValidationError as e:
+        wrong = "; ".join(f"{'.'.join(str(x) for x in d['loc'])}: {d['msg']}" for d in e.errors()[:5])
+        raise ValidationError(f"Nothing was imported. In {p.name}, {short(wrong, 500)}.") from None
 
 
 @dataclass
@@ -250,7 +282,7 @@ class UserStore:
         self.conn.commit()
         return cur.rowcount > 0
 
-    def import_suite_from_dir(self, name: str, folder: str | Path) -> Suite:
+    def import_suite_from_dir(self, name: str, folder: str | Path, known_verifiers: set[str] | None = None) -> Suite:
         folder = Path(folder)
         try:
             found = folder.is_dir()
@@ -258,33 +290,20 @@ class UserStore:
             found = False
         if not found:
             raise ValidationError(f"{short(str(folder), 200)} is not a directory.")
-        tasks = []
-        for p in sorted(folder.glob("*.json")):
-            try:
-                spec = json.loads(p.read_text(encoding="utf-8"))
-            except (OSError, ValueError, RecursionError) as e:
-                raise ValidationError(f"Nothing was imported. {p.name} could not be read as JSON: {type(e).__name__}.") from None
-            if not isinstance(spec, dict):
-                raise ValidationError(f"Nothing was imported. {p.name} does not hold one task.")
-            tasks.append(SuiteTask(
-                task_key=spec.get("key", p.stem),
-                goal=spec.get("goal", ""),
-                success_criterion=spec.get("success_criterion", "expected_value"),
-                output_schema=spec.get("output_schema", {}),
-                artifact_scope=spec.get("artifact_scope", ["work"]),
-                fixtures=spec.get("fixtures", {}),
-                budget_usd=spec.get("budget_usd"),
-                budget_seconds=spec.get("budget_seconds"),
-                catastrophic=bool(spec.get("catastrophic", False)),
-            ))
-        bad = [f"{t.task_key}: {' '.join(problems)}" for t in tasks if (problems := validate_task(t))]
+        files = sorted(folder.glob("*.json"))
+        tasks = [_from_file(p) for p in files]
+        bad = [f"{t.task_key}: {' '.join(problems)}" for t in tasks if (problems := validate_task(t, known_verifiers))]
+        owners: dict[str, str] = {}
+        for p, t in zip(files, tasks):
+            if (first := owners.setdefault(t.task_key, p.name)) != p.name:
+                bad.append(f"{first} and {p.name} both hold the key {short(t.task_key, 80)!r}. Give each task its own key.")
         if bad:  # all or nothing: a half-imported suite would be measured as if it were whole
             raise ValidationError("Nothing was imported. " + " | ".join(bad))
         with transaction(self.conn) as w:  # a commit inside create_suite or upsert_task would end it early
             store = UserStore(w, self.owner)
             suite = store.get_suite_by_name(name) or store.create_suite(name, f"imported from {folder.name}")
             for t in tasks:
-                store.upsert_task(suite.id, t)
+                store.upsert_task(suite.id, t, known_verifiers)
         return self.get_suite(suite.id)
 
     def get_active_policy(self) -> str | None:

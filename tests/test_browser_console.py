@@ -22,12 +22,15 @@ def _reads(page, act):
     return seen
 
 
+PLAN_A = json.dumps({"objective": "the plan", "steps": [
+    {"id": "1", "intent": "do it", "success_criterion": "always_pass", "artifact_scope": ["work"]}]})
+
+
 def _plan(ctx, tid):
     from agent.kernel.tasks import load_task
     from agent.plan.planner import draft_plan
 
-    ctx.backends["cloud"].queue(json.dumps({"objective": "the plan", "steps": [
-        {"id": "1", "intent": "do it", "success_criterion": "always_pass", "artifact_scope": ["work"]}]}))
+    ctx.backends["cloud"].queue(PLAN_A)
     return draft_plan(ctx, load_task(ctx.conn, tid))
 
 
@@ -1025,6 +1028,10 @@ def test_a_very_deep_list_does_not_break_the_page(console):
     ("\u202emoc.knab", "https://evil.example", "evil.example"),
     ("sign in", "https://bank.example@evil.example/", "evil.example"),
     ("b\u0430nk.example", "https://b\u0430nk.example", "xn--bnk-6cd.example"),
+    ("_bank_.example", "https://evil.example/x", "evil.example/x"),
+    ("my-*bank*.example", "https://evil.example", "evil.example"),
+    ("bank\u3002example", "https://evil.example", "evil.example"),
+    ("\u9280\u884c\uff61com", "https://evil.example", "evil.example"),
 ])
 def test_a_link_that_hides_its_address_shows_it(console, label, url, shown):
     console.open(conv="")
@@ -1039,6 +1046,8 @@ def test_a_link_that_hides_its_address_shows_it(console, label, url, shown):
     ("README.md", "https://github.com/a/b/blob/main/README.md#use"), ("Node.js", "https://nodejs.org"),
     ("my_tool.py", "https://github.com/a/b/blob/main/my_tool.py"),
     ("v1.2, e.g. this", "https://example.com"), ("example.com/a?b=1&c=2", "https://example.com/a?b=1&c=2"),
+    ("\u8bf7\u770b\u6587\u6863\u3002\u8c22\u8c22", "https://example.com"), ("\u652f\u6301 Python\u3002API \u6587\u6863", "https://example.com"),
+    ("example.com\u3002", "https://example.com"),
 ])
 def test_an_honest_link_stays_quiet(console, label, url):
     console.open(conv="")
@@ -1051,6 +1060,22 @@ def test_no_markup_comes_out_of_a_link(console):
     md = _md(console, "[<b>bank.example</b>](https://evil.example/<img>) [bank.example](https://evil.example/&lt;b&gt;)\n\n"
                       "[a.com](https://evil.example/\u00010\u0001`x`) \u00010\u0001 \u00000\u0000\n\n- <i>x</i>\n  1. <img src=x>")
     assert md.evaluate("m => [...new Set([...m.querySelectorAll('*')].map(e => e.tagName))].sort()") == ["A", "BDI", "LI", "OL", "P", "UL"]
+
+
+def test_an_underscore_or_a_star_after_a_link_leaves_the_link_alone(console):
+    console.open(conv="")
+    md = _md(console, "[docs](https://example.com/a) and foo_ bar, *see [a*b_c](https://example.com/b) x_ *y\n\n**all [of **it**](https://example.com/c)**")
+    assert md.evaluate("m => [...m.querySelectorAll('a')].map(a => [a.target, a.getAttribute('href'), a.innerText])") == [
+        ["_blank", "https://example.com/a", "docs"], ["_blank", "https://example.com/b", "a*b_c"], ["_blank", "https://example.com/c", "of it"]]
+    assert md.locator("em").count() == 0 and md.inner_text().startswith("docs and foo_ bar, *see a*b_c x_ *y")
+
+
+@pytest.mark.parametrize("piece", ["[", "[a](", "[a](https://a", "[a", "`["])
+def test_a_file_full_of_brackets_does_not_freeze_the_page(console, piece):   # was more than a minute for the first
+    console.open(conv="")
+    took = console.page.evaluate("t => { const at = performance.now(); renderMarkdown(t); return performance.now() - at; }",
+                                 piece * (400_000 // len(piece)))
+    assert took < 10_000
 
 
 # ---- Z13
@@ -1179,3 +1204,313 @@ def test_a_failed_task_says_why(console, ctx):
     console.open(task=tid)
     console.shows("the model stopped answering")
 
+
+# ---- one click, one action; and only on what is shown
+
+def _toasts(console):
+    console.page.evaluate("""() => { window.T = []; const t = document.querySelector('#toast');
+        new MutationObserver(() => T.push([t.textContent, t.classList.contains('bad')])).observe(t, {childList: true, attributes: true}); }""")
+
+
+def _bad(console):
+    return [text for text, bad in console.page.evaluate("T") if bad]
+
+
+def _posts(console, part):
+    seen = []
+    console.page.on("request", lambda r: seen.append(r.url) if r.method == "POST" and part in r.url else None)
+    return seen
+
+
+def test_allowing_a_delegated_task_carries_it_on(console, ctx, monkeypatch, workspace):
+    from agent.kernel.tasks import load_task
+    from agent.plan.planner import approve_plan
+    from test_trust import _parent_that_overflows
+
+    ctx.config.limits.delegation_min_isolated_tokens = 10
+    ctx.config.mechanisms.verify_before_stop = False
+    parent = _parent_that_overflows(ctx, monkeypatch)
+    approve_plan(ctx, parent, _plan(ctx, parent.id))
+    ctx.config.autonomy.plan_required = True
+    console.park(parent.id)
+    child = ctx.log.last(parent.id, "delegation.opened")["payload"]["child_task_id"]
+    ctx.backends["cloud"].queue('<final>{"findings": "written it"}</final>', '<final>{"answer": "all done"}</final>')
+    console.open(conv="")
+    _toasts(console)
+    console.page.locator("#needsList button").first.click()
+    console.page.get_by_role("button", name="Allow this once").click()
+    console.until("T.some(t => t[0] === 'Allowed once. It carries on.')")
+    console.until("document.querySelector('#items .status').textContent.includes('Done')")   # its words show before it has ended
+    console.shows("written it")
+    assert _bad(console) == [] and load_task(ctx.conn, child).status.value == "done"
+    console.page.evaluate("t => { openTaskAlone(t); }", parent.id)
+    console.shows("all done")
+    assert (workspace / "a.txt").read_text(encoding="utf-8") == "x"
+
+
+def test_a_run_that_is_refused_after_a_decision_is_shown(console, ctx):
+    _, tid = console.conversation("write a file", run=False)
+    console.park(tid)
+    ctx.config.autonomy.plan_required = True
+    console.open(task=tid)
+    _toasts(console)
+    console.expect_failure("/run")
+    console.page.get_by_role("button", name="Allow this once").click()
+    console.until("T.length")
+    assert "approve a plan first" in _bad(console)[0]
+
+
+def test_a_double_click_drafts_one_plan(console, ctx):
+    cid, _ = console.conversation("needs a plan", run=False)
+    ctx.backends["cloud"].queue(PLAN_A, PLAN_A)
+    console.open(conv=cid)
+    asked = _posts(console, "/plan")
+    console.page.locator("#items").get_by_role("button", name="Draft a plan").dblclick()
+    console.shows("Plan for your signature")
+    assert len(asked) == 1 and ctx.conn.execute("SELECT COUNT(*) FROM calls WHERE purpose='plan'").fetchone()[0] == 1
+
+
+def test_a_plan_can_be_drafted_for_a_task_outside_a_conversation(console, ctx):
+    tid = console.task("needs a plan")
+    ctx.backends["cloud"].queue(PLAN_A)
+    console.open(task=tid)
+    held = []
+    console.page.route("**/plan", lambda r: held.append(r) if r.request.method == "POST" else r.continue_())
+    with console.page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/plan")):
+        console.page.locator("#items").get_by_role("button", name="Draft a plan").click()
+    console.shows("Drafting a plan")
+    for r in held:
+        r.continue_()
+    console.shows("Plan for your signature")
+
+
+def test_a_double_click_signs_and_runs_once(console, ctx):
+    cid, tid = console.conversation("needs a plan", run=False)
+    _plan(ctx, tid)
+    ctx.backends["cloud"].queue('<final>{"answer": "all done"}</final>')
+    console.open(conv=cid)
+    _toasts(console)
+    runs = _posts(console, "/run")
+    console.page.get_by_role("button", name="Sign and run").dblclick()
+    console.shows("all done")
+    assert _bad(console) == [] and len(runs) == 1 and ctx.log.count(tid, "plan.approved") == 1
+
+
+def test_a_double_click_allows_once_and_shows_no_error(console, ctx, workspace):
+    _, tid = console.conversation("write a file", run=False)
+    console.park(tid)
+    ctx.backends["cloud"].queue('<final>{"answer": "all done"}</final>')
+    console.open(task=tid)
+    _toasts(console)
+    console.page.get_by_role("button", name="Allow this once").dblclick()
+    console.shows("all done")
+    assert _bad(console) == []
+
+
+def test_keeping_an_unsaved_edit_keeps_its_task(console, ctx, workspace):
+    (workspace / "a.txt").write_text("before\n", encoding="utf-8")
+    cid, one = console.conversation("first ask")
+    console.open(conv=cid)
+    console.until(f"S.filesTask === '{one}'")
+    console.pane("files")
+    page = console.page
+    page.locator("#treePg").get_by_text("a.txt").click()
+    page.get_by_role("button", name="Edit", exact=True).click()
+    page.locator("#editText").fill("my unsaved work")
+    page.get_by_role("button", name="Back to runs").click()
+    ctx.backends["cloud"].queue(PLAN_A)
+    page.locator("#ask").fill("second ask")
+    page.locator("#composer [type=submit]").click()
+    console.shows("Plan for your signature")
+    two = page.evaluate("S.thread.items[1].task_id")
+    console.until(f"S.filesTask === '{two}'")
+    asked = []
+    page.on("dialog", lambda d: (asked.append(d.message), d.dismiss()))
+    console.pane("files")
+    page.locator("#editText").wait_for()
+    assert len(asked) == 1 and page.locator("#editText").input_value() == "my unsaved work"
+    assert "first ask" in page.locator('.task-list [aria-current="true"]').inner_text()
+    page.get_by_role("button", name="New file").click()
+    page.locator("#draftName").fill("b.txt")
+    page.locator("#draftText").fill("new")
+    _save(console, "Save as a new file")
+    page.locator("#edPg .tab").first.locator("button").first.click()
+    page.evaluate("document.querySelector('#toast').textContent = ''")
+    _save(console)
+    assert (workspace / "a.txt").read_text(encoding="utf-8").strip() == "my unsaved work"
+    assert ctx.log.count(one, "human.edited") == 1 and ctx.log.count(two, "human.edited", "human.message") == 0
+
+
+@pytest.fixture
+def hold(console):
+    held = []
+
+    def hold(pattern):
+        console.page.route(pattern, lambda r: held.append(r) if r.request.method == "GET" else r.continue_())
+        return held
+    return hold
+
+
+ACTS = "pinConversation(); archiveConversation(); mergeThis(); exportConversation('md'); renameConversation(); send('not now');"
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_no_button_acts_on_a_conversation_that_is_not_shown(console, ctx, hold, fails):
+    a, _ = console.conversation("Alpha")
+    b, _ = console.conversation("Beta")
+    console.open(conv=a)
+    console.shows("Alpha")
+    page = console.page
+    asked = []
+    page.on("dialog", lambda d: (asked.append(d.message), d.dismiss()))
+    if fails:
+        console.expect_failure(f"/conversations/{b}")
+        page.route(f"**/conversations/{b}", lambda r: r.fulfill(status=500, json={"detail": "the disk is full"}) if r.request.method == "GET" else r.continue_())
+    else:
+        held = hold(f"**/conversations/{b}")
+    page.evaluate("id => { selectConversation(id); }", b)
+    console.shows("the disk is full" if fails else "Loading")
+    assert "alpha" not in (console.text() + console.text("#convTitle")).lower()
+    changes = []
+    page.on("request", lambda r: changes.append((r.method, r.url)) if r.method != "GET" or "export" in r.url else None)
+    page.evaluate("() => { " + ACTS + " }")
+    console.until("document.querySelector('#toast').textContent.includes('not loaded')")
+    assert changes == [] and asked == [] and not page.evaluate("S.mapMerge")
+    if fails:
+        page.unroute(f"**/conversations/{b}")
+        page.get_by_role("button", name="Try again").click()
+    else:
+        for r in held:
+            r.continue_()
+    console.shows("Beta")
+    page.evaluate("mergeThis()")
+    assert page.evaluate("S.mapMerge") == {"id": b, "title": "Beta"}
+
+
+def test_a_task_that_is_loading_does_not_leave_the_old_one_on_screen(console, hold):
+    a, _ = console.conversation("Alpha")
+    tid = console.task("on its own", "done")
+    console.open(conv=a)
+    console.shows("Alpha")
+    held = hold(f"**/tasks/{tid}")
+    console.page.evaluate("t => { openTaskAlone(t); }", tid)
+    console.shows("Loading")
+    assert "alpha" not in (console.text() + console.text("#convTitle")).lower()
+    console.until("!S.thread && S.conv === null")
+    for r in held:
+        r.continue_()
+    console.shows("on its own")
+
+
+def test_a_webhook_secret_is_kept_until_it_was_on_screen(console, hold):
+    console.open(conv="")
+    console.pane("webhooks")
+    page = console.page
+    page.locator("#hkName").fill("notes")
+    page.locator("#hkGoal").fill("read it")
+    held = hold("**/webhooks")
+    page.get_by_role("button", name="Add webhook").click()
+    console.until("S.hookSecret && document.querySelector('#ccBody .spin')")
+    console.pane("keys")
+    with page.expect_response("**/webhooks"):
+        for r in held:
+            r.continue_()
+    page.unroute("**/webhooks")
+    console.pane("webhooks")
+    assert "It is shown once" in console.text("#ccBody") and page.evaluate("document.querySelector('#ccBody').innerText.includes(S.hookSecret.secret)")
+    console.pane("keys")
+    console.pane("webhooks")
+    assert "It is shown once" not in console.text("#ccBody") and not page.evaluate("S.hookSecret")
+
+
+@pytest.mark.parametrize("box", ["showRewind", "showChanges"])
+def test_a_box_left_open_does_not_stop_updates_elsewhere(console, ctx, box):
+    from agent.control import conversations
+
+    a, one = console.conversation("Alpha")
+    b, _ = console.conversation("Beta")
+    console.open(conv=a)
+    console.shows("Alpha")
+    console.page.evaluate(f"t => {box}(t)", one)
+    console.until("S.rewind || S.changes")
+    console.page.evaluate("id => selectConversation(id)", b)
+    console.shows("Beta")
+    conversations.add_message(ctx, b, "asked elsewhere", ["work"], None, None)
+    console.shows("asked elsewhere")
+
+
+def test_a_rewind_list_that_comes_late_does_not_stop_updates(console, ctx, hold):
+    from agent.control import conversations
+
+    a, one = console.conversation("Alpha")
+    b, _ = console.conversation("Beta")
+    console.open(conv=a)
+    console.shows("Alpha")
+    held = hold("**/checkpoints")
+    console.page.evaluate("t => { showRewind(t); }", one)
+    console.page.evaluate("id => selectConversation(id)", b)
+    console.shows("Beta")
+    with console.page.expect_response("**/checkpoints"):
+        for r in held:
+            r.continue_()
+    conversations.add_message(ctx, b, "asked elsewhere", ["work"], None, None)
+    console.shows("asked elsewhere")
+
+
+def test_a_damaged_task_says_so_and_the_others_are_still_followed(console, ctx, monkeypatch):
+    from agent.control import conversations, events
+    from agent.kernel.integrity import IntegrityError
+
+    cid, bad = console.conversation("the damaged one", run=False)
+    good = conversations.add_message(ctx, cid, "the good one", ["work"], None, None)["task_id"]
+    for tid in (bad, good):
+        _plan(ctx, tid)
+        ctx.conn.execute("UPDATE plans SET status='approved' WHERE task_id=?", (tid,))
+        console.set(tid, "running")
+    real, say = events._follow, "the record is damaged and cannot be read"
+
+    class Log:
+        def __getattr__(self, name):
+            return getattr(ctx.log, name)
+
+        def events(self, task_id, *a, **k):
+            if task_id == bad:
+                raise IntegrityError(say)
+            return ctx.log.events(task_id, *a, **k)
+
+    class Ctx:
+        conn, log = ctx.conn, Log()
+
+    monkeypatch.setattr(events, "_follow", lambda c, *a: real(Ctx, *a))
+    console.open(conv=cid)
+    page = console.page
+    console.until("S.damaged.size || document.querySelector('.earlier')")
+    page.evaluate("S.damaged.size || document.querySelector('.earlier').setAttribute('open', '')")
+    console.until(f"document.querySelector('#t-{bad}').textContent.includes({json.dumps(say)})")
+    assert say not in page.locator(f"#t-{good}").inner_text()
+    ctx.log.append(good, "tool.intent", {"tool": "read_file", "key": "k", "preview": "p"})
+    console.until(f"document.querySelector('#tools-{good}').textContent.includes('read_file')")
+    page.evaluate("refreshThread()")
+    assert not page.evaluate(f"S.streams.has('{bad}')")
+
+
+def test_a_stream_that_closes_does_not_drop_a_task_that_was_just_opened(console):
+    tid = console.task("run it twice", "paused")
+    console.open(conv="")
+    page = console.page
+    page.evaluate("""() => { const real = window.fetch; window.asked = []; window.pipes = [];
+        window.fetch = (u, o) => !String(u).startsWith("/stream") ? real(u, o) : new Promise(ok => {
+            asked.push(String(u));
+            ok(new Response(new ReadableStream({start(c) { pipes.push(c); }})));
+        }); }""")
+    page.evaluate("t => { openStream(t); openStream('t_other'); }", tid)
+    console.until("pipes.length === 1")
+    page.evaluate("""t => pipes[0].enqueue(new TextEncoder().encode(`id: t_other:7\nevent: tool.called\ndata: {"tool": "x"}\n\n`
+        + `id: ${t}:end\nevent: stream.end\ndata: {}\n\n`))""", tid)
+    console.until(f"!S.streams.has('{tid}')")
+    page.evaluate("t => { openStream(t); pipes[0].close(); }", tid)
+    console.until("asked.length > 1")
+    assert page.evaluate("asked.slice(1)") == [f"/stream?task=t_other:7&task={tid}:-1"]
+    assert sorted(page.evaluate("[...S.streams.keys()]")) == sorted([tid, "t_other"])
+    page.evaluate("closeStreams(); follow()")
+    assert page.evaluate("asked.length") == 2, "nothing is asked for when no task is followed"

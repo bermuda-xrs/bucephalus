@@ -20,7 +20,7 @@ let RETURN_FOCUS = null;           // where focus goes back when a dialog closes
 const S = {conv: null, thread: null, loose: null, archived: false, streams: new Map(), polled: 0, trails: new Map(),
            drafting: new Set(), answers: new Map(), filesTask: null, filesPath: "", pane: "memory",
            lastSide: "", rewind: null, changes: null, callsLoaded: new Set(), toldRetries: new Set(), traceTask: null, trace: null, traceSel: null,
-           run: null, focus: null, unsafe: "unknown", typed: new Map(), nav: 0, sending: false, found: [], foundSig: "[]", ended: null};
+           run: null, focus: null, unsafe: "unknown", typed: new Map(), nav: 0, sending: false, found: [], foundSig: "[]", ended: null, damaged: new Map()};
 
 function toast(msg, bad) {
   const t = $("#toast"); t.textContent = msg; t.className = "show" + (bad ? " bad" : "");
@@ -31,7 +31,7 @@ async function api(path, opts) {
     "Authorization": "Bearer " + TOKEN, ...((opts && opts.headers) || {})}});
   const txt = await r.text();
   let data; try { data = txt ? JSON.parse(txt) : {}; } catch { data = {raw: txt}; }
-  if (!r.ok) { const e = new Error(data.detail || data.raw || r.statusText); e.status = r.status; throw e; }
+  if (!r.ok) { const e = new Error(data.detail || data.raw || r.statusText); e.status = r.status; e.running = r.headers.has("X-Running"); throw e; }
   return data;
 }
 function announce(text) {   // added lines are read once each; the older ones go so the list stays short
@@ -45,6 +45,16 @@ function opened(id, on) {
   if (button) button.setAttribute("aria-expanded", String(on));
 }
 const post = (path, body) => api(path, {method: "POST", body: JSON.stringify(body || {})});
+const BUSY = new Set();
+async function once(key, work) {   // a second click on the same thing, while the first is in work, does nothing
+  if (BUSY.has(key)) return;
+  BUSY.add(key);
+  try { return await work(); } finally { BUSY.delete(key); }
+}
+async function start(taskId) {   // false: it was running already
+  try { await post(`/tasks/${taskId}/run`); return true; }
+  catch (e) { if (e.running) return false; throw e; }
+}
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c =>
   ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const args = (...xs) => `data-args='${esc(JSON.stringify(xs))}'`;
@@ -258,12 +268,29 @@ async function newConversation() {
   closeSideOnPhone();
 }
 function startPage() {
-  closeStreams(); S.conv = null; S.thread = null; S.loose = null; S.run = null; S.focus = null; clearTrace();
+  closeStreams(); S.conv = null; S.thread = null; S.loose = null; S.run = null; S.focus = null; S.rewind = null; S.changes = null; clearTrace();
   $("#convTitle").textContent = "New run"; $("#convSpent").textContent = "";
   renderWelcome(); S.lastSide = ""; loadSide(); updateRing(null);
 }
-function clearFiles() {
-  S.filesTask = null; S.filesPath = ""; S.fileOpen = null; S.ide = null;
+function clearThread() {   // what is on screen goes before the next one loads, so that no button acts on one while another is shown
+  closeStreams(); S.thread = null; S.looseIt = null; S.rewind = null; S.changes = null; clearTrace(); clearSideFiles();
+  $("#convTitle").textContent = "Loading"; $("#convSpent").textContent = "";
+  $("#items").innerHTML = `<p class="note"><span class="spin"></span> Loading</p>`;
+}
+function notLoaded(why, again) {
+  $("#convTitle").textContent = "Not loaded";
+  $("#items").innerHTML = `<div class="card"><h3>This could not be loaded</h3><p class="note">${esc(why)}</p>
+    <button class="btn" ${again}>Try again</button></div>`;
+}
+const loading = () => S.conv ? !S.thread : !!S.loose && !S.looseIt;
+function shownConversation() {
+  const c = S.thread && S.thread.conversation.id === S.conv ? S.thread.conversation : null;
+  if (!c) toast(S.conv ? "This conversation has not loaded yet." : "Open a conversation first.", true);
+  return c;
+}
+function clearFiles() { S.ide = null; clearSideFiles(); }
+function clearSideFiles() {   // S.ide stays: it can hold edits that are not saved
+  S.filesTask = null; S.filesPath = ""; S.fileOpen = null;
   $("#filePath").textContent = "Pick a task to see its workspace.";
   $("#fileList").innerHTML = ""; $("#filePreview").textContent = ""; $("#removeFile").hidden = true;
 }
@@ -277,8 +304,9 @@ function renderWelcome() {
 }
 async function selectConversation(id, run) {
   S.nav++; showPage(false);
-  if (id !== S.conv) { closeStreams(); S.traceTask = null; S.trace = null; }
-  S.conv = id; S.loose = null; S.run = run || null; S.lastSide = "";
+  if (id !== S.conv) { S.conv = id; clearThread(); }
+  else if (S.run !== (run || null)) { S.rewind = null; S.changes = null; }
+  S.loose = null; S.run = run || null; S.lastSide = "";
   await refreshThread(true); loadSide(); closeSideOnPhone();
 }
 async function refreshThread(scroll) {
@@ -289,6 +317,7 @@ async function refreshThread(scroll) {
   catch (e) {
     if (S.conv !== id) return;
     if (e.status === 404) { startPage(); if (!filesPage()) clearFiles(); }
+    else if (!S.thread) notLoaded(e.message, `data-action="selectConversation" ${args(id, S.run)}`);
     return toast(e.message, true);
   }
   if (S.conv !== id) return;
@@ -308,10 +337,11 @@ async function refreshThread(scroll) {
   if (scroll) $("#items").scrollTop = $("#items").scrollHeight;
 }
 async function renameConversation() {
-  if (!S.conv) return toast("Start a conversation first.");
-  const t = prompt("Rename this conversation", $("#convTitle").textContent);
+  const c = shownConversation();
+  if (!c) return;
+  const t = prompt("Rename this conversation", c.title);
   if (t === null || !t.trim()) return;
-  changeConversation(S.conv, {title: t});
+  changeConversation(c.id, {title: t});
 }
 async function changeConversation(id, change) {
   try { await api("/conversations/" + id, {method: "PATCH", body: JSON.stringify(change)}); }
@@ -320,8 +350,8 @@ async function changeConversation(id, change) {
   return true;
 }
 async function pinConversation() {
-  if (!S.conv || !S.thread) return toast("Start a conversation first.");
-  changeConversation(S.conv, {pinned: !S.thread.conversation.pinned});
+  const c = shownConversation();
+  if (c) changeConversation(c.id, {pinned: !c.pinned});
 }
 async function download(path, name) {
   let blob;
@@ -336,9 +366,10 @@ async function download(path, name) {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 function exportConversation(format) {
-  if (!S.conv) return toast("Open a conversation to export it.", true);
+  const c = shownConversation();
+  if (!c) return;
   const f = format === "json" ? "json" : "md";
-  download(`/conversations/${S.conv}/export?format=${f}`, `${$("#convTitle").textContent.slice(0, 60).replace(/[^\w.-]+/g, "-")}.${f}`);
+  download(`/conversations/${c.id}/export?format=${f}`, `${c.title.slice(0, 60).replace(/[^\w.-]+/g, "-")}.${f}`);
 }
 async function deleteConversation(id, title, n) {
   const typed = prompt(`Delete "${title}" and its ${n} task${n === 1 ? "" : "s"}, with every step, answer, plan and approval in them? `
@@ -378,8 +409,8 @@ function pickMerge(id, title) {
   } else openPane("sessions");
 }
 function mergeThis() {
-  if (!S.conv || !S.thread) return toast("Open a conversation to merge it.", true);
-  pickMerge(S.conv, S.thread.conversation.title);
+  const c = shownConversation();
+  if (c) pickMerge(c.id, c.title);
 }
 function cancelMerge() { S.mapMerge = null; closeMapInfo(); if (S.pane === "sessions" && !$("#control").hidden) openPane("sessions"); }
 async function mergeConversation(into, other, intoTitle, otherTitle) {
@@ -389,7 +420,7 @@ async function mergeConversation(into, other, intoTitle, otherTitle) {
     await post(`/conversations/${encodeURIComponent(into)}/merge`, {other});
   } catch (e) { return toast(e.message, true); }
   toast(`Merged into "${intoTitle}".`);
-  if (S.conv === other) S.conv = into;
+  if (S.conv === other) { S.conv = into; clearThread(); }
   regrouped();
 }
 function regrouped() {
@@ -400,9 +431,10 @@ function regrouped() {
   if (S.pane === "sessions") openPane("sessions");
 }
 async function archiveConversation() {
-  if (!S.conv || !S.thread) return;
-  const now = !S.thread.conversation.archived;
-  if (await changeConversation(S.conv, {archived: now})) toast(now ? "Archived. It is under Show archived." : "Back in the list.");
+  const c = shownConversation();
+  if (!c) return;
+  const now = !c.archived;
+  if (await changeConversation(c.id, {archived: now})) toast(now ? "Archived. It is under Show archived." : "Back in the list.");
 }
 
 function renderItems(items) {
@@ -448,6 +480,7 @@ function renderItem(it) {
       ${S.conv ? `<button class="link" data-action="branchConversation" ${args(S.conv, it.task_id)}
         title="Move what follows into a new conversation that still sees the exchanges up to here">Cut here</button>` : ""}</div>
     ${findingsCard(it.task_id)}
+    ${it.damaged ? `<p class="caveat">${esc(it.damaged)}</p>` : S.damaged.has(it.task_id) ? `<p class="caveat">This task cannot be followed live: ${esc(S.damaged.get(it.task_id))}</p>` : ""}
     ${stateCard(it)}
     ${(it.approvals || []).map(g => approvalCard(g, it)).join("")}
   </article>`;
@@ -559,13 +592,16 @@ async function stopTask(taskId) {
   try { await post(`/tasks/${taskId}/pause`); toast("Pausing. It finishes the step it is on, then pauses."); afterChange(); }
   catch (e) { toast(e.message, true); }
 }
-async function openPr(taskId) {
-  try { const r = await post(`/tasks/${taskId}/pr`); toast(`Draft PR opened: ${r.url}`); afterChange(); }
+function openPr(taskId) { return once("pr:" + taskId, () => openPrNow(taskId)); }
+async function openPrNow(taskId) {
+  try { const r = await post(`/tasks/${taskId}/pr`); toast(`Draft PR opened: ${r.url}`); await afterChange(); }
   catch (e) { toast(e.message, true); }
 }
-async function resumeTask(taskId) {
-  try { await post(`/tasks/${taskId}/run`); toast("Running."); await afterChange(); openStream(taskId); }
-  catch (e) { toast(e.message, true); }
+function resumeTask(taskId) {
+  return once("run:" + taskId, async () => {
+    try { await start(taskId); toast("Running."); await afterChange(); openStream(taskId); }
+    catch (e) { toast(e.message, true); }
+  });
 }
 function changesBody() {
   const {steps} = S.changes;
@@ -577,9 +613,10 @@ async function showChanges(taskId) {
   if (S.changes && S.changes.task === taskId) { S.changes = null; return opened(`ch-${taskId}`, false); }
   try {
     const steps = await api(`/tasks/${taskId}/diff`);
-    S.changes = {task: taskId, steps};
     const now = document.getElementById(`ch-${taskId}`);
-    if (now) { now.innerHTML = changesBody(); opened(now.id, true); }
+    if (!now) return;
+    S.changes = {task: taskId, steps};
+    now.innerHTML = changesBody(); opened(now.id, true);
   } catch (e) { toast(e.message, true); }
 }
 function rewindBody() {
@@ -710,67 +747,88 @@ async function deletePreset(name) {
 async function send(given) {
   const text = (typeof given === "string" ? given : $("#ask").value).trim();
   if (!text) return $("#ask").focus();
+  const slash = /^\/\w+$/.test(text);
+  if (loading() && !slash) return toast("This has not loaded yet. Send it again in a moment.", true);
   const say = /^\/say\s+([\s\S]+)$/i.exec(text);
   if (say) return sayToRunning(say[1].trim());
-  if (/^\/\w+$/.test(text)) {
+  if (slash) {
     const c = SLASH[text.toLowerCase()];
     if (!c) return toast(`No command ${text}. /help lists them; anything else is sent as a request.`, true);
     $("#ask").value = ""; return c[1]();
   }
   if (S.sending) return;
   S.sending = true; $("#composer [type=submit]").disabled = true;
-  const typed = $("#ask").value;
-  let m;
+  const typed = $("#ask").value, loose = S.loose;
+  let m, conv = S.conv;
   try {
-    if (!S.conv) { const c = await post("/conversations", {}); S.conv = c.id; }
+    if (!conv) {
+      const c = await post("/conversations", {});
+      conv = c.id;
+      if (!S.conv && S.loose === loose) { S.conv = conv; S.thread = {conversation: c, items: [], spent: {usd: 0, seconds: 0}}; }
+    }
     const usd = $("#budUsd").value;
-    m = await post(`/conversations/${S.conv}/messages`, {text,
+    m = await post(`/conversations/${conv}/messages`, {text,
       artifact_scope: [$("#scope").value.trim() || "work"], budget_usd: usd === "" ? null : Number(usd), preset: S.preset});
     const now = $("#ask").value;
     if (typeof given !== "string" && now.startsWith(typed)) $("#ask").value = now.slice(typed.length).trimStart();
   } catch (err) { return toast(err.message, true); }
   finally { S.sending = false; $("#composer [type=submit]").disabled = false; }
-  S.run = m.task_id; S.lastSide = ""; loadSide();
+  if (S.conv === conv) S.run = m.task_id;
+  S.lastSide = ""; loadSide();
   await draft(m.task_id);
 }
 async function draft(taskId) {
+  if (S.drafting.has(taskId)) return;
+  const show = () => S.conv ? refreshThread(true) : S.loose && refreshLoose();
   S.drafting.add(taskId);
-  await refreshThread(true);
+  await show();
   try { await post(`/tasks/${taskId}/plan`); }
   catch (err) { toast(err.message, true); }
   S.drafting.delete(taskId);
-  await refreshThread(true); S.lastSide = ""; loadSide();
+  await show(); S.lastSide = ""; loadSide();
 }
 function showSendBack(taskId) { opened("back-" + taskId, true); $("#why-" + taskId).focus(); }
-async function sign(taskId, planId) {
+function sign(taskId, planId) {
   if (S.unsafe) return toast(UNSAFE[S.unsafe], true);
+  return once("sign:" + taskId, () => signNow(taskId, planId));
+}
+async function signNow(taskId, planId) {
   try {
     await post(`/tasks/${taskId}/plan/approve`, {plan_id: planId, edits: []});
     const seal = $("#seal-" + taskId);
     if (seal) { seal.classList.add("signed"); seal.querySelector(".what").textContent = "Signed and pinned to the record"; }
-    await post(`/tasks/${taskId}/run`);
+    await start(taskId);
     toast("Signed. It's running.");
-    setTimeout(async () => { await afterChange(); openStream(taskId); }, 650);
-  } catch (e) { toast(e.message, true); afterChange(); }
+    await new Promise(r => setTimeout(r, 650));   // the seal is seen for a moment
+    await afterChange(); openStream(taskId);
+  } catch (e) { toast(e.message, true); await afterChange(); }
 }
-async function sendBack(taskId, planId) {
+function sendBack(taskId, planId) { return once("sign:" + taskId, () => sendBackNow(taskId, planId)); }
+async function sendBackNow(taskId, planId) {
   try {
     await post(`/tasks/${taskId}/plan/reject`, {plan_id: planId, comment: $("#why-" + taskId).value});
-    toast("Sent back. Draft again when you're ready."); afterChange();
+    toast("Sent back. Draft again when you're ready."); await afterChange();
   } catch (e) { toast(e.message, true); }
 }
-async function decide(id, d, taskId) {
+function decide(id, d, taskId) {
   if (S.unsafe && d === "approve") return toast(UNSAFE[S.unsafe], true);
   if (d === "approve" && !confirmed(id)) return toast("Type the tool's name first.", true);
+  return once("ask:" + id, () => decideNow(id, d, taskId));
+}
+async function decideNow(id, d, taskId) {
+  const did = d === "approve" ? "Allowed once." : "Refused.";
   try {
     const r = await post("/approvals/" + id, {decision: d});
     if (r.already_decided) {
       toast(`Already ${{approved: "allowed", denied: "refused"}[r.decision] || "closed"}. Your answer was not used.`, true);
-      return afterChange();
+      return await afterChange();
     }
-    try { await post(`/tasks/${taskId}/run`); } catch (e) { if (e.status !== 409) throw e; }
-    toast(d === "approve" ? "Allowed once. It carries on." : "Refused. It carries on without it.");
-    afterChange(); setTimeout(() => { if (S.conv || S.loose === taskId) openStream(taskId); }, 400);
+    let started;
+    try { started = r.run && await start(r.run); }   // for a delegated task this is the one that waits for it
+    catch (e) { toast(`${did} But it did not go on: ${e.message}`, true); return await afterChange(); }
+    toast(!r.run ? did : !started && r.run !== taskId ? `${did} The task it belongs to is still busy. If that one pauses, resume it.`
+      : d === "approve" ? `${did} It carries on.` : `${did} It carries on without it.`);
+    await afterChange(); setTimeout(() => { if (S.conv || S.loose === taskId) openStream(taskId); }, 400);
   } catch (e) { toast(e.message, true); }
 }
 async function afterChange() {
@@ -794,12 +852,16 @@ async function looseItem(taskId) {
   try { const p = await api(`/tasks/${taskId}/plan`); plan = {plan_id: p.plan_id, status: p.status, body: p.plan}; }
   catch (e) { if (e.status !== 404) toast(e.message, true); }
   return {task_id: taskId, goal: t.goal, scope: t.scope, status: t.status, created_at: t.created_at,
-          budget: t.budget, spent_usd: t.spent_usd, task_usd: t.task_usd, plan, approvals: gates.pending, answer: t.answer_shown, who: t.who, why: t.why, pr: t.pr, retries: t.retries};
+          budget: t.budget, spent_usd: t.spent_usd, task_usd: t.task_usd, plan, approvals: gates.pending, answer: t.answer_shown, who: t.who, why: t.why, pr: t.pr, retries: t.retries, damaged: t.damaged};
 }
 async function openTaskAlone(taskId) {
   const nav = ++S.nav;
-  showPage(false); closeStreams(); S.conv = null; S.thread = null; S.loose = taskId;
-  const it = await looseItem(taskId).catch(e => { toast(e.message, true); return null; });
+  showPage(false); closeStreams();
+  if (S.conv || S.loose !== taskId || !S.looseIt) { S.conv = null; S.loose = taskId; clearThread(); }
+  const it = await looseItem(taskId).catch(e => {
+    toast(e.message, true);
+    if (nav === S.nav && !S.looseIt) notLoaded(e.message, `data-action="openTaskAlone" ${args(taskId)}`);
+  });
   if (!it || nav !== S.nav) return;
   S.looseIt = it;
   if (TERMINAL(it.status)) markSeen(taskId);
@@ -817,15 +879,18 @@ async function refreshLoose() {
   if (TERMINAL(it.status)) markSeen(taskId);
   const same = JSON.stringify(S.looseIt) === JSON.stringify(it);
   S.looseIt = it;
+  $("#convTitle").textContent = firstLine(it.goal);
+  if (S.filesTask !== taskId && !filesPage()) loadFiles(taskId, "");
   drawItems(renderItem(it)); tellEnds(taskId, [it]);
   if (!same || S.ringFor !== taskId) updateRing(taskId);
   if (it.status === "running") openStream(taskId);
 }
 async function openLooseList() {
   const nav = ++S.nav;
-  showPage(false); closeStreams(); S.conv = null; S.loose = null; clearTrace();
+  showPage(false); S.conv = null; S.loose = null; clearThread();
   let d;
-  try { d = await api("/tasks"); } catch (e) { return toast(e.message, true); }
+  try { d = await api("/tasks"); }
+  catch (e) { if (nav === S.nav) notLoaded(e.message, 'data-action="openLooseList"'); return toast(e.message, true); }
   if (nav !== S.nav) return;
   const loose = [];
   for (const t of d.tasks.filter(t => !t.conversation_id)) loose.push(`<button class="side-item" data-action="openTaskAlone" ${args(t.task_id)}>
@@ -837,15 +902,18 @@ async function openLooseList() {
 
 function closeStreams() { S.streams.clear(); clearTimeout(S.followSoon); if (S.live) S.live.abort(); S.live = null; }
 function openStream(taskId) {
-  if (S.streams.has(taskId)) return;
+  if (S.streams.has(taskId) || S.damaged.has(taskId)) return;
   S.streams.set(taskId, -1);
   S.trails.set(taskId, {tools: [], live: "", waiting: false, step: null});   // the replay rebuilds it
   S.drawn = null;
   const tools = $("#tools-" + taskId); if (tools) tools.innerHTML = "";
+  if (S.live) S.live.abort();
+  S.live = null;   // from here the old connection can no longer take this task off the list
   clearTimeout(S.followSoon); S.followSoon = setTimeout(follow, 0);
 }
 async function follow() {   // one connection for every task: a browser allows about six per host, shared by all its tabs
   if (S.live) S.live.abort();
+  if (!S.streams.size) { S.live = null; return; }
   const ctl = S.live = new AbortController();
   try {
     const q = [...S.streams].map(([id, seq]) => `task=${encodeURIComponent(id)}:${seq}`).join("&");
@@ -921,6 +989,7 @@ function toolCard(t, taskId) {
     <span class="res">${res}</span>${toolDetail(t)}</div>`;
 }
 function onEvent(taskId, name, d) {
+  if (name === "task.damaged") { S.damaged.set(taskId, d.detail); return redraw(); }
   const tr = trail(taskId);
   const live = $("#live-" + taskId), pre = $("#pre-" + taskId), tools = $("#tools-" + taskId);
   const redrawTools = () => { if (tools) tools.innerHTML = tr.tools.map(x => toolCard(x, taskId)).join(""); };
@@ -1752,7 +1821,11 @@ function codeView(text, path) {
 const cursorUrl = abs => "cursor://file/" + encodeURI(String(abs).replace(/\\/g, "/"));
 function ideReset(task) { S.ide = {task, kids: new Map(), open: new Set(), tabs: [], tab: null, base: "", abs: "", n: 0}; }
 async function ideOpen(taskId, path) {
-  if (S.ide && S.ide.task !== taskId && !ideMayLeave()) return;
+  if (S.ide && S.ide.task !== taskId && !ideMayLeave()) {
+    S.filesTask = S.ide.task; S.filesPath = S.ide.base;
+    markWorkspace(S.ide.task);
+    return ideRender();
+  }
   if (!S.ide || S.ide.task !== taskId) ideReset(taskId);
   S.filesTask = taskId;
   const I = S.ide;
@@ -1888,7 +1961,7 @@ async function ideSave(key) {
   const b64 = await new Promise((ok, bad) => { const r = new FileReader();
     r.onload = () => ok(String(r.result).split(",", 2)[1] || ""); r.onerror = bad; r.readAsDataURL(new Blob([text])); });
   try {
-    const out = await post(`/tasks/${S.filesTask}/files`, {path: `${t.dir}/${t.name.trim()}`, content_b64: b64});
+    const out = await post(`/tasks/${I.task}/files`, {path: `${t.dir}/${t.name.trim()}`, content_b64: b64});
     toast(`Saved ${out.path}, marked untrusted.`);
     const d = await api(`/tasks/${I.task}/files?path=${encodeURIComponent(out.path)}`);
     Object.assign(t, {draft: false, path: d.path, d, base: d.sha256, edit: t.text === text ? undefined : t.text});
@@ -1921,12 +1994,12 @@ function ideEditCancel(p) {
   t.edit = undefined; ideRender();
 }
 async function ideEditSave(p, undo) {
-  const t = ideTabOf(p), text = undo ? t.prev.text : t.edit, base = undo ? t.prev.sha : t.base;
+  const t = ideTabOf(p), text = undo ? t.prev.text : t.edit, base = undo ? t.prev.sha : t.base, task = S.ide.task;
   if (t.saving) return toast("Still saving. Save again in a moment.", true);
   t.saving = true;
   let out;
   try {
-    out = await api(`/tasks/${S.filesTask}/files`, {method: "PUT", body: JSON.stringify({path: p, text, base_sha256: base})});
+    out = await api(`/tasks/${task}/files`, {method: "PUT", body: JSON.stringify({path: p, text, base_sha256: base})});
   } catch (e) { return toast(e.status === 409 ? `${e.message}.` : e.message, true); }
   finally { t.saving = false; }
   t.prev = undo ? null : {text: t.d.text, sha: out.sha256};
@@ -1975,8 +2048,9 @@ function wireDrop(drop) {
 }
 wireDrop($("#drop"));
 
+function dropHookSecret() { if (S.hookSecret && S.hookSecret.shown) S.hookSecret = null; }
 function showPage(on) {
-  if (!on) dropMap();
+  if (!on) { dropMap(); dropHookSecret(); }
   $("#control").hidden = !on; $(".thread").hidden = on;
   $("#app").classList.toggle("page-on", on);
   if (!on) $$(".pages [data-pane]").forEach(b => b.setAttribute("aria-current", "false"));
@@ -1987,6 +2061,7 @@ function restoreFocus() { const r = RETURN_FOCUS; RETURN_FOCUS = null; if (r && 
 async function openPane(name) {
   S.nav++; dropMap(); S.schedEdit = null;
   S.pane = name; showPage(true); closeSideOnPhone();
+  if (name !== "webhooks") dropHookSecret();
   $$(".pages [data-pane]").forEach(b => b.setAttribute("aria-current", String(b.dataset.pane === name)));
   $$(".pages details[open]").forEach(d => { d.open = false; });
   const body = $("#ccBody");
@@ -1995,13 +2070,17 @@ async function openPane(name) {
   try { html = await PANES[name](); } catch (e) { html = `<p class="caveat">${esc(e.message)}</p>`; }
   if (S.pane !== name) return;
   body.innerHTML = html;
+  if (S.hookSecret && !$("#control").hidden) S.hookSecret.shown = body.textContent.includes(S.hookSecret.secret);
   body.focus({preventScroll: true});
   $("#control").scrollTop = 0;
   if (name === "suites") loadSuites();
   if (name === "map") drawMap();
   if (name === "skills" && $("#kFile")) $("#kFile").addEventListener("change", importSkillFile);
   if (name === "docs" && $("#docBody")) readDoc(S.doc || "README.md");
-  if (name === "files" && $("#dropPg")) { wireDrop($("#dropPg")); if (S.filesTask) loadFiles(S.filesTask, S.filesPath || ""); }
+  if (name === "files" && $("#dropPg")) {
+    const at = S.filesTask || (S.ide && S.ide.task);
+    wireDrop($("#dropPg")); markWorkspace(at); if (at) loadFiles(at, S.filesPath || "");
+  }
 }
 $(".pages").addEventListener("click", e => { const b = e.target.closest("button[data-pane]"); if (b) openPane(b.dataset.pane); });
 
@@ -2226,7 +2305,6 @@ const PANES = {
   },
   async webhooks() {
     const d = await api("/webhooks"), fresh = S.hookSecret;
-    S.hookSecret = null;
     return `<h3>Webhooks</h3><p class="lede">Let a script on this computer, such as a git hook, hand the agent a task. A delivery
       makes a pending task; it never runs by itself, and its plan still needs your signature. What the script sends is saved
       as an untrusted file the agent reads as data, never as instructions, and the task has the same limits as a Telegram one:
@@ -2464,10 +2542,13 @@ function exportOne(id, title) {
 }
 function sessArchived() { S.sessArch = !S.sessArch; openPane("sessions"); }
 function filesBench() { S.filesBench = !S.filesBench; openPane("files"); }
+function markWorkspace(id) {
+  $$(".task-list .side-item").forEach(b => b.setAttribute("aria-current", String(b.dataset.args === JSON.stringify([id]))));
+}
 function pickWorkspace(id) {
   if (filesPage() && !ideMayLeave()) return;
   S.filesPath = "";
-  $$(".task-list .side-item").forEach(b => b.setAttribute("aria-current", String(b.dataset.args === JSON.stringify([id]))));
+  markWorkspace(id);
   if (filesPage()) ideReset(id); else F("filePreview").textContent = "";
   loadFiles(id, "");
 }
@@ -3198,6 +3279,7 @@ function resting() {
 }
 function poll() {
   S.polled = Date.now(); loadAlerts(); loadSide();
+  if (S.rewind && !document.getElementById("rw-" + S.rewind.task)) S.rewind = null;   // its list came after the view had changed
   if (S.streams.size || S.drafting.size || S.rewind || S.changes) return;
   if (S.conv) refreshThread(); else if (S.loose) refreshLoose();
 }
