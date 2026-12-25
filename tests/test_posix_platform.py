@@ -177,17 +177,35 @@ def test_macos_keeps_the_access_list_and_attributes_of_a_changed_file(monkeypatc
     assert asked == [(os.fsencode(old), os.fsencode(new), 0b101)], "the lists and attributes, not the old time of change"
 
 
-@DARWIN_ONLY
-def test_real_macos_keeps_an_attribute_of_a_changed_file(tmp_path):
-    old, new = tmp_path / "old", tmp_path / "new"
+def test_macos_a_new_file_that_cannot_take_the_place_can_still_be_removed(monkeypatch, tmp_path):
+    old, new, ran = tmp_path / "old", tmp_path / "new", []
     old.write_text("old")
     new.write_text("new")
+    monkeypatch.setattr(darwin.ctypes, "CDLL", lambda *a, **k: types.SimpleNamespace(copyfile=lambda *a: 0))
+    monkeypatch.setattr(darwin.posix, "swap_in", lambda *a: (_ for _ in ()).throw(PermissionError("denied")))
+    monkeypatch.setattr(darwin.subprocess, "run", lambda argv, **k: ran.append(argv))
+    with pytest.raises(PermissionError, match="denied"):
+        darwin.swap_in(new, old)
+    assert ran == [["/bin/chmod", "-N", str(new)]]
+
+
+@DARWIN_ONLY
+@pytest.mark.parametrize("rule", ["everyone allow read", "everyone deny delete"])
+def test_real_macos_a_saved_file_keeps_its_attribute_and_access_list(tmp_path, rule):
+    from agent.execute.tools.files import _save
+
+    old = tmp_path / "old"
+    old.write_text("old")
     subprocess.run(["xattr", "-w", "user.note", "kept", str(old)], check=True)
-    subprocess.run(["chmod", "+a", "everyone deny delete", str(old)], check=True)
-    darwin.swap_in(new, old)
-    assert old.read_text() == "new"
-    assert subprocess.run(["xattr", "-p", "user.note", str(old)], capture_output=True, text=True).stdout.strip() == "kept"
-    assert "everyone deny delete" in subprocess.run(["ls", "-le", str(old)], capture_output=True, text=True).stdout
+    subprocess.run(["chmod", "+a", rule, str(old)], check=True)
+    try:
+        _save(old, "new")
+        assert old.read_text() == "new"
+        assert subprocess.run(["xattr", "-p", "user.note", str(old)], capture_output=True, text=True).stdout.strip() == "kept"
+        assert rule in subprocess.run(["ls", "-le", str(old)], capture_output=True, text=True).stdout
+        assert [p.name for p in tmp_path.iterdir()] == ["old"]
+    finally:
+        subprocess.run(["chmod", "-N", str(old)], check=True)
 
 
 @POSIX_ONLY

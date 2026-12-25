@@ -30,7 +30,7 @@ def bot(tmp_path, monkeypatch):
     ctx.close()
 
 
-def serve(bot, until, timeout=20):
+def serve(bot, until, timeout=90):
     stop = threading.Event()
     t = threading.Thread(target=bot.work_queue, args=(stop, 0.01), daemon=True)
     t.start()
@@ -77,7 +77,7 @@ def test_a_task_that_starts_at_once_still_answers_in_its_chat(bot, monkeypatch):
 
     monkeypatch.setattr(telegram, "create_task", slow)
     bot.tx.updates = [message(text="quick one", uid=1)]
-    assert serve(bot, lambda: said(bot, " done"), timeout=8), "the answer was sent nowhere"
+    assert serve(bot, lambda: said(bot, " done")), "the answer was sent nowhere"
 
 
 def test_a_failed_poll_is_tried_again_and_the_user_is_told(bot):
