@@ -157,6 +157,14 @@ class SkillStore:
         if log and task_id and status in ("promoted", "demoted"):
             log.append(task_id, f"skill.{status}", {"skill_id": skill_id})
 
+    def changed_at(self, skill_id: str) -> float:
+        created = self.conn.execute("SELECT created_at FROM skills WHERE id=?", (skill_id,)).fetchone()[0]
+        try:
+            meta = json.loads((self.root / skill_id / "meta.json").read_text(encoding="utf-8"))
+            return float(meta.get("status_changed_at") or created)
+        except (OSError, ValueError, TypeError, AttributeError):
+            return created
+
     def record_invocation(self, skill_id: str, task_id: str, success: bool) -> None:
         self.conn.execute(
             "INSERT INTO skill_invocations(skill_id, task_id, success, created_at) "

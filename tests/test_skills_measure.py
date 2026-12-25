@@ -16,6 +16,7 @@ from agent.execute.loop import run_task
 from agent.kernel.db import open_db
 from agent.kernel.tasks import create_task, load_task
 from agent.kernel.types import Budget, TaskContract
+from agent.skills import gate
 from agent.skills.gate import evaluate_skill, decay_pass
 from agent.skills.store import SkillStore
 from agent.userdata.store import SuiteTask
@@ -242,7 +243,8 @@ def test_a_damaged_skill_is_left_out_and_the_user_is_told_and_the_task_goes_on(c
 
 def test_a_damaged_skill_does_not_stop_the_decay_of_the_others(ctx):
     sid = _promoted(ctx)
-    ctx.skills.store("zz-unused", "# zz\n\nunused\n", {}, {}, status="promoted")
+    old = ctx.skills.store("zz-unused", "# zz\n\nunused\n", {}, {}, status="promoted")
+    ctx.conn.execute("UPDATE skills SET created_at=created_at-40*86400 WHERE id=?", (old,))
     (ctx.skills.root / sid / "SKILL.md").write_text("changed", encoding="utf-8")
     assert "zz-unused" in [a["skill"] for a in decay_pass(ctx)]
 
@@ -406,3 +408,46 @@ def test_a_suite_import_that_breaks_halfway_leaves_nothing_behind(ctx, tmp_path)
     with pytest.raises(Exception):  # noqa: B017
         ctx.userdata.import_suite_from_dir("mine", folder)
     assert [(t.task_key, t.goal) for t in ctx.userdata.get_suite(s.id).tasks] == [("a", "old goal")]
+
+
+def test_trials_of_another_skill_are_no_uses_of_a_promoted_one(ctx, workspace):
+    sid = _promoted(ctx)
+    new = ctx.skills.store("other", "# other\n\nproduce it\n", {}, {"drafted_from": []}, status="candidate")
+    ctx.config.limits.max_steps = 1
+    for i in range(3):
+        gate.run_paired_trial(ctx, new, gate.TaskSpec(key=f"hard{i}", goal="hard", success_criterion="file_exists:work/never.txt",
+                                                      artifact_scope=["work"]))
+    assert ctx.conn.execute("SELECT COUNT(*) FROM skill_trials WHERE skill_id=?", (new,)).fetchone()[0] == 6
+    assert decay_pass(ctx) == [] and ctx.skills.load(sid)["status"] == "promoted"
+
+
+def test_an_unused_skill_is_dropped_only_when_it_was_accepted_long_enough_ago(ctx, monkeypatch):
+    from agent.skills import store
+
+    sid = _candidate(ctx)
+    ctx.conn.execute("UPDATE skills SET created_at=created_at-90*86400 WHERE id=?", (sid,))
+    ctx.skills.set_status(sid, "promoted")
+    assert decay_pass(ctx) == [], "accepted today"
+    now = store.time.time()
+    monkeypatch.setattr(store.time, "time", lambda: now - 31 * 86400)
+    ctx.skills.set_status(sid, "promoted")
+    monkeypatch.undo()
+    assert [a["why"] for a in decay_pass(ctx)] == ["unused"]
+
+
+def test_adding_a_stored_skill_again_says_that_it_is_there(ctx, tmp_path):
+    from io import StringIO
+    from types import SimpleNamespace
+
+    from rich.console import Console
+
+    from agent.skills.cli import cmd_skills
+
+    f = tmp_path / "S.md"
+    f.write_text("# a\n", encoding="utf-8")
+    args = SimpleNamespace(declare_drafted_from=None, from_arsenal=None, add=str(f), name="[a]", when=None, drafted_from="none",
+                           gate=None, yes=False, decay=False)
+    out = Console(file=StringIO(), width=300)
+    assert cmd_skills(ctx, args, out) == 0
+    assert cmd_skills(ctx, args, out) == 1
+    assert "already stored as '[a]'" in out.file.getvalue()

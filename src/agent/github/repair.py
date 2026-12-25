@@ -61,7 +61,7 @@ def _waits(ctx, task) -> str | None:
         try:
             with task_lock(ctx, task.id):
                 if load_task(ctx.conn, task.id).status == TaskStatus.RUNNING:
-                    return None  # nobody runs it: its program ended in the middle
+                    return f"The program that ran the task of {name} ended; the task is started again"
             return f"The task of {name} has just stopped"
         except RunLockBusy:
             return f"The task of {name} is still running"
