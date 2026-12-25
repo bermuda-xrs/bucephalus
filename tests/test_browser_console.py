@@ -1484,6 +1484,7 @@ def test_a_damaged_task_says_so_and_the_others_are_still_followed(console, ctx, 
     monkeypatch.setattr(events, "_follow", lambda c, *a: real(Ctx, *a))
     console.open(conv=cid)
     page = console.page
+    console.until("S.damaged.size || document.querySelector('.earlier')")
     page.evaluate("S.damaged.size || document.querySelector('.earlier').setAttribute('open', '')")
     console.until(f"document.querySelector('#t-{bad}').textContent.includes({json.dumps(say)})")
     assert say not in page.locator(f"#t-{good}").inner_text()
