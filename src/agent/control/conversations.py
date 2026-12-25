@@ -150,7 +150,7 @@ def add_message(ctx, cid: str, text: str, scope: list[str], budget_usd: float | 
     return {"task_id": task.id, "conversation_id": cid, "position": pos}
 
 
-def _from_record(ctx, tid: str) -> dict:
+def from_record(ctx, tid: str) -> dict:
     from .. import retries
     from ..github.pr import PrState, pr_state
 
@@ -185,7 +185,7 @@ def thread(ctx, cid: str) -> dict:
                       "body": plan.body()} if plan else None),
             "approvals": ctx.pending_approvals(tid),
             "answer": shown_answer(answer[0]) if answer else None,
-            **_from_record(ctx, tid),
+            **from_record(ctx, tid),
         })
     runs = {run_root(ctx.conn, i["task_id"]) for i in items}
     spent = {"usd": round(sum(spent_usd(ctx.conn, r) for r in runs), 6),

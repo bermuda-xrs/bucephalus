@@ -13,7 +13,6 @@ from ... import retries
 from ...assure.monitor import flags as monitor_flags
 from ...cost import BudgetStop, spend_view, spent_usd
 from ...execute.loop import not_started, run_task
-from ...github.pr import pr_state
 from ...kernel.tasks import create_task, pause
 from ...kernel.types import Budget, TaskContract, TaskStatus
 from ...plan.board import is_board
@@ -108,14 +107,11 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.get("/tasks/{task_id}")
     def get_task(task_id: str) -> dict:
-        from ...who import who
-        from ..conversations import shown_answer
+        from ..conversations import conversation_of, from_record, shown_answer
 
         task = task_or_404(ctx, task_id)
         plan = load_plan(ctx, task_id)
         step = ctx.log.count(task_id, "model.called")
-        from ..conversations import conversation_of
-
         answer = ctx.conn.execute(
             "SELECT content FROM artifacts WHERE task_id=? AND kind='answer' "
             "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
@@ -136,10 +132,7 @@ def register(app: FastAPI, ctx) -> None:
             "answer_shown": shown_answer(answer[0]) if answer else None,
             "tokens": tokens,
             "conversation_id": conversation_of(ctx.conn, task_id),
-            "who": who(ctx, task),
-            "why": retries.why_ended(ctx, task),
-            "pr": pr_state(ctx.conn, task_id).view(),
-            "retries": retries.shown(ctx, task_id),
+            **from_record(ctx, task_id),
         }
 
     @app.get("/tasks/{task_id}/stream")

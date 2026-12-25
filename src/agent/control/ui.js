@@ -852,7 +852,7 @@ async function looseItem(taskId) {
   try { const p = await api(`/tasks/${taskId}/plan`); plan = {plan_id: p.plan_id, status: p.status, body: p.plan}; }
   catch (e) { if (e.status !== 404) toast(e.message, true); }
   return {task_id: taskId, goal: t.goal, scope: t.scope, status: t.status, created_at: t.created_at,
-          budget: t.budget, spent_usd: t.spent_usd, task_usd: t.task_usd, plan, approvals: gates.pending, answer: t.answer_shown, who: t.who, why: t.why, pr: t.pr, retries: t.retries};
+          budget: t.budget, spent_usd: t.spent_usd, task_usd: t.task_usd, plan, approvals: gates.pending, answer: t.answer_shown, who: t.who, why: t.why, pr: t.pr, retries: t.retries, damaged: t.damaged};
 }
 async function openTaskAlone(taskId) {
   const nav = ++S.nav;
