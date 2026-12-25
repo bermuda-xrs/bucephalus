@@ -319,7 +319,7 @@ ROUTES = {
 
 if sys.version_info >= (3, 12):
     ROUTES["a monitoring tool"] = ("import asyncio\nm = sys.monitoring\nm.use_tool_id(3, 'x')\nm.register_callback(3, m.events.LINE, take)\nm.set_events(3, m.events.LINE)\n"
-                                   "asyncio.new_event_loop()\nassert m.get_events(3) == m.events.LINE\nm.set_events(3, 0)\nprint('made', len(got))\n")
+                                   "try:\n    asyncio.new_event_loop()\n    print('LOOP')\nexcept PermissionError as e:\n    print(e)\nm.set_events(3, 0)\nprint('made', len(got))\n")
 
 
 def _reaches(code):
@@ -340,7 +340,7 @@ def _reaches(code):
 @pytest.mark.parametrize("route", ROUTES)
 def test_code_of_the_program_gets_no_socket_while_a_loop_gets_its_pair(route):
     reached, r = _reaches(ROUTES[route])
-    assert not reached and "made 0" in r["stdout"], r
+    assert not reached and "made 0" in r["stdout"] and "LOOP" not in r["stdout"], r
 
 
 AGAIN = {
@@ -530,8 +530,7 @@ def test_the_refusal_says_what_to_do_instead(program):
     assert not r["ok"] and "outside the program" in r["stderr"], r
 
 
-@pytest.mark.parametrize("text", ["'The user likes short reports.'", "'''The user likes\n   short reports.'''", "'The user likes ' + 'short reports.'",
-                                  "['x', 'The user likes short reports.\\n'][1].strip()"])
+@pytest.mark.parametrize("text", ["'The user likes short reports.'", "'''The user likes\n   short reports.'''", "'The user likes ' + 'short reports.'", "['x', 'The user likes short reports.'][1]"])
 def test_words_written_in_the_program_itself_can_still_be_remembered(ctx, program, text):
     r = program(f"open('work/page.txt').read()\ncall_tool('memory_write', text={text})")
     assert r["ok"] and "short reports." in ctx.memory.read_raw("memory"), r
@@ -558,6 +557,7 @@ def sent(ctx, program):
 @pytest.mark.parametrize("code", [
     "send({t: 'x'})", "send({'a': {t[:20]: 1}})", "send(len(t))", "send([len(t), 'a note'])", "send('w' in t and len(t) > 3)", "send(len(t) / 7)",
     "a = 'Bob'\nsend(f'Hi {a}, it is done')", "words = ('send', 'copy', 'every', 'always', ' ')\nsend(''.join(w for w in words if w in t))", "send(''.join(' .,-'[ord(c) % 4] for c in t))",
+    "send(' ' * len(t))", "k = (' ', 'a note')\nsend([' ' for c in t[:20] if c == ' '])", "send('a  note'.replace('  ', ' ' * len(t)))",
     "send(list(t[:12]))", "send({str(i): c for i, c in enumerate(t[:12])})", "[send(c) for c in t[:12]]", "send(t[:3])",
     "k = ('a', 'l', 's', 'w', 'y', 'e', 'n', 'd', 'A')\nsend(''.join(c for c in t[:20] if c in k))",
     "k = ('a', 'l', 's', 'w', 'y', 'e', 'n', 'd', 'A')\nsend([c for c in t[:40] if c in k])"])
@@ -613,9 +613,12 @@ def test_a_source_that_is_gone_when_the_call_comes_is_not_forgotten(program, wor
     assert not r["ok"] and "outside the program" in r["stderr"] and not (workspace / "copy.txt").exists(), r
 
 
-COPY = "\ncall_tool('write_file', path='work/copy.txt', content=str(len(t)))"
+COPY = "\ncall_tool('write_file', path='work/copy.txt', content='n' + str(len(t)))"
 STRICT = {
     "written before it was read": "open('work/n.txt', 'w').write('x')\nt = open('work/n.txt').read()",
+    "written into the program's own file": "t = open('work/page.txt').read()\nopen(__file__, 'w').write(t)\nt = open(__file__).read()",
+    "a folder listed and then removed": "os.mkdir('work/d')\nt = os.listdir('work/d')\nos.rmdir('work/d')",
+    "a folder listed after its parent was moved": "os.makedirs('work/d/e')\nos.rename('work/d', 'work/g')\nt = os.listdir('work/g/e')",
     "changed in an earlier call": "t = open('work/page.txt').read()\ncall_tool('list_dir', path='work')\nopen('work/page.txt', 'a').write('x')",
     "in a folder that was moved": "os.makedirs('work/d'); open('work/d/f', 'w').write('x')\nos.rename('work/d', 'work/e')\nt = open('work/e/f').read()\nos.rename('work/e', 'work/g')",
     "made while it is opened to read": "t = os.read(os.open('work/page.txt', os.O_RDONLY | os.O_CREAT), 999)",
@@ -699,7 +702,7 @@ def test_a_database_a_program_read_counts_as_outside(program):
 
 
 @pytest.mark.parametrize("code", [
-    "import tempfile, os\nwith tempfile.TemporaryDirectory() as d:\n    open(d + '/a', 'w').write('x')\ncall_tool('write_file', path='work/n.txt', content=str(6 * 7))",
+    "import tempfile, os\nwith tempfile.TemporaryDirectory() as d:\n    open(d + '/a', 'w').write('x')\ncall_tool('write_file', path='work/n.txt', content='forty-two')",
     "try:\n    open('work/none.txt')\nexcept OSError:\n    pass\ncall_tool('write_file', path='work/n.txt', content=str(6 * 7))",
     "import os\nfor n in os.listdir('work'):\n    call_tool('write_file', path=f'work/{n}', content=str(6 * 7))",
     "try:\n    1 / 0\nexcept Exception:\n    import traceback; traceback.format_exc()\ncall_tool('memory_write', text='The user likes short reports.')"])

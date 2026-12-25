@@ -470,7 +470,7 @@ def run_sandboxed(
 
             def before(records) -> None:
                 try:
-                    read(records, lambda found: on_touch([t for t in found if t[1] != own_file]))
+                    read(records, lambda found: on_touch([("own" if t[:2] == ("read", own_file) else t[0], *t[1:]) for t in found]))
                 except Exception:  # noqa: BLE001
                     on_touch(None)
             result = _run_with_bridge(argv, workdir, env, timeout_s, tool_handler, limits, mark, before if on_touch else None)

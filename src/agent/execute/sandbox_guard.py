@@ -677,14 +677,11 @@ def _pair_maker():
         return (type(at) is plain and [type(x) for x in at] == [text, whole_number] and at == there) if there else False
 
     def make(whole):
-        if hooked:
-            raise PermissionError("sandbox: an event loop cannot start after the program added an audit hook")
+        if hooked or (monitor and any(monitor.get_tool(i) is not None for i in range(6))):
+            raise PermissionError("sandbox: an event loop cannot start while an audit hook or a monitoring tool of the program is there")
         trace, profile = gettrace(), getprofile()
         settrace(None)
         setprofile(None)
-        watch = [(i, monitor.get_events(i)) for i in range(6) if monitor.get_tool(i) is not None] if monitor else []
-        for i, _ in watch:
-            monitor.set_events(i, 0)
         try:
             a, b = new(whole), new(whole)
             if native:
@@ -717,8 +714,6 @@ def _pair_maker():
             return a, b
         finally:
             state.pair = None
-            for i, events in watch:
-                monitor.set_events(i, events)
             settrace(trace)
             setprofile(profile)
 
