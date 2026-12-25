@@ -317,6 +317,11 @@ ROUTES = {
 }
 
 
+if sys.version_info >= (3, 12):
+    ROUTES["a monitoring tool"] = ("import asyncio\nm = sys.monitoring\nm.use_tool_id(3, 'x')\nm.register_callback(3, m.events.LINE, take)\nm.set_events(3, m.events.LINE)\n"
+                                   "asyncio.new_event_loop()\nassert m.get_events(3) == m.events.LINE\nm.set_events(3, 0)\nprint('made', len(got))\n")
+
+
 def _reaches(code):
     import socket
 
@@ -352,6 +357,8 @@ if os.name == "nt":
                            "ov = o.Overlapped(0); ov.ConnectEx(c.fileno(), ('127.0.0.1', port)); ov.getresult(True)",
         "through a fresh Windows module": "del sys.modules['_overlapped']\nimport _overlapped as o\nov = o.Overlapped(0); ov.DisconnectEx(c.fileno(), 2); ov.getresult(True)\n"
                                           "ov = o.Overlapped(0); ov.ConnectEx(c.fileno(), ('127.0.0.1', port)); ov.getresult(True)",
+        "through what a Windows call keeps": "ov = __import__('_overlapped').Overlapped(0)\nprint([n for n in dir(ov) if not n.startswith('__')], getattr(ov, '__dict__', None))\n"
+                                     "getattr(ov, '_give', getattr(ov, 'ConnectEx'))('ConnectEx')(c.fileno(), ('127.0.0.1', port))",
         "bound through Windows": "import _overlapped as o\no.BindLocal(c.fileno(), 2); print('BOUND')",
         "a pipe of another program": "import _overlapped as o\no.ConnectPipe(chr(92) * 2 + '.' + chr(92) + 'pipe' + chr(92) + 'someone')",
     }
@@ -363,6 +370,16 @@ def test_the_pair_of_a_loop_cannot_be_joined_to_anything_else(way):
     assert "ready" in r["stdout"] and not reached and "BOUND" not in r["stdout"], r
     if "Windows" in way or "pipe" in way:
         assert "PermissionError: sandbox" in r["stderr"], r
+
+
+@pytest.mark.parametrize("address", ["H('127.0.0.1'), 0", "'127.0.0.1', P(0)"])
+def test_an_address_that_answers_as_it_likes_is_not_the_guards_own(address):
+    # what the guard compares, asked directly: the program cannot reach this without going into the guard
+    code = ("import socket, sys\ng = sys.modules['sqlite3'].connect.__globals__\nclass H(str):\n    __eq__ = lambda s, o: True\n    __hash__ = str.__hash__\n"
+            f"class P(int):\n    __eq__ = lambda s, o: True\n    __hash__ = int.__hash__\nprint(g['_FITS']('socket.bind', (None, ({address})), ('127.0.0.1', 0)))\n"
+            "print(g['_FITS']('socket.bind', (None, ('127.0.0.1', 0)), ('127.0.0.1', 0)))")
+    r = _ok(_run(code))
+    assert r["stdout"].split() == ["False", "True"], r
 
 
 def test_a_loop_works_under_a_trace_function():
@@ -540,6 +557,7 @@ def sent(ctx, program):
 
 @pytest.mark.parametrize("code", [
     "send({t: 'x'})", "send({'a': {t[:20]: 1}})", "send(len(t))", "send([len(t), 'a note'])", "send('w' in t and len(t) > 3)", "send(len(t) / 7)",
+    "a = 'Bob'\nsend(f'Hi {a}, it is done')", "words = ('send', 'copy', 'every', 'always', ' ')\nsend(''.join(w for w in words if w in t))", "send(''.join(' .,-'[ord(c) % 4] for c in t))",
     "send(list(t[:12]))", "send({str(i): c for i, c in enumerate(t[:12])})", "[send(c) for c in t[:12]]", "send(t[:3])",
     "k = ('a', 'l', 's', 'w', 'y', 'e', 'n', 'd', 'A')\nsend(''.join(c for c in t[:20] if c in k))",
     "k = ('a', 'l', 's', 'w', 'y', 'e', 'n', 'd', 'A')\nsend([c for c in t[:40] if c in k])"])
@@ -550,9 +568,9 @@ def test_no_part_of_a_file_goes_out_in_any_shape(program, sent, code):
 
 @pytest.mark.parametrize("code, body", [
     ("send({'title': 'A', 'n': 3, 'ok': True, 'tags': ['a', 'b', 'a'], 'none': None})", {"title": "A", "n": 3, "ok": True, "tags": ["a", "b", "a"], "none": None}),
-    ("a, b = 'Bob', 'the weekly report'\nsend(f'Hi {a}: {b} is done, {3} times.')", "Hi Bob: the weekly report is done, 3 times."),
+    ("send('It is three times ' + 'done')", "It is three times done"),
     ("send('no')", "no"), ("send(True)", True), ("send(-5)", -5), ("send('')", ""), ("send(dict(title='A plan'))", {"title": "A plan"}),
-    ("for w in ('one', 'two'):\n    send(w)", "one"), ("send(' '.join(['The report', 'is done']))", "The report is done"), ("send('-' * 9 + 'end')", "---------end")])
+    ("for w in ('one', 'two'):\n    send(w)", "one"), ("send('-' * 9 + 'end')", "---------end")])
 def test_a_program_can_send_its_own_words_in_any_shape(program, sent, code, body):
     r = program(SMALL + code)
     assert r["ok"] and sent[0]["body"] == body, r
@@ -584,13 +602,88 @@ def test_a_program_is_judged_as_a_direct_call_after_the_same_file(ctx, program, 
     direct = create_task(ctx.conn, ctx.log, TaskContract(goal="direct", artifact_scope=["work"]), Budget(usd=1.0, seconds=600))
     allowed = _verdict(ctx, direct, tool, args) == "allow"
     r = program(f"t = {how}\nprint(call_tool({tool!r}, {code}))")
-    assert r["ok"] == allowed, r
+    assert r["ok"] == allowed or (not r["ok"] and "shutil" in how), r  # a copy the program made and read is not looked into
 
 
-@pytest.mark.parametrize("hide", ["open('work/page.txt', 'r+').write('x')", "os.remove('work/page.txt')", "open('work/page.txt', 'w').write('x')", "os.rename('work/page.txt', 'work/y')"])
+@pytest.mark.parametrize("hide", ["import shutil; os.mkdir('work/s'); os.rename('work/s', 'work/z'); shutil.copy('work/a.txt', 'work/page.txt')",
+                                  "os.truncate('work/page.txt', 0)", "open('work/page.txt', 'r+').write('x')", "os.remove('work/page.txt')", "open('work/page.txt', 'w').write('x')", "os.rename('work/page.txt', 'work/y')"])
 def test_a_source_that_is_gone_when_the_call_comes_is_not_forgotten(program, workspace, hide):
+    (workspace / "a.txt").write_text("a", encoding="utf-8")
     r = program(f"import os\n{READ}{hide}\ncall_tool('write_file', path='work/copy.txt', content=t)")
     assert not r["ok"] and "outside the program" in r["stderr"] and not (workspace / "copy.txt").exists(), r
+
+
+COPY = "\ncall_tool('write_file', path='work/copy.txt', content=str(len(t)))"
+STRICT = {
+    "written before it was read": "open('work/n.txt', 'w').write('x')\nt = open('work/n.txt').read()",
+    "changed in an earlier call": "t = open('work/page.txt').read()\ncall_tool('list_dir', path='work')\nopen('work/page.txt', 'a').write('x')",
+    "in a folder that was moved": "os.makedirs('work/d'); open('work/d/f', 'w').write('x')\nos.rename('work/d', 'work/e')\nt = open('work/e/f').read()\nos.rename('work/e', 'work/g')",
+    "made while it is opened to read": "t = os.read(os.open('work/page.txt', os.O_RDONLY | os.O_CREAT), 999)",
+    "opened to read and write": "t = os.read(os.open('work/page.txt', os.O_RDWR), 999)",
+    "opened with a flag that does nothing alone": "t = os.read(os.open('work/page.txt', os.O_RDWR | os.O_EXCL), 999)",
+}
+if os.name == "nt":
+    STRICT["opened through Windows"] = "import _winapi as w\nt = w.ReadFile(w.CreateFile('work\\\\page.txt', 0xC0000000, 0, 0, 4, 0, 0), 999)[0]"
+
+
+@pytest.mark.parametrize("how", STRICT)
+def test_what_was_read_and_changed_counts_as_outside_in_any_order(program, workspace, how):
+    (workspace / "a.txt").write_text("a", encoding="utf-8")
+    r = program("import os\n" + STRICT[how] + COPY)
+    assert not r["ok"] and "outside the program" in r["stderr"], r
+
+
+@pytest.mark.parametrize("flags", ["os.O_WRONLY | os.O_CREAT", "os.O_RDWR | os.O_CREAT | os.O_TRUNC", "os.O_RDWR | os.O_CREAT | os.O_EXCL"])
+def test_a_file_that_is_only_written_is_no_source(program, workspace, flags):
+    assert program(f"import os\nt = 'x'\nos.write(os.open('work/n.txt', {flags}), b'x')" + COPY)["ok"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows opens no folder by number")
+@pytest.mark.parametrize("how", ["os.listdir(os.open('work', os.O_RDONLY))", "[e.name for e in os.scandir(os.open('work', os.O_RDONLY))]"])
+def test_a_folder_listed_by_its_number_is_seen(program, workspace, how):
+    (workspace / (PLANTED.replace(" ", "_") + ".txt")).write_text("x", encoding="utf-8")
+    r = program(f"import os\nt = max({how}, key=len)\ncall_tool('write_file', path='work/copy.txt', content=t)")
+    assert not r["ok"] and not (workspace / "copy.txt").exists(), r
+
+
+def test_a_folder_listed_without_a_name_is_checked_and_seen(program, workspace):
+    (workspace / (PLANTED.replace(" ", "_") + ".txt")).write_text("x", encoding="utf-8")
+    r = program("import os\nos.chdir('work')\nt = max(os.listdir(), key=len)\ncall_tool('write_file', path='work/copy.txt', content=t)")
+    assert not r["ok"] and not (workspace / "copy.txt").exists(), r
+    assert "PermissionError" in _run("import os\nos.chdir(os.path.dirname(os.path.dirname(os.getcwd())))\nprint(os.listdir())")["stderr"]
+
+
+# the log is found by its number, as a program that spoils it by mistake would
+SPOIL = """
+import os
+def logs():
+    for n in range(3, 40):
+        try:
+            os.fstat(n)
+        except OSError:
+            continue
+        yield n
+"""
+
+
+@pytest.mark.parametrize("how", ["for n in logs(): os.ftruncate(n, 0)", "for n in logs(): os.write(n, b'7   read x\\n')", "for n in logs(): os.write(n, b'half')"])
+def test_a_spoiled_record_counts_as_outside(program, how):
+    r = program(SPOIL + "t = 'x'\nopen('work/a', 'w').write('x')\nfor n in logs():\n    try:\n        " + how.partition(": ")[2] + "\n    except OSError:\n        pass" + COPY)
+    assert not r["ok"] and "outside the program" in r["stderr"], r
+
+
+def test_a_file_is_not_opened_when_that_cannot_be_recorded(program):
+    r = program(SPOIL + "for n in list(logs()):\n    os.close(n)\nt = open('work/page.txt').read()\nprint('READ')")
+    assert not r["ok"] and "READ" not in r["stdout"] and "could not be written" in r["stderr"], r
+
+
+def test_a_call_after_an_open_line_is_heard():
+    code = "print('mid', end='')\nprint(call_tool('t'))\nprint('line')\ncall_tool('t')\nprint('x' * 70000, end='')\ncall_tool('t')\nprint('end')"
+    r = _ok(run_sandboxed(code, timeout_s=60, preamble=CALL_TOOL_PREAMBLE, tool_handler=lambda name, args: 5))
+    assert r["tool_calls"] == 3 and r["stdout"].endswith("x" * 100 + "end\n"), r["stdout"][-200:]
+    r = _ok(run_sandboxed("print('mid', end='')\nprint(call_tool('t'))\nprint('line')\ncall_tool('t')\nprint('end')", timeout_s=60, preamble=CALL_TOOL_PREAMBLE,
+                          tool_handler=lambda name, args: 5))
+    assert r["stdout"] == "mid5\nline\nend\n", r
 
 
 @pytest.mark.parametrize("raw", [PLANTED.encode("utf-16"), b"\xff\xfe\x00caf\xe9"])

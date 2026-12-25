@@ -4,12 +4,12 @@
   Windows name. Code that the agent runs is now refused the same names as its file tools, at any depth in the task's
   folders: `.env`, `config.yaml`, `policy.md`, `anchor` and `skills_store`.
 - Text in a file that a program prints can no longer be taken for a tool call.
-- With writes allowed without asking, only words that stand in the program itself reach your memory or a tool that sends
+- With writes allowed without asking, only a text that stands whole in the program itself reaches your memory or a tool that sends
   something out. A text, number or name that the program got elsewhere is refused there, and the agent is told to make the
-  call outside the program. Files that a program opened by itself now count as read by the agent: copying their text into
+  call outside the program. So is a sentence that the program fills in with a value. Files that a program opened by itself now count as read by the agent: copying their text into
   another file through a tool, or into code, is refused inside a program where it would need your approval outside it.
 - Programs and tests run in UTF-8, so printing Greek, Korean or a check mark no longer fails on Windows. Files that a
-  program opens without naming an encoding are now read as UTF-8 too; in the packaged app only its input and output are.
+  program opens without naming an encoding are now read as UTF-8 too; the packaged app is now built to do the same.
 - `asyncio` works in programs, commands and the pytest check. The network stays closed: a loop
   gets one pair of sockets that are joined only to each other, and on Windows two ways to the network that the sandbox did
   not see are closed.
@@ -22,3 +22,4 @@
 - An isolated system that could not be removed is tried again, by the next run too, and the log names it and how to remove it.
 - Code with Windows line ends runs unchanged. `Path.home()`, `getpass.getuser()` and copying a file that may be read work.
 - On macOS, a file that the agent changes keeps its access list and attributes.
+- A tool call right after a line that was printed without its end no longer waits until the time is up.

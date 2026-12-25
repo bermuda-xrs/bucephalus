@@ -17,11 +17,11 @@ from .sandbox import TOOLCALL_MARKER, run_sandboxed
 CALL_TOOL_PREAMBLE = f'''\
 def _tool_caller():
     import json, sys
-    mark, out, answers = {TOOLCALL_MARKER!r}, sys.stdout, sys.stdin
+    mark, out, answers, records = {TOOLCALL_MARKER!r}, sys.stdout, sys.stdin, _records
 
     def call_tool(name, **kwargs):
         """Round-trip a tool call to the parent process, which gates it."""
-        out.write(mark + json.dumps({{"tool": name, "args": kwargs}}) + "\\n")
+        out.write("\\n" + mark + json.dumps({{"tool": name, "args": kwargs, "records": records()}}) + "\\n")
         out.flush()
         line = answers.readline()
         if not line:

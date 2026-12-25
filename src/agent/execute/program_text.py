@@ -3,15 +3,15 @@ from __future__ import annotations
 import ast
 import os
 from collections import Counter
+from pathlib import Path
 
 from ..kernel.types import Taint
 from ..security.capabilities import observe_call
 
 SHORT = 4  # fewer signs than this are a part of nearly everything
-MAX_STEPS = 20_000
 MAX_SEEN_BYTES = 4_000_000
 MAX_LISTED = 500
-SAME_CONTENT = {"read", "list", "mkdir", "chmod", "chown", "utime", "chflags", "setxattr", "removexattr"}
+SAME_CONTENT = {"mkdir", "chmod", "chown", "utime", "chflags", "setxattr", "removexattr"}
 AWAY = {"remove", "rmdir", "rename", "move", "rmtree"}
 
 
@@ -27,63 +27,27 @@ def _bare(text: str) -> str:
     return " ".join(text.split())
 
 
-def _folded(code: str) -> list[str]:
-    todo, out = [compile(code, "<action>", "exec", dont_inherit=True)], []
-    while todo:
-        c = todo.pop()
-        if isinstance(c, str):
-            out.append(c)
-        else:
-            todo += c if isinstance(c, (tuple, frozenset)) else getattr(c, "co_consts", ())
-    return out
-
-
 class OwnWords:
-    """What the text of a program itself says: its literals, alone or put together."""
+    """The literals of a program, each one whole, with those that Python itself puts together."""
 
     def __init__(self, code: str):
-        nodes = list(ast.walk(ast.parse(code))) if code else []
-        said = [t for n in nodes if isinstance(n, ast.Constant) and not isinstance(n.value, bytes) for t in texts(n.value)]
-        said += [repr(-n.operand.value) for n in nodes if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.USub)
-                 and isinstance(n.operand, ast.Constant) and isinstance(n.operand.value, (int, float))]
-        said += [n.arg for n in nodes if isinstance(n, ast.keyword) and n.arg]
-        self.pieces = Counter(p for p in map(_bare, said) if p)
-        self.pieces.update({p for p in map(_bare, _folded(code)) if p} - self.pieces.keys() if code else ())
-        self.starts: dict[str, list[str]] = {}
-        for p in self.pieces:
-            self.starts.setdefault(p[0], []).append(p)
+        said = [n.value for n in ast.walk(ast.parse(code)) if isinstance(n, ast.Constant)]
+        said += [n.arg for n in ast.walk(ast.parse(code)) if isinstance(n, ast.keyword) and n.arg]
+        self.said = Counter(_bare(t) for v in said for t in texts(v))
+        todo = [compile(code, "<action>", "exec", dont_inherit=True)]
+        while todo:
+            c = todo.pop()
+            if isinstance(c, (str, int, float)):
+                self.said[_bare(texts(c)[0])] += 0
+            else:
+                todo += c if isinstance(c, (tuple, frozenset)) else getattr(c, "co_consts", ())
 
     def holds(self, value) -> bool:
-        used: Counter[str] = Counter()
-        return all(self._made_of_own(_bare(t), used) for t in texts(value))
-
-    def _made_of_own(self, text: str, used: Counter) -> bool:
-        if not text or (text in self.pieces and self._long(text)):
-            return True
-        # a short piece counts once for each time the program says it, and never right beside another one: letters make any word
-        todo, steps = [(0, False, ())], 0
-        while todo:
-            at, after_short, spent = todo.pop()
-            steps += 1
-            if at == len(text):
-                used.update(spent)
-                return True
-            if steps > MAX_STEPS:
-                return False
-            if text[at] == " ":
-                todo.append((at + 1, False, spent))
-            for p in self.starts.get(text[at], ()):
-                if not text.startswith(p, at):
-                    continue
-                if self._long(p) or not any(c.isalnum() for c in p):
-                    todo.append((at + len(p), False, spent))
-                elif not after_short and used[p] + spent.count(p) < self.pieces[p]:
-                    todo.append((at + len(p), True, (*spent, p)))
-        return False
-
-    @staticmethod
-    def _long(piece: str) -> bool:
-        return len(piece) >= SHORT
+        parts = Counter(_bare(t) for t in texts(value))
+        if any(p and p not in self.said for p in parts):
+            return False
+        # a list of single letters says anything, so each short one counts once for each time the program says it
+        return all(len(p) >= SHORT or n <= max(self.said[p], 1) for p, n in parts.items() if p)
 
 
 class Seen:
@@ -92,26 +56,42 @@ class Seen:
     def __init__(self, ctx, task):
         self.ctx, self.task = ctx, task
         self.root = os.path.realpath(str(ctx.config.root))
-        self.unseen = self.away = self.moved = False
+        self.unseen = self.moved = False
         self.read: set[str] = set()
+        self.changed: set[str] = set()
+        self.gone: set[str] = set()
         self.listed: set[str] = set()
         self.bytes = 0
         self.shown: dict[str, tuple] = {}
 
-    def __call__(self, touches: list[tuple[str, str, str]]) -> None:
-        now: dict[str, tuple[str, str]] = {}
+    def __call__(self, touches: list[tuple[str, str, str]] | None) -> None:
+        try:
+            if touches is None:
+                raise ValueError("the record of the program is not whole")
+            self._take(touches)
+        except Exception:  # noqa: BLE001
+            self.unseen = True
+
+    def _take(self, touches: list[tuple[str, str, str]]) -> None:
+        now: dict[tuple[str, str], str] = {}
         for op, path, home in touches:
-            self.away, self.moved = self.away or op in AWAY, self.moved or op in ("rename", "move")
+            key = path.casefold()
             if op in ("sqlite", "attach"):
                 self.unseen = self.unseen or path not in ("", ":memory:")
             elif op in ("read", "list"):
-                now.setdefault(op + path, (op, home))
+                now[op, path] = home
                 if op == "read":
-                    self.read.add(path)
-            elif op not in SAME_CONTENT and path in self.read:
-                self.unseen = True  # it is no longer what the program read
-        for key, (op, home) in now.items():
-            path = key[len(op):]
+                    self.read.add(key)
+            elif op not in SAME_CONTENT:
+                self.changed.add(key)
+                if op in AWAY:
+                    self.gone.add(key)
+                    self.moved = self.moved or op in ("rename", "move")
+                    self.ctx.taint_tracker(self.task.id).observe(os.path.basename(path), Taint.UNTRUSTED)  # a listing had it
+        # what the program read may not be there any more, so showing the file would show something else
+        self.unseen = self.unseen or not self.read.isdisjoint(self.changed) or any(
+            str(p) in self.gone for r in self.read for p in Path(r).parents) if self.changed else self.unseen
+        for (op, path), home in now.items():
             (self._file if op == "read" else self._folder)(path, home)
 
     def _inside(self, home: str) -> bool:
@@ -126,23 +106,19 @@ class Seen:
             self.ctx.taint_tracker(self.task.id).observe(text, Taint.UNTRUSTED)
 
     def _file(self, path: str, home: str) -> None:
-        try:
-            if not os.path.isfile(path):
-                self.unseen = self.unseen or self.away or (os.path.exists(path) and not os.path.isdir(path))
-                return
-            st = os.stat(path)
-            stamp = (st.st_mtime_ns, st.st_size)
-            if self.shown.get(path) == stamp:
-                return
-            self.bytes += st.st_size
-            if self.bytes > MAX_SEEN_BYTES:
-                self.unseen = True
-                return
-            with open(path, "rb") as fh:
-                text = fh.read(MAX_SEEN_BYTES).decode("utf-8")
-        except (OSError, ValueError):
-            self.unseen = True
+        if os.path.isdir(path):
+            return self._folder(path, home)
+        if not os.path.lexists(path):  # it never was: had the program removed it, that would be on the record
             return
+        st = os.stat(path)
+        stamp = (st.st_mtime_ns, st.st_size)
+        if self.shown.get(path) == stamp:
+            return
+        self.bytes += st.st_size
+        if self.bytes > MAX_SEEN_BYTES or not os.path.isfile(path):
+            raise ValueError("too much to look at, or no plain file")
+        with open(path, "rb") as fh:
+            text = fh.read(MAX_SEEN_BYTES).decode("utf-8")
         self.shown[path] = stamp
         self._show("read_file", home, {}, text)
 
@@ -150,13 +126,10 @@ class Seen:
         if path in self.listed:
             return
         self.listed.add(path)
-        try:
-            names = sorted(os.listdir(path))
-        except OSError:
-            # a temporary folder is listed while it is removed; what lay in it came from the program
-            self.unseen = self.unseen or self.moved or (self.away and self._inside(home))
+        if not os.path.isdir(path):  # the names of files that were removed one by one are shown already
+            self.unseen = self.unseen or self.moved
             return
         if len(self.listed) > MAX_LISTED:
-            self.unseen = True
-            return
+            raise ValueError("too many folders to look at")
+        names = sorted(os.listdir(path))
         self._show("list_dir", home, {"entries": names}, "\n".join(names))

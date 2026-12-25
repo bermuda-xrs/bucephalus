@@ -51,12 +51,10 @@ _READ_ROOTS = [_WORKDIR] + _ROOTS + _INTERP_ROOTS
 # opened before the hook exists, so a listing of the work directory is
 # unchanged and os._exit loses at most a line. Telemetry, not a control: code
 # that wants to can write to it too (D32).
-_TOUCH = [None]
-if {touch_path!r}:
-    try:
-        _TOUCH[0] = open({touch_path!r}, "a", encoding="utf-8", errors="surrogatepass", newline="\\n", buffering=1)
-    except Exception:
-        _TOUCH[0] = None
+# Each record has a number, and call_tool tells the parent how many there are, so a lost one is noticed. What cannot be
+# recorded is refused.
+_ISSUED, _NUMBER, _WRITE = [], __import__("itertools").count(1).__next__, _os.write
+_LOG = _os.open({touch_path!r}, _os.O_WRONLY | _os.O_APPEND | getattr(_os, "O_BINARY", 0)) if {touch_path!r} else None
 # A new process is a process this hook is not in: starting one bypasses every
 # rule here in a single call. Refused unless the caller allows it by name.
 _SPAWN = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn",
@@ -255,8 +253,7 @@ def _check_read(path):
 
 
 def _touch(op, path, denied=False, raw=False):
-    f = _TOUCH[0]
-    if f is None or path is None or isinstance(path, int):
+    if _LOG is None or path is None or isinstance(path, int):
         return
     _BUSY.on = True
     try:
@@ -268,9 +265,14 @@ def _touch(op, path, denied=False, raw=False):
             except Exception:
                 real = repr(path)
         if denied or not any(_under(real, r) for r in _INTERP_ROOTS):
-            f.write(("D " if denied else "  ") + op + " " + real.replace("\\n", chr(0)) + "\\n")
+            _ISSUED.append(None)
+            line = "%d %s%s %s\\n" % (_NUMBER(), "D " if denied else "  ", op, real.replace("\\n", chr(0)))
+            line = line.encode("utf-8", "surrogatepass")
+            if _WRITE(_LOG, line) != len(line):
+                raise OSError("cut short")
     except Exception:
-        pass
+        if not denied:
+            raise PermissionError("sandbox: denied, because the record of it could not be written") from None
     finally:
         _BUSY.on = False
 
@@ -487,8 +489,13 @@ def _audit(event, args):
         _touch("sqlite", p, raw=True)
         return
     if event in ("os.listdir", "os.scandir"):
-        p = args[0] if args else "."
+        p = "." if not args or args[0] is None else args[0]
         try:
+            if isinstance(p, int):  # an open folder is listed by its number
+                try:
+                    p = _fd_path(p)
+                except Exception:
+                    raise PermissionError("sandbox: a folder without a known path is not listed") from None
             _check_protected(p)
             _check_read(p)
         except PermissionError:
@@ -505,7 +512,9 @@ def _audit(event, args):
                 raise PermissionError("sandbox: a pipe of another program is denied: %s" % (name,))
             return
         # anything but reading a file that exists, and that stays, is a write
-        event, args = "open", (name, "r" if how == 3 and not access & ~_READS and not flags & 0x04000000 else "r+" if how in (3, 4) else "w", 0)
+        event, args = "open", (name, "r", 0)
+        if how != 3 or access & ~_READS or flags & 0x04000000:
+            args = (name, "w", _os.O_RDWR | (_os.O_CREAT | _os.O_EXCL if how == 1 else _os.O_TRUNC if how in (2, 5) else 0))
     if event == "open":
         path, mode, flags = (list(args) + [None, None, None])[:3]
         writing = False
@@ -537,11 +546,12 @@ def _audit(event, args):
         except PermissionError:
             _touch(op, path, True)      # a refused open is on the record too
             raise
-        if isinstance(mode, str):
-            reads_too = "+" in mode and "w" not in mode and "x" not in mode
-        else:  # a new or emptied file holds nothing to read
-            reads_too = isinstance(flags, int) and flags & _os.O_RDWR and not flags & (_os.O_EXCL | _os.O_TRUNC)
-        if writing and reads_too:
+        if _null(path):
+            return
+        # what is new or emptied holds nothing to read
+        flags = flags if isinstance(flags, int) else 0
+        new = _os.O_CREAT | _os.O_EXCL
+        if writing and flags & 3 != _os.O_WRONLY and not flags & _os.O_TRUNC and flags & new != new:
             _touch("read", path)
         _touch(op, path)
     elif event in _META:
@@ -654,16 +664,17 @@ def _pair_maker():
     raw, native = _socket.socket, getattr(_socket, "socketpair", None)
     new, init, bind, connect, listen = raw.__new__, raw.__init__, raw.bind, raw.connect, raw.listen
     accept, name, close, detach, wait = raw._accept, raw.getsockname, raw.close, raw.detach, raw.settimeout
+    home = ("127.0.0.1", 0)
     stream, family = _socket.SOCK_STREAM, _socket.AF_UNIX if native else _socket.AF_INET
     gettrace, settrace, getprofile, setprofile = _sys.gettrace, _sys.settrace, _sys.getprofile, _sys.setprofile
-    state, hooked, plain = _BUSY, _HOOKED, tuple
+    state, hooked, plain, text, whole_number = _BUSY, _HOOKED, tuple, str, int
+    monitor = getattr(_sys, "monitoring", None)
 
-    def fits(event, args, door):
+    def fits(event, args, there):
         if event == "socket.__new__":
             return args[1:] == (family, stream, 0)
-        if type(args[1]) is not plain or native:
-            return False
-        return args[1] == (("127.0.0.1", 0) if event == "socket.bind" else name(door))
+        at = args[1]
+        return (type(at) is plain and [type(x) for x in at] == [text, whole_number] and at == there) if there else False
 
     def make(whole):
         if hooked:
@@ -671,6 +682,9 @@ def _pair_maker():
         trace, profile = gettrace(), getprofile()
         settrace(None)
         setprofile(None)
+        watch = [(i, monitor.get_events(i)) for i in range(6) if monitor.get_tool(i) is not None] if monitor else []
+        for i, _ in watch:
+            monitor.set_events(i, 0)
         try:
             a, b = new(whole), new(whole)
             if native:
@@ -684,14 +698,15 @@ def _pair_maker():
             state.pair = ("socket.__new__", door, None)
             init(door, family, stream, 0)
             wait(door, None)
-            state.pair = ("socket.bind", door, None)
-            bind(door, ("127.0.0.1", 0))
+            state.pair = ("socket.bind", door, home)
+            bind(door, home)
             listen(door, 1)
             state.pair = ("socket.__new__", a, None)
             init(a, family, stream, 0)
             wait(a, None)
-            state.pair = ("socket.connect", a, door)
-            connect(a, name(door))
+            there = name(door)
+            state.pair = ("socket.connect", a, there)
+            connect(a, there)
             fd, peer = accept(door)
             state.pair = ("socket.__new__", b, None)
             init(b, family, stream, 0, fd)
@@ -702,6 +717,8 @@ def _pair_maker():
             return a, b
         finally:
             state.pair = None
+            for i, events in watch:
+                monitor.set_events(i, events)
             settrace(trace)
             setprofile(profile)
 
@@ -715,23 +732,31 @@ def _close_overlapped():
     # Windows can join a socket to an address, or open a pipe, through this module without any event.
     import _overlapped as o
     real, pipe = o.Overlapped, o.ConnectPipe
-    fine = ("ConnectNamedPipe", "ReadFile", "ReadFileInto", "WSARecv", "WSARecvInto", "WSASend", "WriteFile", "address",
-            "cancel", "error", "event", "getresult", "pending")
+    natives = {{}}  # not on the object, where the program would find the native one and its other methods
+
+    def method(name):
+        return lambda self, *a: getattr(natives[id(self)], name)(*a)
+
+    def value(name):
+        return property(lambda self: getattr(natives[id(self)], name))
 
     class Overlapped:
-        __slots__ = ("_give", "__weakref__")
-
         def __init__(self, *a):
-            one = real(*a)
-            self._give = lambda name: getattr(one, name)
+            natives[id(self)] = real(*a)
 
-        def __getattr__(self, name):
-            if name not in fine:
-                refuse()
-            return self._give(name)
+        def __del__(self):
+            natives.pop(id(self), None)
+
+    for n in ("ConnectNamedPipe", "ReadFile", "ReadFileInto", "WSARecv", "WSARecvInto", "WSASend", "WriteFile", "cancel", "getresult"):
+        setattr(Overlapped, n, method(n))
+    for n in ("address", "error", "event", "pending"):
+        setattr(Overlapped, n, value(n))
 
     def refuse(*a, **k):
         _audit("socket.connect", (None, None))
+
+    for n in ("AcceptEx", "ConnectEx", "DisconnectEx", "TransmitFile", "WSARecvFrom", "WSARecvFromInto", "WSASendTo"):
+        setattr(Overlapped, n, refuse)
 
     def connect_pipe(address):
         address = _plain(address)
@@ -800,12 +825,14 @@ def _go(sys, os, program, *parts):
     globals()["__file__"] = sys.argv[0] = program
     source, guard, preamble = texts
     del texts
-    exec(compile(guard, "<sandbox>", "exec", dont_inherit=True),
-         {{"__name__": "<sandbox>", "__builtins__": dict(vars(sys.modules["builtins"]))}})  # its own, which no program can replace
-    del guard
+    own = {{"__name__": "<sandbox>", "__builtins__": dict(vars(sys.modules["builtins"]))}}  # which no program can replace
+    exec(compile(guard, "<sandbox>", "exec", dont_inherit=True), own)
+    globals()["_records"] = own["_ISSUED"].__len__
+    del guard, own
     failed = None
     try:
         exec(compile(preamble, "<sandbox tools>", "exec", dont_inherit=True), globals())
+        del globals()["_records"]
         exec(compile(source, program, "exec", dont_inherit=True), globals())
     except SystemExit:
         raise

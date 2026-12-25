@@ -40,6 +40,11 @@ class _Tail:
         while len(self.parts) > 1 and self.n - len(self.parts[0]) >= self.cap:
             self.n -= len(self.parts.popleft())
 
+    def drop_line_end(self) -> None:
+        if self.parts and self.parts[-1].endswith("\n"):
+            self.parts[-1] = self.parts[-1][:-1]
+            self.n -= 1
+
     def held(self) -> int:
         return self.n
 
@@ -289,8 +294,7 @@ MAX_TOUCHED = 200
 
 def _read_touched(log_path: str, workdir: str, links: list[dict]) -> dict | None:
     try:
-        lines = Path(log_path).read_text(encoding="utf-8",
-                                         errors="replace").splitlines()
+        lines = Path(log_path).read_text(encoding="utf-8", errors="replace").split("\n")
     except OSError:
         return None
     wd = os.path.realpath(workdir)
@@ -299,6 +303,7 @@ def _read_touched(log_path: str, workdir: str, links: list[dict]) -> dict | None
     seen: set = set()
     entries: list[dict] = []
     for line in lines:
+        line = line.partition(" ")[2]
         if len(line) < 4:
             continue
         denied = line.startswith("D ")
@@ -320,26 +325,32 @@ def _read_touched(log_path: str, workdir: str, links: list[dict]) -> dict | None
             "denied": sum(1 for e in entries if e.get("denied"))}
 
 
-def _touch_reader(log_path: str, links: list[dict]) -> Callable[[], list[tuple[str, str, str]]]:
-    copies = [(os.path.realpath(e["dest"]), os.path.realpath(e["src"])) for e in links if e.get("mode") == "copy"]
-    at = 0
+Touches = list[tuple[str, str, str]]
 
-    def new() -> list[tuple[str, str, str]]:
-        nonlocal at
+
+def _touch_reader(log_path: str, links: list[dict]) -> Callable[[int, Callable[[Touches], None]], None]:
+    copies = [(os.path.realpath(e["dest"]), os.path.realpath(e["src"])) for e in links if e.get("mode") == "copy"]
+    at = known = 0
+
+    def read(records: int, handle: Callable[[Touches], None]) -> None:
+        nonlocal at, known
         with open(log_path, "rb") as fh:
             fh.seek(at)
             data = fh.read()
-        data = data[:data.rfind(b"\n") + 1]
-        at += len(data)
+        *lines, rest = data.decode("utf-8", "surrogatepass").split("\n")
+        found = sorted((int(n), line) for n, _, line in (x.partition(" ") for x in lines))
+        if rest or [n for n, _ in found] != list(range(known + 1, records + 1)):
+            raise ValueError("the record of the program has a gap")
         out = []
-        for line in data.decode("utf-8", "surrogatepass").split("\n")[:-1]:
+        for _, line in found:
             op, _, path = line[2:].partition(" ")
             path = path.replace(chr(0), "\n")
             home = next((src + path[len(d):] for d, src in copies if path == d or path.startswith(d + os.sep)), path)
             if not line.startswith("D "):
                 out.append((op, path, home))
-        return out
-    return new
+        handle(out)
+        at, known = at + len(data), records
+    return read
 
 
 def _build_env(workdir: str) -> dict:
@@ -389,7 +400,7 @@ def run_sandboxed(
     programs_hint: str = "",
     copy: bool = False,
     protected_names: bool = False,
-    on_touch: Callable[[list[tuple[str, str, str]]], None] | None = None,
+    on_touch: Callable[[Touches | None], None] | None = None,
 ) -> dict:
     scopes = [p if isinstance(p, (tuple, list)) else (p, None) for p in allowed_paths or []]
     notes: list[str] = []
@@ -455,14 +466,14 @@ def run_sandboxed(
         if tool_handler is None:
             result = _run_streaming(argv, workdir, env, timeout_s, on_output, limits)
         else:
-            handler = tool_handler
-            if on_touch and touch_path:
-                touches, own_file = _touch_reader(touch_path, links), str(script)
+            read, own_file = _touch_reader(touch_path, links) if touch_path else None, str(script)
 
-                def handler(name: str, args: dict) -> dict:
-                    on_touch([t for t in touches() if t[1] != own_file])
-                    return tool_handler(name, args)
-            result = _run_with_bridge(argv, workdir, env, timeout_s, handler, limits, mark)
+            def before(records) -> None:
+                try:
+                    read(records, lambda found: on_touch([t for t in found if t[1] != own_file]))
+                except Exception:  # noqa: BLE001
+                    on_touch(None)
+            result = _run_with_bridge(argv, workdir, env, timeout_s, tool_handler, limits, mark, before if on_touch else None)
 
         script.unlink(missing_ok=True)
         for why, names in ((LEFT_OUT, left_out), (UNREAD, unread)):
@@ -548,7 +559,7 @@ def _run_streaming(argv: list[str], workdir: str, env: dict, timeout_s: int, on_
 
 def _run_with_bridge(
     argv: list[str], workdir: str, env: dict, timeout_s: int, handler: ToolHandler,
-    limits: dict = _LIMITS, mark: str = TOOLCALL_MARKER,
+    limits: dict = _LIMITS, mark: str = TOOLCALL_MARKER, before=None,
 ) -> dict:
     popen = dict(cwd=workdir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                  stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
@@ -593,6 +604,7 @@ def _run_with_bridge(
             call, fresh = fresh and line.startswith(mark), line.endswith("\n")
             if call:
                 n_tool_calls += 1
+                out.drop_line_end()  # the call put it there, to stand on a line of its own
                 parts, size = [line], len(line)
                 while not fresh and (more := proc.stdout.readline(65536)):
                     fresh, size = more.endswith("\n"), size + len(more)
@@ -602,6 +614,8 @@ def _run_with_bridge(
                     if size > TOOLCALL_CAP:
                         raise ValueError(f"the call is too long: at most {TOOLCALL_CAP} characters")
                     req = json.loads("".join(parts)[len(mark):])
+                    if before:
+                        before(req.get("records"))
                     result = handler(req["tool"], req.get("args", {}) or {})
                     reply = {"ok": True, "result": result}
                 except Exception as e:  # noqa: BLE001
