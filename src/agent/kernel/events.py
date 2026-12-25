@@ -265,6 +265,11 @@ class EventLog:
 _AS_WRITTEN = " AND ".join(["typeof(seq)='integer'", *(f"typeof({c})='text'" for c in ("type", "payload_json", "prev_hash", "hash"))])
 
 
+# for a query over tasks: a delegated part goes on with the task that gave it away, never by itself
+NOT_A_PART = ("NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id=tasks.parent_id AND e.type='delegation.opened' "
+              "AND CASE WHEN json_valid(e.payload_json) THEN json_extract(e.payload_json, '$.child_task_id') END = tasks.id)")
+
+
 def _body(task_id: str, seq: int, etype: str, text: str) -> str:
     # what canonical() makes of the whole record, around the payload exactly as it is stored
     return f'{{"payload":{text},"seq":{seq},"task_id":{canonical(task_id)},"type":{canonical(etype)}}}'
