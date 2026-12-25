@@ -12,17 +12,18 @@ from ..security.origin import GITHUB
 from ..kernel.asks import answers, ask, consume, to_resume, unusable
 from ..security.capabilities import render_preview
 from .app import AppSetupError
+from ..kernel.events import NOT_A_PART
 from ..kernel.receipts import WAIT_S, execute_once, idempotency_key
 from ..kernel.integrity import IntegrityError
 from ..kernel.types import TaskStatus
 from ..retries import begin, failed_before, notice
-from ..runlock import RunLockBusy
+from ..runlock import RunLockBusy, task_lock
 from .client import Gh, GitHubUnreachable, Resp, limited, read_pages
 from .intake import epoch, grown, handle, listed, start_kept
-from .merge import merge
+from .merge import base_of, merge
 from .notify import plain
 from .pr import pr_push, pr_state, task_repo
-from . import repair
+from . import checks, repair
 
 log = logging.getLogger("agent.github")
 FAILS = (GitHubUnreachable, AppSetupError, OSError, subprocess.SubprocessError)
@@ -176,6 +177,12 @@ class Poller:
                 self.waits.ok("tasks")
             except Exception as e:  # noqa: BLE001
                 self._trouble("tasks", "The waiting GitHub tasks stopped", e)
+        if self.waits.left("merges") <= 0:
+            try:
+                checks.pick_up(self.ctx, self.client)
+                self.waits.ok("merges")
+            except Exception as e:  # noqa: BLE001
+                self._trouble("merges", "The checks of the open pull requests are not watched", e)
         return self.poll()
 
     def run(self, sleep=time.sleep) -> None:
@@ -192,8 +199,9 @@ class Poller:
 
 def _to_run(ctx, hurry: bool) -> list[str]:
     out, limit = to_resume(ctx.conn, GITHUB), ctx.config.limits.max_retries
-    for tid, status in ctx.conn.execute("SELECT id, status FROM tasks WHERE origin=? AND status IN ('pending', 'failed') "
-                                        "ORDER BY created_at, id", (GITHUB,)).fetchall():
+    # one that is "running" was left by a program that ended; if a program still runs it, the run lock refuses
+    for tid, status in ctx.conn.execute("SELECT id, status FROM tasks WHERE origin=? AND (status IN ('pending', 'failed') "
+                                        f"OR status='running' AND {NOT_A_PART}) ORDER BY created_at, id", (GITHUB,)).fetchall():
         if status == "failed":
             failed = repair.awaiting_retry(ctx.log, tid)
             n = len(ctx.log.events(tid, "retry.started", match={"what": "The task"})) + 1 if failed else 0
@@ -213,16 +221,22 @@ def _run_one(ctx, gh: Gh, iso, tid: str) -> dict | None:
     if task.status == TaskStatus.DONE:  # the console went on with it since the list was made
         return None
     if ctx.config.github.policy.plan_first and ctx.approved_plan(task) is None:
-        if (retry := failed_before(ctx, task)) is not None:
-            if not begin(ctx, task, retry):
-                return {"task_id": tid, "status": "retry_limit"}
-            set_status(ctx.conn, ctx.log, task, TaskStatus.PENDING, "retry")
+        with task_lock(ctx, tid):
+            if load_task(ctx.conn, tid).status != task.status:
+                return None
+            if (retry := failed_before(ctx, task)) is not None:
+                if not begin(ctx, task, retry):
+                    return {"task_id": tid, "status": "retry_limit"}
+                set_status(ctx.conn, ctx.log, task, TaskStatus.PENDING, "retry")
         if ctx.log.has(tid, "github.plan_drafted"):
             return None
         planner.draft_plan(ctx, task)
         ctx.log.append(tid, "github.plan_drafted", {})
         return {"task_id": tid, "status": "plan_waiting"}
-    r = loop.run_task(ctx, tid)
+    orphan = {"due": lambda: load_task(ctx.conn, tid).status == TaskStatus.RUNNING} if task.status == TaskStatus.RUNNING else {}
+    r = loop.run_task(ctx, tid, **orphan)
+    if r.status == "not_due":
+        return None
     entry, task = {"task_id": tid, "status": r.status}, load_task(ctx.conn, tid)
     if r.status == "crashed":
         ctx.log.append(tid, "github.retry", {})
@@ -287,7 +301,7 @@ def run_pending(ctx, gh: Gh, run_isolated: repair.RunIsolated | None = None,
         if a.approved:
             entry.update(_approved(ctx, a, "merge", hurry, lambda: merge(
                 ctx, a.task_id, policy.client(gh, task_repo(ctx.conn, a.task_id), a.task_id), a.args.get("url", ""),
-                a.args.get("head", ""), a.by or local_user(ctx.config), auto=False)))
+                a.args.get("head", ""), a.by or local_user(ctx.config), auto=False, base=a.args.get("base"))))
         else:
             consume(ctx.conn, a, "denied")
         out.append(entry)
@@ -334,8 +348,9 @@ def _approved(ctx, a, what: str, hurry: bool, act) -> dict:
 def _ask_again(ctx, a, what: str, args: dict, why: str) -> dict:
     from .. import schedule as sched
 
+    into = f" into {plain(args['base'])}" if args.get("base") else ""
     aid = ask(ctx.conn, a.task_id, a.question, args,
-              f"{what} {args.get('url') or f'bucephalus/{a.task_id}'} at {str(args.get('head'))[:12]}", why, asker="harness")
+              f"{what} {args.get('url') or f'bucephalus/{a.task_id}'} at {str(args.get('head'))[:12]}{into}", why, asker="harness")
     return {"approval_id": aid, "notification": sched.notify_parked(ctx, a.task_id, aid)}
 
 
@@ -345,7 +360,8 @@ def _recorded(ctx, a) -> dict:
     if a.question == "pr_push":
         return {"head": _head(ctx, load_task(ctx.conn, a.task_id))}
     pr = pr_state(ctx.conn, a.task_id)
-    return {"url": pr.url, "head": pr.head}
+    base = base_of(ctx.conn, a.task_id)
+    return {"url": pr.url, "head": pr.head, **({"base": base} if base else {})}
 
 
 def _once(ctx, a, what: str, act) -> dict:

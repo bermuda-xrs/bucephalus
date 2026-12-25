@@ -7,7 +7,7 @@ import time
 from contextlib import closing, suppress
 from pathlib import Path
 
-from .db import chain_lock, connect
+from .db import chain_lock, connect, immediately
 from .events import GENESIS, EventLog, sha256_hex
 from .integrity import ANCHOR_REWRITTEN, REVOKED, TOMBSTONE, _classify
 
@@ -66,40 +66,61 @@ def finish_removals(config, conn) -> None:
         _erase(config, [t for t in here & gone if TASK_ID.fullmatch(t)])
 
 
+def _refuse_live(conn, ids: list[str]) -> None:
+    rows = dict(conn.execute(f"SELECT id, status FROM tasks WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall())
+    if len(rows) != len(ids):
+        raise Refused(404, "no such task")
+    if live := [i for i in ids if rows[i] in LIVE]:
+        raise Refused(409, f"{len(live)} task(s) are running or paused; stop them first")
+
+
+def _refuse_newcomers(w, ids: list[str], conversation: str | None) -> None:
+    now = {r[0] for r in w.execute("SELECT task_id FROM conversation_tasks WHERE conversation_id = ?", (conversation,))}
+    if now.union(with_descendants(w, ids)) - set(ids):
+        raise Refused(409, "a new task was added in the meantime, so nothing was deleted; try again")
+
+
+def _check_record(conn, log: EventLog, task_id: str, anchored: str | None, known=None) -> tuple[int, str] | None:
+    bad, link = log.verify_from(task_id, known)
+    if bad is not None or _classify(conn, log, task_id, anchored) == ANCHOR_REWRITTEN:
+        if not conn.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone():
+            raise Refused(404, "no such task")
+        raise Refused(409, f"{task_id}'s record already fails verification; deleting it would destroy the evidence")
+    return link
+
+
 def remove_tasks(ctx, ids: list[str], conversation: str | None = None) -> dict:
     conn, log = ctx.conn, ctx.log
     ids = with_descendants(conn, ids)
     marks = ",".join("?" * len(ids))
-    rows = dict(conn.execute(f"SELECT id, status FROM tasks WHERE id IN ({marks})", ids).fetchall())
-    if len(rows) != len(ids) or not all(TASK_ID.fullmatch(i) for i in ids):
+    if not all(TASK_ID.fullmatch(i) for i in ids):
         raise Refused(404, "no such task")
-    live = [i for i in ids if rows[i] in LIVE]
-    if live:
-        raise Refused(409, f"{len(live)} task(s) are running or paused; stop them first")
+    _refuse_live(conn, ids)
+    heads = ctx.anchor.chain_heads()
+    links = {t: _check_record(conn, log, t, heads.get(t)) for t in ids}  # before the locks: a long record takes long
     with chain_lock(conn):
-        heads = ctx.anchor.chain_heads()
-        for t in ids:
-            ok, bad = log.verify(t)
-            if not ok or _classify(conn, log, t, heads.get(t)) == ANCHOR_REWRITTEN:
-                raise Refused(409, f"{t}'s record already fails verification; deleting it would destroy the evidence")
-        keys = [e["payload"].get("key") for t in ids for e in log.events(t, "tool.intent")]
-        counts = {t: log.count(t) for t in ids}
-        now, last = time.time(), {t: log.head(t) or GENESIS for t in ids}
         marked, committed = [], False
         with closing(connect(conn.execute("PRAGMA database_list").fetchone()[2])) as w:
             w.execute("PRAGMA secure_delete = ON")
             try:
-                for t in ids:
-                    ctx.anchor.record(TOMBSTONE + t, last[t])
-                    marked.append(t)
-                w.execute("BEGIN IMMEDIATE")
-                try:
+                with immediately(w):
+                    _refuse_live(w, ids)  # one of them may have started since the first look
+                    _refuse_newcomers(w, ids, conversation)
+                    log = EventLog(w)
+                    for t in ids:
+                        _check_record(w, log, t, heads.get(t), links[t])
+                    keys = [e["payload"].get("key") for t in ids for e in log.events(t, "tool.intent")]
+                    counts = {t: log.count(t) for t in ids}
+                    now, last = time.time(), {t: log.head(t) or GENESIS for t in ids}
+                    for t in ids:
+                        ctx.anchor.record(TOMBSTONE + t, last[t])
+                        marked.append(t)
                     made_from = {sha256_hex(c) for (c,) in w.execute(
                         f"SELECT content FROM artifacts WHERE kind = 'tool_output' AND task_id IN ({marks})", ids)}
                     summaries = [k for k, source in w.execute("SELECT key, source_hash FROM semantic_cache").fetchall()
                                  if source in made_from]
                     w.executemany("DELETE FROM semantic_cache WHERE key = ?", [(k,) for k in summaries])
-                    EventLog(w).delete_removed_tasks(ids)
+                    log.delete_removed_tasks(ids)
                     w.execute(f"DELETE FROM search_index WHERE task_id IN ({marks})", ids)
                     for table in DELETE:
                         w.execute(f"DELETE FROM {table} WHERE task_id IN ({marks})", ids)
@@ -113,10 +134,6 @@ def remove_tasks(ctx, ids: list[str], conversation: str | None = None) -> dict:
                     w.execute(f"DELETE FROM tasks WHERE id IN ({marks})", ids)
                     w.execute("DELETE FROM conversations WHERE id = ?", (conversation,))
                     w.execute("INSERT INTO search_index(search_index) VALUES ('optimize')")
-                    w.execute("COMMIT")
-                except BaseException:
-                    w.execute("ROLLBACK")
-                    raise
                 committed = True
                 w.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             except BaseException:

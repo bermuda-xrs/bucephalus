@@ -53,13 +53,17 @@ def cmd_skills(ctx, args, console) -> int:
         provenance = {"drafted_by": "human", "source_file": str(path)}
         if args.drafted_from is not None:
             provenance["drafted_from"] = _parse_drafted_from(args.drafted_from)
-        sid = ctx.skills.store(
-            name=args.name or path.stem,
-            body=body,
-            contract={"applies_when": args.when or "(not stated)"},
-            provenance=provenance,
-            status="candidate",
-        )
+        try:
+            sid = ctx.skills.store(
+                name=args.name or path.stem,
+                body=body,
+                contract={"applies_when": args.when or "(not stated)"},
+                provenance=provenance,
+                status="candidate",
+            )
+        except ValueError as e:
+            console.print(str(e), style="red", markup=False)
+            return 1
         console.print(f"stored {sid[:12]} as a candidate")
         if args.drafted_from is None:
             console.print("no --drafted-from: the gate refuses every paired "
