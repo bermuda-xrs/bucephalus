@@ -1119,16 +1119,15 @@ def test_a_button_says_whether_what_it_opens_is_open(console):
     for name, sel, first in [("Sidebar", "#side", True), ("Files", "#files", False), ("Changes", f"#ch-{tid}", False), ("Rewind", f"#rw-{tid}", False)]:
         for want in (first, not first, first):
             assert page.locator(sel).is_visible() == want, name
-            page.wait_for_timeout(50)
             button = page.locator(f'[aria-controls="{sel[1:]}"]').first
             assert name in button.inner_text() or name.upper() in button.inner_text()
-            assert button.get_attribute("aria-expanded") == str(want).lower(), name
+            console.until(f"document.querySelector('[aria-controls={sel[1:]}]').getAttribute('aria-expanded') === '{str(want).lower()}'")
             button.click()
             console.until(f"!!(document.querySelector('{sel}').offsetParent) === {str(not want).lower()}")
         page.locator(f'[aria-controls="{sel[1:]}"]').first.click()
     page.set_viewport_size({"width": 700, "height": 900})
-    page.wait_for_timeout(100)
-    assert not page.locator("#side").is_visible() and _open_state(console, "Sidebar") == "false"
+    console.until("document.querySelector('[aria-controls=side]').getAttribute('aria-expanded') === 'false'")
+    assert not page.locator("#side").is_visible()
 
 
 def test_the_send_back_button_says_it_is_open(console, ctx):
