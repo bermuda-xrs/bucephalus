@@ -186,4 +186,8 @@ def swap_in(new: Path, old: Path) -> None:
     lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
     if lib.copyfile(os.fsencode(old), os.fsencode(new), None, ctypes.c_uint32(COPYFILE_ACL | COPYFILE_XATTR)) != 0:
         raise PermissionError(ctypes.get_errno(), f"the access list and attributes of {old} could not be kept")
-    posix.swap_in(new, old)
+    try:
+        posix.swap_in(new, old)
+    except PermissionError:  # the list can forbid deleting, and then the new file could not be cleaned up either
+        subprocess.run(["/bin/chmod", "-N", str(new)], check=False, capture_output=True, timeout=30)
+        raise
