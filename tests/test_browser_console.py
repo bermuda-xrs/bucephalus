@@ -1273,7 +1273,13 @@ def test_a_plan_can_be_drafted_for_a_task_outside_a_conversation(console, ctx):
     tid = console.task("needs a plan")
     ctx.backends["cloud"].queue(PLAN_A)
     console.open(task=tid)
-    console.page.locator("#items").get_by_role("button", name="Draft a plan").click()
+    held = []
+    console.page.route("**/plan", lambda r: held.append(r) if r.request.method == "POST" else r.continue_())
+    with console.page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/plan")):
+        console.page.locator("#items").get_by_role("button", name="Draft a plan").click()
+    console.shows("Drafting a plan")
+    for r in held:
+        r.continue_()
     console.shows("Plan for your signature")
 
 
