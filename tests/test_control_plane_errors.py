@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -80,6 +81,16 @@ def test_3B_M1_the_gate_decides_on_an_overlong_path(ctx, task, workspace):
                        ("write_file", {"path": LONG, "content": "x"})):
         d = gate_tool_call(ctx, task, ctx.tools.get(tool), args)
         assert d.verdict in ("allow", "deny", "needs_approval"), d
+
+
+def test_a_very_deep_path_is_checked_at_once(tmp_path):
+    from agent.security.capabilities import _protected_at
+
+    began = time.monotonic()
+    state = (tmp_path / "shadow", tmp_path / "a" / "b" / "agent.db")
+    assert not _protected_at(tmp_path / ("a/" * 5000), state)
+    assert _protected_at(tmp_path / "shadow" / ("a/" * 5000), state)
+    assert time.monotonic() - began < 2
 
 
 def test_3B_M1_the_routes_answer_400_for_an_overlong_path(ctx, workspace):
