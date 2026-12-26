@@ -15,3 +15,5 @@
   that the address stands for is still checked in every form, and in a few odd ones that were not checked before.
 - Programs, commands and checks start and end faster in large folders on Windows: with 1,000 files, about 5 seconds in
   place of 11. The check of what a program changed still reads every file.
+- On Linux a program can start many threads. The memory limit also counted address space that threads only set aside, so a
+  program could stop with "can't start new thread" after a few.

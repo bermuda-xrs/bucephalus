@@ -117,6 +117,7 @@ def _run_limiter(monkeypatch, fail_on=None, modules=None, **more):
         monkeypatch.setitem(sys.modules, k, v)
     monkeypatch.setattr(os, "execv", fake_execv, raising=False)
     monkeypatch.setattr(os, "_exit", fake_exit)
+    monkeypatch.setattr(os, "environ", dict(os.environ))
     monkeypatch.setattr(sys, "argv", ["-c", json.dumps({"as": 1, "cpu": 2, "fsize": 3, **more}),
                                       "/bin/child", "x"])
     try:
