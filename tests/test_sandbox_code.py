@@ -734,3 +734,35 @@ def test_a_program_inside_a_program_is_held_to_the_budget_of_the_task(ctx, works
     monkeypatch.setattr(codeact, "run_sandboxed", lambda code, **kw: asked.append(kw["timeout_s"]) or {"returncode": 0, "stdout": "", "stderr": ""})
     codeact.make_tool_handler(ctx, t)("run_code", {"code": "print(1)", "timeout_s": 1000})
     assert 1 <= asked[0] <= 20
+
+
+# --- tool calls from several threads
+
+def test_each_thread_gets_the_answer_to_its_own_tool_call():
+    def slow(name, args):
+        time.sleep(0.002)
+        return args
+
+    r = _ok(run_sandboxed("import sys\nfrom concurrent.futures import ThreadPoolExecutor\nsys.setswitchinterval(1e-6)\n"
+                          "with ThreadPoolExecutor(12) as pool:\n    got = list(pool.map(lambda n: call_tool('t', n=n)['n'], range(300)))\n"
+                          "print(got == list(range(300)))", timeout_s=60, preamble=CALL_TOOL_PREAMBLE, tool_handler=slow))
+    assert r["stdout"].strip() == "True" and r["tool_calls"] == 300, r
+
+
+def test_a_program_can_start_many_threads():
+    r = _ok(run_sandboxed("import threading\nstop = threading.Event()\ndef wait():\n    [bytearray(2000) for _ in range(50)]\n    stop.wait()\n"
+                          "ts = [threading.Thread(target=wait) for _ in range(24)]\ntry:\n    for t in ts: t.start()\nfinally: stop.set()\n"
+                          "print('all')", timeout_s=60))
+    assert r["stdout"].strip() == "all", r
+
+
+def test_a_refused_tool_call_does_not_block_the_next_one():
+    def no(name, args):
+        if args["n"] == 0:
+            raise ValueError("no")
+        return args
+
+    r = _ok(run_sandboxed("try:\n    call_tool('t', n=0)\nexcept RuntimeError as e:\n    print(e)\ntry:\n    call_tool('t', n=object())\n"
+                          "except TypeError:\n    print('no text')\nprint(call_tool('t', n=1)['n'])",
+                          timeout_s=60, preamble=CALL_TOOL_PREAMBLE, tool_handler=no))
+    assert r["stdout"].splitlines()[-2:] == ["no text", "1"], r

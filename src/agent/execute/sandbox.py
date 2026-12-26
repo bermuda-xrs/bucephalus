@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
@@ -63,20 +64,62 @@ def _limits_refused(error: Exception) -> dict:
 
 
 CARRIED_SIDECARS = ("-wal", "-journal")
+HOLDS_ROWS = tuple(bytes.fromhex(x) for x in ("377f0682", "377f0683", "d9d505f920a163d7"))  # how such a file begins
+IN_USE = "it is open in another program"
 
 
-def _mirror_sidecars(sandbox_main: Path, original_main: Path,
-                     changed: list[str]) -> None:
-    for s in CARRIED_SIDECARS:
-        a = sandbox_main.with_name(sandbox_main.name + s)
-        b = original_main.with_name(original_main.name + s)
-        if a.exists():
-            if not b.exists() or a.read_bytes() != b.read_bytes():
-                shutil.copy2(a, b)
-                changed.append(str(b))
-        elif b.exists():
-            b.unlink()
-            changed.append(str(b))
+def _starts(p: Path, *heads: bytes) -> bool:
+    try:
+        with p.open("rb") as fh:
+            return fh.read(16).startswith(heads)
+    except FileNotFoundError:
+        return False
+
+
+def _unit(main: Path | str) -> list[Path]:
+    return [Path(f"{main}{s}") for s in ("", *CARRIED_SIDECARS)]
+
+
+def _is_database(main: Path) -> bool:
+    return _starts(main, b"SQLite format 3\0") or any(p.exists() for p in _unit(main)[1:])
+
+
+def _unchanged(unit: list[Path], was: list[str | None]) -> bool:
+    return all(_digest(p) == w or (p != unit[0] and w is None and not _starts(p, *HOLDS_ROWS)) for p, w in zip(unit, was, strict=True))
+
+
+def _swap(unit: list[Path], new: list[Path | None]) -> None:
+    if unit[0].exists() and _platform.database_in_use(unit[0]):
+        raise OSError(IN_USE)
+    end = f".before-{secrets.token_hex(4)}"
+    saved = {p: Path(f"{p}{end}") for p in unit if p.exists()}
+    try:
+        for p, copy in saved.items():
+            shutil.copy2(p, copy)
+    except OSError:
+        for copy in saved.values():
+            copy.unlink(missing_ok=True)
+        raise
+    try:
+        for p in unit[1:]:
+            p.unlink(missing_ok=True)
+        for p, f in zip(unit, new, strict=True):
+            if f is None:
+                p.unlink(missing_ok=True)
+            else:
+                shutil.copy2(f, p)
+    except OSError as err:
+        try:
+            for p in unit:
+                if p in saved:
+                    os.replace(saved[p], p)
+                else:
+                    p.unlink(missing_ok=True)
+        except OSError:
+            raise OSError(f"{err.strerror or err}; what it held before is in the files beside it that end in {end}") from err
+        raise
+    for copy in saved.values():
+        copy.unlink(missing_ok=True)
 
 
 def _off_limits(src: Path, protected, by_name: bool) -> Callable[[Path], bool]:
@@ -87,6 +130,51 @@ def _off_limits(src: Path, protected, by_name: bool) -> Callable[[Path], bool]:
         return (any(low == h or low.startswith(h + os.sep) for h in hidden)
                 or (by_name and p != src and _protected_at(p.relative_to(src), ())))
     return off
+
+
+def _copy_in(src: str, dest: str) -> str:
+    if not os.path.isfile(src):
+        raise shutil.SpecialFileError(f"{src} is no plain file")
+    seen = hashlib.sha256()
+    with open(src, "rb") as a, open(dest, "wb") as b:
+        while block := a.read(1 << 20):
+            b.write(block)
+            seen.update(block)
+    shutil.copystat(src, dest)
+    return seen.hexdigest()
+
+
+def _each(act: Callable, items: list) -> list:
+    # a virus scanner looks at each new file when it is first opened, and it looks at several at once
+    def one(item):
+        try:
+            return act(item)
+        except OSError as e:
+            return e
+    if len(items) < 2:
+        return [one(i) for i in items]
+    with ThreadPoolExecutor(8) as pool:
+        return list(pool.map(one, items))
+
+
+def _tree(src: Path, dest: Path, skipped) -> tuple[list[tuple[str, str]], list[tuple[str, str]], list[tuple[str, str]]]:
+    files, dirs, failed, todo = [], [], [], [(str(src), str(dest))]
+    while todo:
+        a, b = todo.pop(0)
+        try:
+            found = list(os.scandir(a))
+            os.makedirs(b, exist_ok=True)
+        except OSError:
+            if a == str(src):
+                raise
+            failed.append((a, b))
+            continue
+        dirs.append((a, b))
+        out = skipped(a, [e.name for e in found])
+        for e in found:
+            if e.name not in out:
+                (todo if e.is_dir() else files).append((e.path, os.path.join(b, e.name)))
+    return files, dirs, failed
 
 
 def link_into(workdir: str, path: str, rel: str | None = None,
@@ -122,32 +210,36 @@ def link_into(workdir: str, path: str, rel: str | None = None,
                     out.append(n)
             return out
 
+        held: dict[str, str] = {}
+
         def drop(name, to) -> None:  # half a copy must not look like the file
             if os.path.isfile(to):
                 os.unlink(to)
             if unread is not None:
                 unread.append(str(name))
         if src.is_dir():
-            try:
-                shutil.copytree(src, dest, dirs_exist_ok=True, ignore=skipped)
-            except shutil.Error as e:
-                for name, to, _ in e.args[0]:
-                    drop(name, to)
+            todo, made, failed = _tree(src, dest, skipped)
         elif skipped(str(src.parent), [src.name]):
             return None
         else:
-            for s in ("", *CARRIED_SIDECARS):
-                one, to = src.with_name(src.name + s), dest.with_name(dest.name + s)
-                if one.exists():
-                    try:
-                        shutil.copy2(one, to)
-                    except OSError:
-                        drop(one, to)
+            todo, made, failed = [(str(a), str(b)) for a, b in zip(_unit(src), _unit(dest), strict=True) if a.exists()], [], []
+        for (one, to), got in zip(todo, _each(lambda x: _copy_in(*x), todo), strict=True):
+            if isinstance(got, OSError):
+                failed.append((one, to))
+            else:
+                held[to] = got
+        for one, to in failed:
+            drop(one, to)
+        for one, to in reversed(made):  # last, because a folder can be read-only and a new file changes its date
+            try:
+                shutil.copystat(one, to)
+            except OSError:
+                pass
         files, dirs, _ = _files(dest)
         if dest.is_dir():
             dirs.append(dest)
         return {"mode": "copy", "src": str(src), "dest": str(dest),
-                "before": {str(f): _digest(f) for f in files}, "dirs": [str(d) for d in dirs], "off": off}
+                "before": {str(f): held.get(str(f)) or _digest(f) for f in files}, "dirs": [str(d) for d in dirs], "off": off}
 
 
 def _files(dest: Path, skip=frozenset()) -> tuple[list[Path], list[Path], list[Path]]:
@@ -194,7 +286,7 @@ def _copy_back(entries: list[dict], kept: list[str] | None = None, notes: list[s
     notes = [] if notes is None else notes
     copies = [e for e in entries if e["mode"] == "copy"]
     dests = frozenset(e["dest"] for e in copies)
-    gone: list[tuple[Path, str | None, Path]] = []
+    gone: list[tuple[str, dict]] = []
     lost = False
     for e in copies:
         src, dest, before = Path(e["src"]), Path(e["dest"]), e["before"]
@@ -205,38 +297,45 @@ def _copy_back(entries: list[dict], kept: list[str] | None = None, notes: list[s
             continue
         files, dirs, links = _files(dest, dests - {str(dest)})
         was_named = _other_cases(before, files)
+        here = dict(zip(files, _each(_digest, files), strict=True))
         for f in links:
             notes.append(f"{src / f.relative_to(dest)} is a link the program made; links are not copied back")
         for f in files:
-            if any(f.name.endswith(x) and f.with_name(f.name.removesuffix(x)).is_file() for x in CARRIED_SIDECARS):
+            if any(f.name.endswith(x) and f.with_name(f.name.removesuffix(x)) in here for x in (*CARRIED_SIDECARS, "-shm")):
                 continue
             out = src / f.relative_to(dest) if dest.is_dir() else src
             try:
                 name = was_named.get(str(f), str(f))
-                now, was = _digest(f), before.get(name)
-                sides = [f.with_name(f.name + s) for s in CARRIED_SIDECARS]
+                mine = [p if p in here else None for p in _unit(f)]
+                now, was = [here.get(p) for p in _unit(f)], [before.get(str(p)) for p in _unit(name)]
+                for err in now:
+                    if isinstance(err, OSError):
+                        raise err
                 renamed = os.path.basename(name) != f.name
-                if now == was and not renamed and all(_digest(s) == before.get(str(s)) for s in sides):
+                if now == was and not renamed:
                     continue
                 if off(out):
                     lost = True
                     notes.append(f"{out} is a protected name, so the program's file was not written back")
                     continue
-                if _through_link(src, out):
+                unit = _unit(out)
+                if any(_through_link(src, p) for p in unit):
                     raise OSError("it lies behind a link")
-                outside = _digest(out)
-                if outside not in (was, now):
+                outside = [_digest(p) for p in unit]
+                if outside != now and not _unchanged(unit, was):
                     lost = True  # it may be the new name of a file the program renamed
                     kept.append(str(out))
                     continue
                 if outside != now:
                     out.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(f, out)
-                    changed.append(str(out))
+                    if _is_database(f) or _is_database(out):
+                        _swap(unit, mine)
+                    else:
+                        shutil.copy2(f, out)
+                    changed += [str(p) for p, a, b in zip(unit, outside, now, strict=True) if a != b]
                 if renamed:
                     os.rename(out.with_name(os.path.basename(name)), out)
                     changed += [] if str(out) in changed else [str(out)]
-                _mirror_sidecars(f, out, changed)
             except OSError as err:
                 lost = True
                 notes.append(f"{out} could not be written back ({err.strerror or err}), so the program's version is lost")
@@ -251,10 +350,10 @@ def _copy_back(entries: list[dict], kept: list[str] | None = None, notes: list[s
                 changed.append(str(out))
             except OSError as err:
                 notes.append(f"the new folder {out} could not be made ({err.strerror or err})")
-        for name, was in before.items():
+        for name in before:
             main = next((name.removesuffix(x) for x in (*CARRIED_SIDECARS, "-shm") if name.endswith(x)), None)
-            if not os.path.lexists(name) and not (main and os.path.isfile(main)):
-                gone.append((Path(e["src"] + name[len(e["dest"]):]), was, src))
+            if not os.path.lexists(name) and not (main and (main in before or os.path.isfile(main))):
+                gone.append((name, e))
     if not gone and not any(e["dirs"] for e in copies):
         return changed
     if gone and (stopped or lost):
@@ -263,17 +362,26 @@ def _copy_back(entries: list[dict], kept: list[str] | None = None, notes: list[s
         return changed
     # a file moved to a place that is thrown away must not take the original with it
     loose = {_digest(f) for f in _files(Path(box), dests)[0] if f.stat().st_size} if gone and box not in (None, *dests) else ()
-    for out, was, src in gone:
+    for name, e in gone:
+        src, out = Path(e["src"]), Path(e["src"] + name[len(e["dest"]):])
         try:
-            if _through_link(src, out) or (now := _digest(out)) is None:
+            unit, before = _unit(out), e["before"]
+            was = [before.get(str(p)) for p in _unit(name)]
+            if any(_through_link(src, p) for p in unit) or _digest(out) is None:
                 continue
-            if now != was:
+            if not _unchanged(unit, was):
                 kept.append(str(out))
-            elif was in loose:
+            elif was[0] in loose:
                 notes.append(f"{out} was moved outside the task's folders, where nothing is kept, so it was left in place")
             else:
-                out.unlink()
-                changed.append(str(out))
+                away = [Path(f"{out}{s}") for s in ("", *CARRIED_SIDECARS, "-shm") if (n := f"{name}{s}") in before
+                        and not os.path.lexists(n) and _digest(Path(f"{out}{s}")) == before[n]]
+                if _is_database(out):
+                    _swap(away, [None] * len(away))
+                else:
+                    for p in away:
+                        p.unlink()
+                changed += map(str, away)
         except OSError as err:
             notes.append(f"{out} could not be deleted ({err.strerror or err})")
     for e in copies:

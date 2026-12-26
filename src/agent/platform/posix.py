@@ -32,6 +32,8 @@ if "wall" in L:
 try:
     if "as" in L:
         resource.setrlimit(resource.RLIMIT_AS, (L["as"], L["as"]))
+        # glibc sets aside up to 128 MB of addresses per thread, and this limit counts them
+        os.environ.setdefault("MALLOC_ARENA_MAX", "2")
     resource.setrlimit(resource.RLIMIT_CPU, (L["cpu"], L["cpu"]))
     resource.setrlimit(resource.RLIMIT_FSIZE, (L["fsize"], L["fsize"]))
 except (ValueError, OSError) as e:
@@ -362,3 +364,14 @@ def swap_in(new: Path, old: Path) -> None:
         os.chown(new, was.st_uid, was.st_gid)
     os.chmod(new, was.st_mode & 0o7777)
     os.replace(new, old)
+
+
+def database_in_use(path: Path) -> bool:
+    import fcntl
+
+    with path.open("r+b") as fh:
+        try:
+            fcntl.lockf(fh, fcntl.LOCK_EX | fcntl.LOCK_NB, 512, 0x40000000)  # where SQLite puts its own locks
+        except (BlockingIOError, PermissionError):
+            return True
+    return False
