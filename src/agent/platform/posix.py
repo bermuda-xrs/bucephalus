@@ -362,3 +362,14 @@ def swap_in(new: Path, old: Path) -> None:
         os.chown(new, was.st_uid, was.st_gid)
     os.chmod(new, was.st_mode & 0o7777)
     os.replace(new, old)
+
+
+def database_in_use(path: Path) -> bool:
+    import fcntl
+
+    with path.open("r+b") as fh:
+        try:
+            fcntl.lockf(fh, fcntl.LOCK_EX | fcntl.LOCK_NB, 512, 0x40000000)  # where SQLite puts its own locks
+        except (BlockingIOError, PermissionError):
+            return True
+    return False

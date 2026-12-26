@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import msvcrt
+import os
 import threading
 from ctypes import wintypes
 from pathlib import Path
@@ -329,3 +330,13 @@ def swap_in(new: Path, old: Path) -> None:
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     if not k32.ReplaceFileW(ctypes.c_wchar_p(str(old)), ctypes.c_wchar_p(str(new)), None, 0, None, None):
         raise PermissionError(ctypes.get_last_error(), f"{old} could not be replaced")
+
+
+def database_in_use(path: Path) -> bool:
+    try:
+        os.rename(path, path)  # refused for a file that a program has open
+    except OSError as e:
+        if e.winerror == 32:
+            return True
+        raise
+    return False

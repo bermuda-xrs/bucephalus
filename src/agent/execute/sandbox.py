@@ -88,29 +88,8 @@ def _unchanged(unit: list[Path], was: list[str | None]) -> bool:
     return all(_digest(p) == w or (p != unit[0] and w is None and not _starts(p, *HOLDS_ROWS)) for p, w in zip(unit, was, strict=True))
 
 
-def _in_use(main: Path) -> bool:
-    if not main.exists():
-        return False
-    if os.name == "nt":
-        try:
-            os.rename(main, main)  # Windows refuses this for a file that a program has open
-        except OSError as e:
-            if e.winerror == 32:
-                return True
-            raise
-        return False
-    import fcntl
-
-    with main.open("r+b") as fh:
-        try:
-            fcntl.lockf(fh, fcntl.LOCK_EX | fcntl.LOCK_NB, 512, 0x40000000)  # where SQLite puts its own locks
-        except (BlockingIOError, PermissionError):
-            return True
-    return False
-
-
 def _swap(unit: list[Path], new: list[Path | None]) -> None:
-    if _in_use(unit[0]):
+    if unit[0].exists() and _platform.database_in_use(unit[0]):
         raise OSError(IN_USE)
     end = f".before-{secrets.token_hex(4)}"
     saved = {p: Path(f"{p}{end}") for p in unit if p.exists()}
