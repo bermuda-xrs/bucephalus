@@ -64,12 +64,15 @@ def cmd_rewind(ctx, args, console) -> int:
         console.print(str(e), style="red")
         return 1
     if args.undo:
-        console.print("files put back as they were before the last rewind")
+        console.print("files put back as they were before the last rewind"
+                      + ("; to get back what was there until now, run rewind --undo again" if out["undo"] else ""))
     else:
         console.print(f"rewound {args.task_id} to step {out['step']} ({out['what']}); "
                       f"paused, continue with: bucephalus run {args.task_id}")
     if out["kept"]:
-        console.print(f"left as they are, too big for a checkpoint: {', '.join(out['kept'])}", markup=False)
+        console.print(f"left as they are, because they could not be saved or replaced: {', '.join(out['kept'])}", markup=False)
+    if out["missing"]:
+        console.print(f"not brought back, because the checkpoint could not hold them: {', '.join(out['missing'])}", markup=False)
     return 0
 
 

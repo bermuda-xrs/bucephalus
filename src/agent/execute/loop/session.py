@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 
 from ...kernel.events import sha256_hex
 from ...kernel.integrity import IntegrityError
@@ -110,12 +109,14 @@ def _write_park_seed(ctx, task, entries: list[LedgerEntry]) -> None:
 def _checkpoint(ctx, task, step: int, entries: list[LedgerEntry]) -> None:
     if not ctx.config.mechanisms.shadow_checkpoints:
         return
-    from ..shadow import ShadowRepo, ShadowUnavailable
+    from ..rewind import save_files
+    from ..shadow import ShadowSlow, ShadowUnavailable
 
     try:
-        sha = ShadowRepo.for_task(ctx, task).checkpoint(f"{task.id} step {step}")
-    except (ShadowUnavailable, OSError, subprocess.TimeoutExpired) as e:
-        ctx.log.append(task.id, "checkpoint.skipped", {"step": step, "why": str(e)[:200]})
+        sha = save_files(ctx, task, f"step {step}")
+    except (ShadowUnavailable, OSError) as e:
+        ctx.log.append(task.id, "checkpoint.skipped",
+                       {"step": step, "why": str(e)[:200], **({"slow": True} if isinstance(e, ShadowSlow) else {})})
         return
     ctx.log.append(task.id, "checkpoint.shadow",
                    {"step": step, "sha": sha, **_seed_record(ctx, task, entries, "rewind_seed")})
