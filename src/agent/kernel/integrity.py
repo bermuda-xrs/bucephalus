@@ -196,14 +196,6 @@ def _gone(anchored: dict[str, str], removed: dict[str, str], task_id: str) -> di
                       "was checkpointed"}
 
 
-def _last_links(conn: sqlite3.Connection) -> dict[str, tuple[int, str]]:
-    # one question for all tasks. As bytes, like verify_from: one unreadable text would stop the whole reading
-    rows = conn.execute("SELECT t.id, e.seq, CAST(e.hash AS BLOB) FROM tasks t JOIN events e ON e.id = "
-                        "(SELECT id FROM events WHERE task_id = t.id ORDER BY seq DESC LIMIT 1) "
-                        "WHERE typeof(e.seq)='integer' AND typeof(e.hash)='text'").fetchall()
-    return {task_id: (seq, h.decode("latin-1")) for task_id, seq, h in rows}
-
-
 def verify_all(conn: sqlite3.Connection, log: EventLog, anchor: Anchor,
                memory=None, seen: dict | None = None) -> list[dict]:
     # seen holds the last link found good for each task; with it, only what came after is read
@@ -241,7 +233,7 @@ def verify_all(conn: sqlite3.Connection, log: EventLog, anchor: Anchor,
             findings.append({"task_id": f"schedule:{s['id']}", "severity": "critical",
                              "detail": f"schedule {s['id']} changed since it was created, so it will not fire; "
                                        "remove it and add it again if the change is yours"})
-    last = _last_links(conn) if seen else {}
+    last = log.last_links() if seen else {}
     for task_id in sorted(known):
         if (link := seen.get(task_id)) and last.get(task_id) == link and heads.get(task_id, link[1]) == link[1]:
             continue  # its last record is still the one found good, and the anchor names no other
