@@ -10,7 +10,6 @@ from .paths import replace_file, sync_root, user_config_dir
 
 MAX_LEN = 512
 GITHUB_APP_KEY = "BUCEPHALUS_GITHUB_APP_KEY"
-ANTHROPIC_KEY = "ANTHROPIC_API_KEY"
 
 
 class Refused(Exception):
@@ -65,14 +64,10 @@ def source(name: str) -> str | None:
     return "environment" if os.environ.get(name) else "console" if _read().get(name) else None
 
 
-def key_name(backend) -> str | None:
-    return backend.api_key_env or (ANTHROPIC_KEY if backend.kind == "anthropic" else None)
-
-
 def declared(cfg) -> dict[str, str]:
     users: dict[str, list[str]] = {}
     for n, b in cfg.backends.items():
-        if name := key_name(b):
+        if name := b.key_name:
             users.setdefault(name, []).append(f"backend {n}")
     return {cfg.channels.telegram.token_env: "the Telegram bot", **{k: ", ".join(v) for k, v in users.items()}}
 

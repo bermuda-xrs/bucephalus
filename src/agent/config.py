@@ -16,6 +16,7 @@ from .shown import clean
 SMALL_FILL_RATIO = 0.5
 PLAN_KINDS = frozenset({"claude_cli", "copilot", "grok_cli"})
 FREE_KINDS = frozenset({"ollama", "mock"})
+KEY_NAMES = {"anthropic": "ANTHROPIC_API_KEY"}  # the key that a kind reads when its backend names none
 MECHANISMS = ("compact_prompt", "evidence_pins", "stuck_patterns", "escape_check",
             "code_out_of_json", "progress_file", "evaluator_pass", "send_tool_list", "edit_first", "compute_first",
             "write_diff", "repeat_note", "calc_tool")
@@ -153,6 +154,10 @@ class BackendConfig(_Section):
     @property
     def billing(self) -> Literal["plan", "api"]:
         return "plan" if self.kind in PLAN_KINDS or self.auth == "siwc" else "api"
+
+    @property
+    def key_name(self) -> str | None:
+        return self.api_key_env or KEY_NAMES.get(self.kind)
 
     @property
     def bills_per_token(self) -> bool:

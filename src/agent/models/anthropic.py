@@ -6,7 +6,7 @@ import time
 from contextlib import contextmanager
 
 from .. import keystore
-from ..config import BackendConfig
+from ..config import KEY_NAMES, BackendConfig
 from ..cost import price
 from ..kernel.types import ModelResponse, TokenUsage
 from . import tiers
@@ -138,7 +138,7 @@ class AnthropicBackend(BackendBase):
     def client(self):
         if self._given:
             return self._client
-        key = keystore.get(keystore.key_name(self.cfg))
+        key = keystore.get(self.cfg.key_name)
         if self._client is None or key != self._key:  # a key can be saved or removed while the console runs
             client, self._source = self._connect(key)
             self._client, self._key = client, key
@@ -149,10 +149,10 @@ class AnthropicBackend(BackendBase):
             import anthropic
         except ImportError as e:  # pragma: no cover
             raise BackendError("pip install anthropic") from e
-        name = keystore.key_name(self.cfg)
+        name = self.cfg.key_name
         saved = f"from {name} in the environment or .env" if keystore.source(name) == "environment" else "from the Keys page"
         try:
-            if key and name != keystore.ANTHROPIC_KEY:
+            if key and self.cfg.api_key_env not in (None, KEY_NAMES[self.cfg.kind]):
                 client, source = anthropic.Anthropic(max_retries=0, api_key=key), saved
             else:
                 source, auth = _from_environment()
