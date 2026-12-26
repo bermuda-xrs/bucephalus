@@ -16,6 +16,7 @@ class _Busy(_thread._local):
     # while the hook looks at a path itself, its own listing of a folder is not checked: in this thread only, or another
     # one would go unchecked meanwhile, and nothing else, because code of the program can run in between (a callback of gc)
     on = False
+    uri = None  # the address of the database that the program opens at this moment with uri=True
     pair = None  # the one network event that the guard itself is about to raise, and for which socket
 
 
@@ -282,24 +283,22 @@ def _unpct(s):
     i = 0
     while i < len(s):
         h = s[i + 1:i + 3]
-        if s[i] == "%" and len(h) == 2:
-            try:
-                out.append(int(h, 16))
-                i += 3
-                continue
-            except ValueError:
-                pass
-        out.extend(s[i].encode("utf-8"))
+        if s[i] == "%" and len(h) == 2 and all(c in "0123456789abcdefABCDEF" for c in h):
+            out.append(int(h, 16))
+            i += 3
+            continue
+        out.extend(_os.fsencode(s[i]))
         i += 1
-    return out.decode("utf-8", "replace")
+    return _os.fsdecode(bytes(out).partition(bytes(1))[0])  # SQLite stops at a zero too
 
 
-def _sqlite_targets(db):
+def _sqlite_targets(db, uri):
     """Every file this database string can make SQLite open.
 
     SQLite opens files itself, in C, where no Python audit event sees them, so
     the string must be read the way SQLite reads it: as a URI when it starts
-    with file:, and as a plain name as well. `file:C:/x/agent.db?mode=ro` was
+    with file:, and as a plain name as well unless the call said that it is a
+    URI (on Windows the `:` of a plain name is a data stream). `file:C:/x/agent.db?mode=ro` was
     checked only as a plain name - a path under the work directory - and
     opened the project database.
     """
@@ -308,26 +307,33 @@ def _sqlite_targets(db):
         return []
     if s[:5].lower() != "file:":
         return [s]
+    plain = [] if uri and s[:5] == "file:" else [s]
     body = s[5:].partition("?")[0].partition("#")[0]
     # What the query asks for is left to SQLite: a database in memory has a
     # name too, and that name is in the work directory.
     if body in ("", ":memory:"):
-        return []
+        return plain
     if body.startswith("//"):
         body = "/" + body[2:].partition("/")[2]     # file://host/p -> /p
     body = _unpct(body)
-    if len(body) >= 3 and body[0] == "/" and body[2] == ":":
+    if not body:
+        return plain
+    if _STREAMS and len(body) >= 3 and body[0] == "/" and body[2] == ":":
         body = body[1:]                                # /C:/x -> C:/x
-    return [body, s]
+    return [body, *plain]
 
 
-def _check_sqlite(db):
+def _check_sqlite(db, uri=False):
     """A database is fenced by what SQLite will OPEN, for read or write. Agent
     code has no business with one outside its scope, and a database SQLite
     creates is a write the write-confinement below never sees."""
     if not (_DENY_SPAWN or _READ_FENCE):
         return
-    for t in _sqlite_targets(db):
+    try:
+        targets = _sqlite_targets(db, uri)
+    except UnicodeError:
+        raise PermissionError("sandbox: this address of a database cannot be read: %a" % (db,)) from None
+    for t in targets:
         _check_protected(t)
         _BUSY.on = True
         try:
@@ -344,7 +350,7 @@ def _check_sqlite(db):
 _SQLITE_ATTACH, _SQLITE_DENY, _SQLITE_OK = 24, 1, 0
 
 
-def _sqlite_auth(action, a1, a2, dbname, trigger):
+def _sqlite_auth(uri, action, a1):
     if action != _SQLITE_ATTACH:
         return _SQLITE_OK
     if a1 is None:
@@ -355,7 +361,7 @@ def _sqlite_auth(action, a1, a2, dbname, trigger):
         _touch("attach", "<target unknown when authorized>", True, raw=True)
         return _SQLITE_DENY
     try:
-        _check_sqlite(a1)
+        _check_sqlite(a1, uri)
     except PermissionError:
         _touch("attach", a1, True, raw=True)
         return _SQLITE_DENY
@@ -479,10 +485,11 @@ def _audit(event, args):
                               "(%s): it would run outside this hook" % (event,))
     if event == "sqlite3.connect":
         p = args[0] if args else ""
+        uri, _BUSY.uri = _BUSY.uri, None
         try:
             if not isinstance(p, (str, bytes)):
                 raise PermissionError("sandbox: a database is named by its path")
-            _check_sqlite(p)
+            _check_sqlite(p, uri is not None and p == uri)
         except PermissionError:
             _touch("sqlite", p, True, raw=True)
             raise
@@ -615,15 +622,28 @@ def _audit(event, args):
 if _DENY_SPAWN or _READ_FENCE:
     import sqlite3 as _sq
     _SQ_CONNECT = _sq.connect
+    _INERT = (str, bytes, int, float, bool, type(None))
+    _SQ_CONNECTION = _sq.Connection
 
     def _fenced_connect(*a, **k):
         if a:
             a = (_plain(a[0]), *a[1:])
         elif "database" in k:
             k["database"] = _plain(k["database"])
-        c = _SQ_CONNECT(*a, **k)
+        uri = bool(a[7] if len(a) > 7 else k.get("uri"))
+        if len(a) > 7:
+            a = (*a[:7], uri, *a[8:])
+        elif "uri" in k:
+            k["uri"] = uri
+        # an own class, or a value that runs code when it is read, can open the same text once more as a plain name
+        uri = uri and all(type(x) in _INERT or x is _SQ_CONNECTION for x in (*a, *k.values()))
+        _BUSY.uri = (a[0] if a else k.get("database")) if uri else None
         try:
-            c.set_authorizer(_sqlite_auth)
+            c = _SQ_CONNECT(*a, **k)
+        finally:
+            _BUSY.uri = None
+        try:
+            c.set_authorizer(lambda action, a1, *_: _sqlite_auth(uri, action, a1))
         except Exception:
             c.close()
             raise PermissionError("sandbox: could not fence this database "

@@ -208,18 +208,15 @@ def test_a_locked_file_does_not_stop_the_run(work, copy_mode, scope):  # noqa: F
 
 @pytest.fixture
 def unreadable(monkeypatch):
-    real = sb.shutil.copy2
+    real = sb._copy_in
 
     def go(path):
-        def copy2(a, b, **k):
+        def copy_in(a, b):
             if Path(a) == path:
                 Path(b).write_text("al", encoding="utf-8")
                 raise PermissionError(13, "in use by another program")
-            return real(a, b, **k)
-        monkeypatch.setattr(sb.shutil, "copy2", copy2)
-        monkeypatch.setitem(sb.shutil.copytree.__kwdefaults__ or {}, "copy_function", copy2)
-        monkeypatch.setattr(sb.shutil.copytree, "__defaults__",
-                            tuple(copy2 if d is real else d for d in sb.shutil.copytree.__defaults__))
+            return real(a, b)
+        monkeypatch.setattr(sb, "_copy_in", copy_in)
     return go
 
 
