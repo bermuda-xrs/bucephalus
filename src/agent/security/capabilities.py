@@ -331,8 +331,10 @@ def _protected_at(p: Path, state: tuple[Path, ...]) -> bool:
         return True
     if p.name.lower() in PROTECTED_FILES:
         return True
-    for q, (paths, above) in zip((p, type(p)(str(p).casefold())), _fences(tuple(state), tuple(map(str, state)))):
-        if q in above or any(x in paths for x in q.parents):
+    for q, (paths, above, depths) in zip((p, type(p)(str(p).casefold())), _fences(tuple(state), tuple(map(str, state)))):
+        n = len(q.parts)
+        # only the parents as deep as a protected path: all the parents of a very deep path take minutes
+        if q in above or any(q.parents[n - 1 - d] in paths for d in depths if d < n and (d or not q.anchor)):
             return True
     return False
 
@@ -340,9 +342,10 @@ def _protected_at(p: Path, state: tuple[Path, ...]) -> bool:
 # once as written and once without case, each with the folders above it. The spelling is part of the key because two paths
 # that differ only in case are equal on Windows, and their folded forms need not be
 @functools.lru_cache(maxsize=32)
-def _fences(state: tuple[Path, ...], _spelled: tuple[str, ...]) -> tuple[tuple[frozenset, frozenset], ...]:
+def _fences(state: tuple[Path, ...], _spelled: tuple[str, ...]) -> tuple[tuple[frozenset, frozenset, frozenset], ...]:
     folded = [type(s)(str(s).casefold()) for s in state]
-    return tuple((frozenset(x), frozenset(q for s in x for q in (s, *s.parents))) for x in (state, folded))
+    return tuple((frozenset(x), frozenset(q for s in x for q in (s, *s.parents)), frozenset(len(s.parts) for s in x))
+                 for x in (state, folded))
 
 
 _ANCHOR = re.compile(r"[0-9]{1,6}:[0-9a-f]{2}")
