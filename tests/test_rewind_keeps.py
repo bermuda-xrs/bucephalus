@@ -12,6 +12,7 @@ from agent.execute.diffview import task_diffs
 from agent.execute.loop import run_task
 from agent.execute.rewind import RewindError, list_checkpoints, rewind, undo
 from agent.execute.shadow import ShadowRepo, ShadowUnavailable
+from agent.kernel.asks import decide
 
 pytestmark = pytest.mark.skipif(not shadow.git_available(), reason="git is not installed")
 
@@ -504,3 +505,22 @@ def test_a_stored_context_that_was_changed_is_refused(run, which):
     ctx.backends["cloud"].queue(FINAL)
     with pytest.raises(IntegrityError):
         run_task(ctx, task.id)
+
+
+@pytest.mark.parametrize("edited", [True, False])
+def test_an_edit_made_while_a_task_waits_is_saved_before_the_approved_action_runs(on, task, workspace, edited):
+    on.config.autonomy.approve_scoped_writes = on.config.autonomy.auto_review = False
+    (workspace / "a.txt").write_text("before", encoding="utf-8")
+    on.backends["cloud"].queue(_write("from the model"), FINAL)
+    assert run_task(on, task.id).status == "paused"
+    asked = len(list_checkpoints(on, task.id))
+    if edited:
+        (workspace / "a.txt").write_text("mine", encoding="utf-8")
+    approval = on.conn.execute("SELECT id FROM approvals WHERE task_id=?", (task.id,)).fetchone()[0]
+    decide(on.conn, approval, True, "owner")
+    run_task(on, task.id)
+    assert _read(workspace) == {"a.txt": "from the model"}
+    cps = list_checkpoints(on, task.id)
+    assert len(cps) == asked + edited, "a second checkpoint only where there is something new to save"
+    rewind(on, task.id, event=cps[-1]["event"], what="code")
+    assert _read(workspace) == {"a.txt": "mine" if edited else "before"}

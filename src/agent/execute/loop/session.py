@@ -137,14 +137,17 @@ def _write_park_seed(ctx, task, entries: list[LedgerEntry]) -> None:
     ctx.log.append(task.id, "task.park_seed", _seed_record(ctx, task, entries))
 
 
-def _checkpoint(ctx, task, step: int, entries: list[LedgerEntry]) -> None:
+def _checkpoint(ctx, task, step: int, entries: list[LedgerEntry], only_if_changed: bool = False) -> None:
     if not ctx.config.mechanisms.shadow_checkpoints:
         return
     from ..rewind import save_files
-    from ..shadow import ShadowSlow, ShadowUnavailable
+    from ..shadow import ShadowRepo, ShadowSlow, ShadowUnavailable
 
     try:
+        last = ctx.log.last(task.id, "checkpoint.shadow") if only_if_changed else None
         sha = save_files(ctx, task, f"step {step}")
+        if last and (was := last["payload"].get("sha")) and sha and not ShadowRepo.for_task(ctx, task).changed(was, sha):
+            return
     except (ShadowUnavailable, OSError) as e:
         ctx.log.append(task.id, "checkpoint.skipped",
                        {"step": step, "why": str(e)[:200], **({"slow": True} if isinstance(e, ShadowSlow) else {})})

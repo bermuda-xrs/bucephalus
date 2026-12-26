@@ -51,7 +51,7 @@ def _refused_before(ctx, task) -> list[LedgerEntry]:
     return out
 
 
-def _release_decided(ctx, task) -> list[LedgerEntry]:
+def _release_decided(ctx, task, save) -> list[LedgerEntry]:
     out = _refused_before(ctx, task)
     for a in answers(ctx.conn, task.id):
         entry = None
@@ -70,6 +70,8 @@ def _release_decided(ctx, task) -> list[LedgerEntry]:
         elif not a.approved:
             entry, outcome = _refused(ctx, a.question, a.args), "denied"
         else:
+            if (tool := ctx.tools.get(a.question)) and tool.side_effecting:
+                save(a.step)
             entry, outcome = _perform_approved(ctx, task, a)
         if consume(ctx.conn, a, outcome) and entry is not None:
             out.append(entry)

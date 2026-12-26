@@ -141,7 +141,7 @@ def _work(ctx, task, retry: retries.Retry | None) -> TaskResult:
         entries.extend(_restore_park_seed(ctx, task, entries))
         if retry is not None:
             entries.extend(retries.entries(ctx, task, retry))
-        entries.extend(_release_decided(ctx, task))
+        entries.extend(_release_decided(ctx, task, lambda step: _checkpoint(ctx, task, step, entries, only_if_changed=True)))
 
         for step in range(ctx.config.limits.max_steps):
             entries.extend(take_messages(ctx, task, step))

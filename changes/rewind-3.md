@@ -17,3 +17,4 @@
 - The conversation stored with each checkpoint holds only what is new since the one before. Everything that older versions stored
   still loads. An older version can open a task made by this one and rewind its files, but after a rewind of the conversation it
   shows the model only the newest part.
+- What you change while a task waits for your approval is saved before the approved action runs.
