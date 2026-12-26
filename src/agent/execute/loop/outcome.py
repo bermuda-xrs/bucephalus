@@ -78,10 +78,13 @@ def git_commit(ctx, task) -> str | None:
 def _keep_final_state(ctx, task) -> None:
     if not ctx.config.mechanisms.shadow_checkpoints:
         return
-    from ..shadow import ShadowRepo
+    from ..rewind import save_files
 
+    # a step that can change a file asks for a checkpoint first: without one there is no earlier state to compare with
+    if not ctx.log.has(task.id, "checkpoint.shadow"):
+        return
     try:
-        sha = ShadowRepo.for_task(ctx, task).checkpoint(f"{task.id} final")
+        sha = save_files(ctx, task, "final")
     except Exception as e:  # noqa: BLE001 - a lost checkpoint must not leave the task running
         ctx.log.append(task.id, "checkpoint.skipped", {"step": None, "why": str(e)[:200]})
         return

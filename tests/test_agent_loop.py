@@ -532,11 +532,13 @@ def test_the_conversation_is_shown_once_however_often_a_task_resumes(ctx, script
 def test_a_last_save_that_fails_still_ends_the_task(ctx, task, scripted, monkeypatch, step, error):
     if step == "checkpoint":
         ctx.config.mechanisms.shadow_checkpoints = True
-        monkeypatch.setattr("agent.execute.shadow.ShadowRepo.checkpoint", _raises(error))
+        ctx.config.autonomy.approve_scoped_writes = True
+        monkeypatch.setattr("agent.execute.shadow.ShadowRepo.checkpoint",
+                            lambda self, label: _raises(error)() if label.endswith("final") else None)
     else:
         ctx.config.git_mode = True
         monkeypatch.setattr("agent.gitmode.commit_scope", _raises(error))
-    scripted("cloud", FINAL)
+    scripted("cloud", _act("write_file", path="work/a.txt", content="a"), FINAL)
     r = run_task(ctx, task.id)
     assert r.status == "done" and _status(ctx, task) == TaskStatus.DONE
     assert ctx.log.has(task.id, "checkpoint.skipped" if step == "checkpoint" else "git.skipped")
