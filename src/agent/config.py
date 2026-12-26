@@ -222,12 +222,21 @@ class Limits(_Section):
     context_fill_ratio: float = 0.28
     default_task_budget_usd: float = 0.50
     default_task_budget_seconds: int = 600
+    channel_task_budget_usd: float = Field(0.50, ge=0)
+    channel_task_budget_seconds: int = Field(600, ge=1)
     max_steps: int = 24
     delegation_min_isolated_tokens: int = 1000
     max_parallel_tools: int = 4
     board_lease_seconds: int = 900
     board_workers: int = 1
     max_retries: int = Field(3, ge=0)
+
+    @model_validator(mode="after")
+    def _free_stays_free(self):
+        # a config written before this setting, whose budget of 0 allows only free models, must not start to pay
+        if self.default_task_budget_usd == 0 and "channel_task_budget_usd" not in self.model_fields_set:
+            self.channel_task_budget_usd = 0.0
+        return self
 
 
 class GateConfig(_Section):
