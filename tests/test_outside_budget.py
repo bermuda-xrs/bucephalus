@@ -100,8 +100,10 @@ def test_an_answer_may_not_cost_more_than_the_money_left(ctx, workspace):
     assert said == cap and 4096 < cap < 0.2 / 20e-6, "the cap is told to the call and to the backend, which takes the larger one"
 
 
-def test_the_cap_shrinks_with_what_is_spent_but_never_to_a_tiny_answer(ctx, workspace):
-    t, seen = asked_for(ctx, GITHUB, 0.16, answers=6)
+@pytest.mark.parametrize("origin", [GITHUB, TELEGRAM])
+def test_the_cap_shrinks_with_what_is_spent_but_never_to_a_tiny_answer(ctx, workspace, origin):
+    ctx.config.git_mode = origin == GITHUB  # a GitHub task does not start without it
+    t, seen = asked_for(ctx, origin, 0.16, answers=6)
     caps = [c for _, c in seen]
     assert caps == sorted(caps, reverse=True) and caps[-1] < caps[0] and min(caps) >= 4096 and spent_usd(ctx.conn, t.id) < 0.16 + 4096 * 20e-6
 
