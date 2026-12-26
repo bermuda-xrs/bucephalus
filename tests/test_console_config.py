@@ -115,7 +115,8 @@ def test_a_proposal_is_used_once(api):
     assert apply(api, p).status_code == 404
 
 
-@pytest.mark.parametrize("path,new,why", [("limits.max_steps", 500, "10"), ("limits.default_task_budget_usd", 50.0, "10")])
+@pytest.mark.parametrize("path,new,why", [("limits.max_steps", 500, "10"), ("limits.default_task_budget_usd", 50.0, "10"),
+                                          ("limits.channel_task_budget_usd", 50.0, "10")])
 def test_raising_a_limit_tenfold_is_flagged_and_needs_its_own_ack(api, cfg_file, path, new, why):
     p = propose(api, **{path: new}).json()
     assert [f["path"] for f in p["loosens"]] == [path] and why in p["loosens"][0]["why"]

@@ -12,6 +12,7 @@ from ...kernel.tasks import SUPERSEDED, charge, set_status, superseded
 from ...kernel.types import TaskStatus
 from ...ledger.artifacts import write_artifact
 from ...assure.verifiers import inspects
+from ...security.origin import GITHUB
 
 
 class TaskPaused(Exception):
@@ -47,6 +48,10 @@ def not_started(ctx, task) -> TaskResult | None:
         return TaskResult(task.id, "already_done", reason=(
             "This task is finished, so it was not started again. To go on, send a new request in the same conversation, "
             f'or correct it with: bucephalus steer {task.id} "what to change"'))
+    if ctx.task_origin(task.id) == GITHUB and not ctx.config.git_mode:
+        from ...github.intake import NEEDS_GIT_MODE
+
+        return TaskResult(task.id, "refused", reason=NEEDS_GIT_MODE)
     if task.status != TaskStatus.PAUSED or answers(ctx.conn, task.id):
         return None
     # the harness's own questions (a plan limit) may be left open: starting again is how the user says "wait for the reset"

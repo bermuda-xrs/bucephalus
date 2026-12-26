@@ -3,13 +3,13 @@
 - `bucephalus github poll` and `bucephalus github run` refuse to start while `git_mode` is off, and say how to turn it on.
   Before, such a task ran, was paid for, changed your own checkout, and nothing was pushed. An event that arrives by
   webhook meanwhile starts no task: it is kept, you are told once, and it is handled when git mode is on. `bucephalus
-  run` refuses a GitHub task in the same way. `git_mode` stays off by default. `config.yaml`, the README and
+  run`, the console and the terminal UI refuse a GitHub task in the same way. `git_mode` stays off by default. `config.yaml`, the README and
   `docs/GITHUB_APP.md` now explain it, and the guide says that the `gh` program is needed.
 - When a GitHub task ends without a push, you get one notification that says why: no budget or steps left, stuck,
   failed, a refused push, or no file changed. A task that changed no file no longer opens an empty pull request.
 - Each task from GitHub or Telegram has its own budget: `limits.channel_task_budget_usd` (default 0.50) and
   `limits.channel_task_budget_seconds` (default 600), in place of a fifth of the usual one. Nothing in a message or an
-  issue can raise it. A config whose `default_task_budget_usd` is 0 keeps 0 here too, until you set the new one. Tasks
+  issue can raise it, and you can change it on the Config page. A config whose `default_task_budget_usd` is 0 keeps 0 here too, until you set the new one. Tasks
   from the plain webhook and schedules keep their rule.
 - In a task from GitHub, Telegram or a webhook, one answer of the model can no longer go far past the budget: its length
   is limited to the money left, but never below 4096 tokens. This holds where the price of the model is known. Your own

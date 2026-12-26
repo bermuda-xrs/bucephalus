@@ -167,3 +167,21 @@ def test_what_gh_says_is_shown_when_it_gives_no_answer(gh_ctx, tmp_path):
     runner.Poller(gh_ctx, ghclient.Gh(exe=(sys.executable, str(fake)))).once()
     [said] = told(gh_ctx)
     assert "gh auth login" in said
+
+
+def test_without_git_mode_a_github_task_does_not_run_from_the_console_either(gh_ctx):
+    from fastapi.testclient import TestClient
+
+    from agent.control.server import create_app
+    from agent.kernel.tasks import create_task
+    from agent.kernel.types import Budget, TaskContract
+
+    ctx = gh_ctx
+    ctx.config.git_mode = False
+    t = create_task(ctx.conn, ctx.log, TaskContract(goal="g", artifact_scope=["work"]), Budget(usd=1, seconds=60), origin="github")
+    app = create_app(ctx)
+    api = TestClient(app, base_url="http://127.0.0.1", headers={"Authorization": "Bearer " + app.state.token})
+    r = api.post(f"/tasks/{t.id}/run?background=false")
+    assert r.status_code == 409 and "git_mode: true" in r.json()["detail"], r.text
+    assert loop.run_task(ctx, t.id).status == "refused"
+    assert ctx.backends["cloud"].calls == []
