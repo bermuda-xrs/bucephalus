@@ -3,6 +3,7 @@ from __future__ import annotations
 import collections
 import json
 import logging
+import re
 import threading
 import time
 import urllib.error
@@ -16,9 +17,9 @@ from ..kernel.asks import answers, owner, to_resume
 from ..kernel.db import chain_lock, transaction
 from ..kernel.events import NOT_A_PART, EventLog, sha256_hex
 from ..kernel.tasks import create_task, load_task, set_status
-from ..kernel.types import Budget, TaskContract, TaskStatus
+from ..kernel.types import TaskContract, TaskStatus
 from ..runlock import RunLockBusy
-from ..security.origin import GITHUB, TELEGRAM, clamp_budget
+from ..security.origin import GITHUB, TELEGRAM, channel_budget
 from ..shown import cut
 
 log = logging.getLogger("agent.telegram")
@@ -37,6 +38,15 @@ QUIET_S = 5 * 86400.0
 REFUSED = f"{TELEGRAM}:refused"
 
 OWED = f"{TELEGRAM}:owed"
+
+LOOK_S = 1.0
+
+# the console and the terminal run a task themselves after its approval; the bot takes only what they leave
+ELSEWHERE_S = 5.0
+
+HELP = re.compile(r"/(start|help)(@\w+)?(\s|$)", re.I)
+HELP_TEXT = ("Write a task as a message. I work on it and send the answer here. If I need your approval, I ask here with buttons.\n"
+             "Each task may use ${usd:.2f} and {seconds} seconds, and only the files in: {scope}")
 
 
 class Transport(Protocol):
@@ -95,6 +105,16 @@ class TransportError(RuntimeError):
     pass
 
 
+def _described(e: BaseException | None) -> str:
+    if not isinstance(e, urllib.error.HTTPError):
+        return ""
+    try:
+        said = json.loads(e.read())["description"]
+    except Exception:  # noqa: BLE001 - the reason alone must do
+        return ""
+    return f" ({said[:300]})" if isinstance(said, str) and said else ""
+
+
 class Quiet:
     def __init__(self, inner: Transport, token: str):
         self._inner, self._token = inner, token
@@ -106,7 +126,7 @@ class Quiet:
             try:
                 return call(*args, **kwargs)
             except TransportError as e:
-                why = str(e).replace(self._token, "[token]")
+                why = (str(e) + _described(e.__context__)).replace(self._token, "[token]")
             except Exception as e:  # noqa: BLE001 - its text can hold the address, and the address holds the token
                 why = f"{name} failed: {type(e).__name__}"
             raise TransportError(why)
@@ -202,6 +222,20 @@ def recent_drops(conn, limit: int = 50) -> list[dict]:
             for r in rows]
 
 
+def _shown(answer) -> str:
+    value = answer
+    if isinstance(answer, str):
+        try:
+            value = json.loads(answer)
+        except ValueError:
+            return answer
+        if not isinstance(value, (dict, list)):
+            return answer
+    if isinstance(value, dict) and set(value) == {"answer"}:
+        value = value["answer"]
+    return value if isinstance(value, str) else json.dumps(value, indent=2, ensure_ascii=False)
+
+
 def _why(e: Exception) -> str:
     return str(e) or type(e).__name__
 
@@ -228,6 +262,9 @@ class TelegramBot:
         self.queued = False
         self._resume: collections.deque = collections.deque()
         self._later: dict[str, float] = {}
+        self._taken: set[str] = set()
+        self._unsendable: set[str] = set()
+        self._look_at = 0.0
         self._unsent: collections.deque = collections.deque()
         self._album = None
         self._stop = threading.Event()
@@ -316,6 +353,7 @@ class TelegramBot:
     def _tell_result(self, task_id: str, text: str) -> None:
         chat = self._chat(task_id)
         if chat is not None and not self._send(chat, text, task_id):
+            self._unsendable.add(task_id)
             return
         self.ctx.conn.execute("DELETE FROM webhook_deliveries WHERE hook=? AND delivery_id=? AND EXISTS "
                               "(SELECT 1 FROM tasks WHERE id=? AND status IN ('done', 'failed', 'halted'))",
@@ -335,7 +373,7 @@ class TelegramBot:
             "ORDER BY created_at DESC, rowid DESC LIMIT 1", (task_id,)).fetchone()
         last = self.ctx.log.last(task_id, "task.status_changed")
         status = last and last["payload"].get("reason") or load_task(self.ctx.conn, task_id).status.value
-        self._tell_result(task_id, f"{task_id} {status}\n\n{note}{row[0] if row else ''}")
+        self._tell_result(task_id, f"{task_id} {status}\n\n{note}{_shown(row[0]) if row else ''}")
 
     def _due(self, task_id: str) -> bool:
         # asked under the run lock: another program may have ended the task since it was listed
@@ -372,6 +410,11 @@ class TelegramBot:
                                  "caption of a file")
             return {"action": "ignored", "why": f"no text, only a {unread}" if unread else "empty message"}
 
+        if HELP.match(text.strip()):
+            budget = channel_budget(self.ctx.config.limits)
+            self._send(chat, HELP_TEXT.format(usd=budget.usd, seconds=budget.seconds, scope=", ".join(self.cfg.artifact_scope)))
+            return {"action": "helped"}
+
         if len(self._waiting()) >= self.cfg.max_queue:
             self._send(chat, f"the queue is full ({self.cfg.max_queue} waiting); try again later")
             return {"action": "refused", "why": "queue full"}
@@ -381,12 +424,7 @@ class TelegramBot:
             success_criterion="always_pass",
             artifact_scope=list(self.cfg.artifact_scope),
         )
-        limits = self.ctx.config.limits
-        budget = clamp_budget(
-            Budget(usd=limits.default_task_budget_usd,
-                   seconds=limits.default_task_budget_seconds),
-            limits, TELEGRAM,
-        )
+        budget = channel_budget(self.ctx.config.limits)
         # in one step: the worker can take a task the moment it is there, and needs its chat for the answer
         with chain_lock(), transaction(self.ctx.conn) as w:
             log = EventLog(w)
@@ -425,7 +463,7 @@ class TelegramBot:
             self._ask(task_id, result.approval_id)
             return {"action": "parked", "approval_id": result.approval_id}
         why = result.reason if result.status in ("already_done", "retry_limit") else ""
-        self._tell_result(task_id, f"{task_id} {result.status}\n\n{result.answer or why}")
+        self._tell_result(task_id, f"{task_id} {result.status}\n\n{_shown(result.answer) if result.answer else why}")
         return {"action": "finished", "status": result.status}
 
     def _again(self, task_id: str, why: str) -> bool:
@@ -497,6 +535,8 @@ class TelegramBot:
                 self._reply(cb_id, "not this chat's decision")
                 return {"action": "refused", "why": "approval not routed to this chat"}
 
+        if self.queued:
+            self._taken.add(approval_id)  # before it is decided, or the worker could take it up a second time
         try:
             out = self.ctx.resolve_approval(approval_id, decision == "approve", by=f"telegram {sender}")
         except KeyError:
@@ -505,6 +545,7 @@ class TelegramBot:
 
         task_id = out["task_id"]
         if out.get("already_decided"):
+            self._taken.discard(approval_id)
             self.ctx.log.append(task_id, "channel.refused",
                                 {"approval_id": approval_id, "sender": str(sender),
                                  "why": "already decided",
@@ -556,8 +597,20 @@ class TelegramBot:
             asked.append(a["id"])
         return asked
 
-    def resume_decided(self) -> None:
-        self._resume.extend(to_resume(self.ctx.conn, TELEGRAM))
+    def resume_decided(self, after_s: float = 0.0) -> None:
+        rows = self.ctx.conn.execute(
+            "SELECT a.id, a.task_id FROM approvals a JOIN tasks t ON t.id=a.task_id WHERE t.origin=? AND a.consumed_at IS NULL "
+            "AND a.status IN ('approved', 'denied') AND a.decided_at<=?", (TELEGRAM, time.time() - after_s)).fetchall()
+        fresh = {aid: self._owner(tid) for aid, tid in rows if aid not in self._taken}
+        for task_id in to_resume(self.ctx.conn, TELEGRAM) if fresh else ():
+            if ids := {aid for aid, tid in fresh.items() if tid == task_id}:
+                self._taken |= ids
+                self._resume.append(task_id)
+
+    def _look(self) -> None:
+        self._look_at = time.monotonic() + LOOK_S
+        self.resume_decided(ELSEWHERE_S)
+        self._unsent.extend(t for t in self._owed() if t not in self._unsendable and t not in self._unsent)
 
     def _next(self) -> str | None:
         now = time.monotonic()
@@ -570,6 +623,8 @@ class TelegramBot:
         return next((t for t in self._waiting() if t not in self._later), None)
 
     def drain_once(self) -> str | None:
+        if self.queued and time.monotonic() >= self._look_at:
+            self._look()
         if self._unsent:
             self._tell_owed(task_id := self._unsent.popleft())
             return task_id
