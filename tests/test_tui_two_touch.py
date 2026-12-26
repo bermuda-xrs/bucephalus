@@ -26,14 +26,18 @@ async def _until(pilot, cond, seconds=20.0):
     return False
 
 
+def _has_a_plan(ctx, app):
+    # the keys do nothing until the app itself has loaded the plan, a moment after the log has it
+    return app.plan is not None and "plan.drafted" in _events(ctx, app.task_id)
+
+
 def test_submitting_drafts_a_plan_and_runs_nothing_until_it_is_signed(ctx, workspace):
     async def go():
         app = BucephalusTUI(ctx)
         async with app.run_test(size=(140, 44)) as pilot:
             app.query_one("#goal").value = "summarise work/notes.md"
             await pilot.press("enter")
-            assert await _until(pilot, lambda: app.task_id is not None
-                                and "plan.drafted" in _events(ctx, app.task_id)), \
+            assert await _until(pilot, lambda: _has_a_plan(ctx, app)), \
                 "submitting did not draft a plan"
             tid = app.task_id
             await pilot.pause(1.0)
@@ -53,8 +57,7 @@ def test_sending_a_plan_back_records_why_and_runs_nothing(ctx, workspace):
         async with app.run_test(size=(140, 44)) as pilot:
             app.query_one("#goal").value = "count the files"
             await pilot.press("enter")
-            assert await _until(pilot, lambda: app.task_id is not None
-                                and "plan.drafted" in _events(ctx, app.task_id))
+            assert await _until(pilot, lambda: _has_a_plan(ctx, app))
             tid = app.task_id
             await pilot.press("b")
             app.query_one("#goal").value = "use a table"
@@ -131,8 +134,7 @@ def test_closing_the_tui_mid_task_pauses_it_and_waits_for_its_thread(ctx, worksp
         async with app.run_test(size=(140, 44)) as pilot:
             app.query_one("#goal").value = "summarise work/notes.md"
             await pilot.press("enter")
-            assert await _until(pilot, lambda: app.task_id is not None
-                                and "plan.drafted" in _events(ctx, app.task_id))
+            assert await _until(pilot, lambda: _has_a_plan(ctx, app))
             await pilot.press("s")
             assert await _until(pilot, lambda: _status(ctx, app.task_id) == "running", 10)
         return app.task_id
