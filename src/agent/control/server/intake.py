@@ -9,6 +9,8 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from ...kernel.integrity import IntegrityError
+from ...models.base import BackendError
+from .shared import model_trouble
 
 SURROGATE = re.compile(rb"\\u[dD][89a-fA-F]")
 NOT_TEXT = "The request holds text that is not valid Unicode, so nothing was done. Send it again without the broken characters."
@@ -50,7 +52,12 @@ async def _say_it_is_damaged(request, e: IntegrityError) -> JSONResponse:
     return JSONResponse({"detail": str(e)}, status_code=409)
 
 
+async def _say_what_the_model_said(request, e: BackendError) -> JSONResponse:
+    return JSONResponse({"detail": model_trouble(e)}, status_code=502)
+
+
 def install(app: FastAPI) -> None:
     app.router.route_class = CheckedRoute
     app.add_exception_handler(RequestValidationError, _say_what_is_wrong)
     app.add_exception_handler(IntegrityError, _say_it_is_damaged)
+    app.add_exception_handler(BackendError, _say_what_the_model_said)

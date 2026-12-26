@@ -6,7 +6,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, FiniteFloat
 
 from ...kernel.events import canonical, sha256_hex
-from .shared import _runs, _runs_lock, find_preset
+from .shared import _runs, _runs_lock, find_preset, with_reason
 
 
 
@@ -115,9 +115,10 @@ def register(app: FastAPI, ctx) -> None:
         from .. import conversations as conv
 
         try:
-            return conv.thread(ctx, cid)
+            th = conv.thread(ctx, cid)
         except KeyError:
             raise HTTPException(404, "no such conversation") from None
+        return {**th, "items": [with_reason(ctx, i["task_id"], i) for i in th["items"]]}
 
     @app.get("/conversations/{cid}/export")
     def export_conversation(cid: str, format: str = "md"):

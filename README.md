@@ -40,6 +40,10 @@ RAM, CPU inference. No API key, no network.
 export ANTHROPIC_API_KEY=sk-...
 ```
 
+or save `ANTHROPIC_API_KEY` on the console's *Keys* page. The first of these that exists is used: the environment
+variable (`.env` beside the config counts as one), an Anthropic sign-in on this computer, the saved key. A backend with
+its own `api_key_env` uses the key of that name first. A key that you save or remove is used from the next call on.
+
 **The cloud adapter is UNVERIFIED.** It is written and unit-tested and has
 never made a live call. Do not describe it as working until it has. There is
 no subscription login and none is planned; it is an API key or nothing.
@@ -224,7 +228,7 @@ rail (Workspace, Settings, System) and in the palette (Ctrl+K).
   - *Reviewer policy* shows `policy.md`. *MCP* lists the servers in your config and can test one by listing its tools.
   - *Keys* sets or clears the Telegram token and each backend's API key. It is write only: nothing is ever shown back.
     The file is private to your config folder, refused inside a synced folder, left out of backups, and protected from
-    the agent. An environment variable of the same name wins.
+    the agent. An environment variable of the same name wins; for Claude, an Anthropic sign-in on this computer does too.
   - *Config* edits a closed set (limits, budgets, `long_files`, each backend's model). You review a diff, type
     `apply config`, and tick any loosening (a limit raised tenfold; reviewer and executor the same model). The file is
     backed up first, comments are not kept, and the change takes effect at the next start. Anything that widens what the
