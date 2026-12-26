@@ -18,12 +18,14 @@ from .control.cli import cmd_serve
 from .execute import cli as execute_cli
 from .execute.loop import is_done, run_task
 from .github import cli as github_cli
+from .github.intake import NEEDS_GIT_MODE
 from .instrument import cli as instrument_cli
 from .kernel import cli as kernel_cli
 from .kernel.tasks import create_task, load_task
 from .kernel.types import Budget, TaskContract
 from .memory import cli as memory_cli
 from .plan.planner import approve_plan, draft_plan, load_plan, reject_plan
+from .security.origin import GITHUB
 from .shown import short, visible
 from .skills import cli as skills_cli
 from .skills.cli import _parse_drafted_from
@@ -113,6 +115,9 @@ def cmd_reject(ctx, args, console) -> int:
 def cmd_run(ctx, args, console) -> int:
     theme = load_theme(ctx)
     task = load_task(ctx.conn, args.task_id)
+    if task.origin == GITHUB and not ctx.config.git_mode:
+        console.print(f"refused: {NEEDS_GIT_MODE}", style="red", markup=False)
+        return 1
     if ctx.config.autonomy.plan_required and ctx.approved_plan(task) is None:
         console.print("plan_required is on: approve a plan first", style="red")
         return 1

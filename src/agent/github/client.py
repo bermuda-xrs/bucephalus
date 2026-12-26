@@ -18,7 +18,7 @@ NET = ("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credent
 APP_TOKEN_ENV = "BUCEPHALUS_GH_APP_TOKEN"
 APP_NET = ("-c", "credential.helper=", "-c", "credential.https://github.com.helper=!f() { test \"$1\" = get && printf "
            f"'username=x-access-token\\npassword=%s\\n' \"${APP_TOKEN_ENV}\"; }}; f", *SAFE)
-
+NO_GH = "the gh program was not found; install it from https://cli.github.com and run `gh auth login`"
 
 MAX_PAGES = 40
 
@@ -28,6 +28,10 @@ class Resp:
     status: int
     headers: dict = field(default_factory=dict)
     data: Any = None
+
+    @property
+    def error(self) -> str:
+        return str(self.data.get("error") or "") if self.status == 0 and isinstance(self.data, dict) else ""
 
     @property
     def more(self) -> bool:
@@ -116,6 +120,8 @@ class Gh:
         try:
             r = subprocess.run(argv, cwd=self.cwd, capture_output=True, text=True, encoding="utf-8",  # noqa: S603
                                errors="replace", timeout=60, env=env)
+        except FileNotFoundError:
+            return Resp(0, {}, {"error": NO_GH})
         except (OSError, subprocess.TimeoutExpired) as e:
             return Resp(0, {}, {"error": str(e)[:200]})
         head, _, body = r.stdout.replace("\r\n", "\n").partition("\n\n")
@@ -126,7 +132,7 @@ class Gh:
             data = json.loads(body) if body.strip() else None
         except ValueError:
             data = None
-        return Resp(int(m.group(1)) if m else 0, hdrs, data)
+        return Resp(int(m.group(1)), hdrs, data) if m else Resp(0, hdrs, {"error": r.stderr.strip()[:200]})
 
     def open_pr(self, branch: str, stored: str | None = None) -> str | None:
         if stored:

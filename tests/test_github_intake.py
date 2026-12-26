@@ -16,7 +16,7 @@ from agent.github import checks as ghchecks, client as ghclient, intake, runner
 from agent.control import webhooks
 from agent.kernel.tasks import load_task
 from agent.security.capabilities import gate_tool_call
-from agent.security.origin import CHANNEL_BUDGET_FRACTION, CHANNEL_ORIGINS, GITHUB, clamp_budget, is_channel, policy_for
+from agent.security.origin import CHANNEL_ORIGINS, GITHUB, clamp_budget, is_channel, policy_for
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 
@@ -43,6 +43,9 @@ def gh_ctx(ctx, workspace, tmp_path_factory):
     subprocess.run(["git", "-C", str(root), "remote", "add", "origin", "https://github.com/o/r.git"], check=True)
     subprocess.run(["git", "-C", str(root), "config", f"url.{remotes.as_uri()}/.insteadOf", "https://github.com/"],
                    check=True)
+    subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
+                    "-m", "base"], check=True)
+    ctx.config.git_mode = True
     ctx.config.github.bot = "bucephalus-bot"
     ctx.config.github.me = "owner"
     ctx.config.github.scope = "work"
@@ -201,7 +204,7 @@ def test_the_github_origin_gets_the_channel_denials_and_the_clamp(gh_ctx):
     t = load_task(gh_ctx.conn, out["task_id"])
     lim = gh_ctx.config.limits
     assert t.origin == GITHUB
-    assert t.budget.usd <= lim.default_task_budget_usd * CHANNEL_BUDGET_FRACTION + 1e-9
+    assert t.budget.usd <= lim.channel_task_budget_usd
     assert clamp_budget(t.budget, lim, GITHUB) == t.budget
 
 
