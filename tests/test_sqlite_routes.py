@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -177,7 +178,9 @@ try:
 except (PermissionError, sqlite3.Error) as e:
     print("refused", type(e).__name__)
 """)
-    assert "refused" in r["stdout"] and "READ" not in r["stdout"], r
+    # where a backslash is no separator, an SQLite that takes every `file:` for an address opens an empty database of its own
+    fine = ["refused PermissionError", "refused OperationalError"] + (["READ []"] if sep == "\\" and os.name != "nt" else [])
+    assert r["stdout"].strip() in fine, r
 
 
 ODD_CONNECTIONS = {
