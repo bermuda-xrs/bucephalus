@@ -210,9 +210,9 @@ rail (Workspace, Settings, System) and in the palette (Ctrl+K).
   each task's steps zoomed in), Memory, Schedules (add, pause, resume, run now, edit; each is sealed in the anchor, and a
   tampered one will not fire), Skills (add or import a skill file as an untrusted candidate; only the gate promotes it),
   Eval suites, and:
-  - *Channels* allows or revokes a Telegram sender by typing their id twice. Their tasks stay channel tasks: a smaller
-    budget. When one parks, the bot sends approve and deny buttons; a press counts only from an allowed sender in the
-    chat the task belongs to.
+  - *Channels* allows or revokes a Telegram sender by typing their id twice. Their tasks stay channel tasks, with a
+    budget of their own ($0.50 and 600 seconds for each task, see "Telegram and GitHub" below). When one parks, the bot
+    sends approve and deny buttons; a press counts only from an allowed sender in the chat the task belongs to.
   - *Webhooks* lets a script on this computer hand the agent a task: `POST /hooks/{name}` with a secret and a delivery
     id. It creates a pending task whose plan you still sign; the payload is saved as an untrusted file, never put in
     the goal. Loopback only, whatever `BUCEPHALUS_ALLOW_REMOTE` says.
@@ -237,6 +237,22 @@ What it does not do, and why (DEFERRED D81, D83): install skills, MCP servers or
 restore from the page, send your data anywhere, or take a webhook from another machine. The rule
 behind the list is that the console may read, supervise and make bounded, reviewed changes. It never fetches or runs
 code from the network, never sends your data to a third party, and never gives the agent a power you did not sign for.
+
+## Telegram and GitHub
+
+- **Telegram:** set `channels.telegram.enabled: true` in `config.yaml`, put your numeric user id in `allowed_senders`,
+  store the bot token (the console's Keys page, or the environment variable `BUCEPHALUS_TELEGRAM_TOKEN`), and run
+  `bucephalus channel`. Every message is a task; `/start` and `/help` only explain the bot. You can approve in the chat,
+  in the console or with `bucephalus approvals`: the task goes on in each case.
+- **GitHub:** the `gh` program must be installed and signed in, and `git_mode: true` must be in `config.yaml`. It is off
+  by default. With it each task commits to its own branch, `bucephalus/<task id>`, and only that branch is pushed.
+  Without it `bucephalus github poll` and `bucephalus github run` refuse to start, and an event that arrives by webhook
+  is kept until it is on. Then `bucephalus github allow owner/repo` and `bucephalus github poll`. When a task ends
+  without a push you get a notification that says why. [docs/GITHUB_APP.md](docs/GITHUB_APP.md) has the whole setup.
+- **Their budget:** `limits.channel_task_budget_usd` (default 0.50) and `limits.channel_task_budget_seconds` (default
+  600) hold for each task from GitHub or Telegram. Nothing in a message or an issue can raise them. If
+  `default_task_budget_usd` is 0 and you did not set the first one, it is 0 too, so only free models are used. Near the
+  end of the budget the answers of the model are kept shorter, so that one long answer does not go far past it.
 
 ## Measuring a skill, start to finish
 
