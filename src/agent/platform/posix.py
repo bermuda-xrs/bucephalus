@@ -32,6 +32,8 @@ if "wall" in L:
 try:
     if "as" in L:
         resource.setrlimit(resource.RLIMIT_AS, (L["as"], L["as"]))
+        # glibc sets aside up to 128 MB of addresses per thread, and this limit counts them
+        os.environ.setdefault("MALLOC_ARENA_MAX", "2")
     resource.setrlimit(resource.RLIMIT_CPU, (L["cpu"], L["cpu"]))
     resource.setrlimit(resource.RLIMIT_FSIZE, (L["fsize"], L["fsize"]))
 except (ValueError, OSError) as e:

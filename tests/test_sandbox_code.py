@@ -749,6 +749,13 @@ def test_each_thread_gets_the_answer_to_its_own_tool_call():
     assert r["stdout"].strip() == "True" and r["tool_calls"] == 300, r
 
 
+def test_a_program_can_start_many_threads():
+    r = _ok(run_sandboxed("import threading\nstop = threading.Event()\ndef wait():\n    [bytearray(2000) for _ in range(50)]\n    stop.wait()\n"
+                          "ts = [threading.Thread(target=wait) for _ in range(24)]\ntry:\n    for t in ts: t.start()\nfinally: stop.set()\n"
+                          "print('all')", timeout_s=60))
+    assert r["stdout"].strip() == "all", r
+
+
 def test_a_refused_tool_call_does_not_block_the_next_one():
     def no(name, args):
         if args["n"] == 0:
