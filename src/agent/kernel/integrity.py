@@ -3,9 +3,10 @@ from __future__ import annotations
 import os
 import sqlite3
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
-from ..runlock import RunLock
+from ..platform import current
 from .db import chain_lock
 from .events import EventLog, IntegrityError
 
@@ -16,22 +17,49 @@ def _is_chain_hash(value: str) -> bool:
     return len(value) == 64 and all(c in "0123456789abcdef" for c in value)
 
 
+@contextmanager
+def _only_writer(path: Path):
+    # not a RunLock: that one also writes down who holds it, which takes far longer than the line itself
+    with path.open("ab") as f:
+        deadline = time.monotonic() + WRITE_WAIT_S
+        while True:
+            try:
+                current.lock_file(f)
+                break
+            except OSError as e:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"another program has kept {path.name} for {WRITE_WAIT_S:.0f} seconds, so nothing was "
+                                       "written. Close other Bucephalus programs that hang, then try again.") from e
+            time.sleep(0.005)
+        try:
+            yield
+        finally:
+            current.unlock_file(f)
+
+
 class Anchor:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.touch()  # never emptied: another program may have made it and written its first line just now
+        if not self.path.exists():
+            self.path.touch()  # never emptied: another program may have made it and written its first line just now
+        self._whole = 0  # the size of the file when it was last known to end with a whole line
 
     def record(self, task_id: str, head_hash: str) -> None:
         # Windows finds the end of the file and writes there in two steps, so two writers can land on the same place.
         # This lock is always the last one taken: nothing in here waits for the database.
-        with RunLock(self.path.with_name(self.path.name + ".lock"), label="anchor", wait_s=WRITE_WAIT_S):
-            with self.path.open("a+b") as f:
-                f.seek(max(f.seek(0, os.SEEK_END) - 1, 0))
-                cut_off = f.read(1) not in (b"", b"\n")
-                f.write(f"{os.linesep if cut_off else ''}{time.time()}\t{task_id}\t{head_hash}{os.linesep}".encode())
-                f.flush()
-                os.fsync(f.fileno())
+        with _only_writer(self.path.with_name(self.path.name + ".lock")), self.path.open("ab") as f:
+            # a look at the last byte is slow right after a write (virus scanners), so not after this program's own line
+            cut_off = f.seek(0, os.SEEK_END) not in (0, self._whole) and self._cut_off()
+            f.write(f"{os.linesep if cut_off else ''}{time.time()}\t{task_id}\t{head_hash}{os.linesep}".encode())
+            f.flush()
+            os.fsync(f.fileno())
+            self._whole = f.tell()
+
+    def _cut_off(self) -> bool:
+        with self.path.open("rb") as f:
+            f.seek(-1, os.SEEK_END)
+            return f.read(1) != b"\n"
 
     def _lines(self) -> list[tuple[str, str]]:
         lines = (line.split("\t") for line in self.path.read_text(encoding="utf-8").splitlines())

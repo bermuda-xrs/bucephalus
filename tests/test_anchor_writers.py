@@ -50,6 +50,14 @@ def test_a_program_waits_until_another_has_written_its_line(anchor, slow_writer)
     assert anchor.chain_heads() == {"theirs": "a" * 64, "mine": "b" * 64}
 
 
+def test_a_writer_that_waits_too_long_says_so_and_writes_nothing(anchor, slow_writer, monkeypatch):
+    monkeypatch.setattr(integrity, "WRITE_WAIT_S", 0.0)
+    before = anchor.path.read_bytes()
+    with pytest.raises(TimeoutError, match="nothing was written"):
+        anchor.record("mine", "b" * 64)
+    assert anchor.path.read_bytes() == before
+
+
 def test_a_program_that_is_killed_while_it_writes_does_not_stop_the_others(anchor, slow_writer):
     slow_writer.kill()
     slow_writer.wait()
@@ -88,3 +96,19 @@ def test_a_line_that_was_cut_off_does_not_swallow_the_next(anchor, rest):
     heads = anchor.chain_heads()
     assert (heads["t0"], heads["t2"], heads["t3"]) == ("0" * 64, "b" * 64, "c" * 64)
     assert len(anchor.path.read_text(encoding="utf-8").split()) == 9 + len(rest.split()), "nothing that was there is taken away"
+
+
+def test_a_program_that_finds_the_file_missing_does_not_empty_it_when_it_makes_it(anchor, monkeypatch):
+    anchor.record("t1", "a" * 64)
+    real = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda self: self != anchor.path and real(self))  # as if it was made just after the look
+    assert Anchor(anchor.path).latest("t1") == "a" * 64
+
+
+def test_a_file_that_was_taken_away_is_started_again(anchor):
+    anchor.record("t1", "a" * 64)
+    anchor.path.write_bytes(b"")
+    anchor.record("t2", "b" * 64)
+    anchor.path.unlink()
+    anchor.record("t3", "c" * 64)
+    assert anchor.chain_heads() == {"t3": "c" * 64}
