@@ -6,6 +6,7 @@ agent.db
 agent.db-wal
 agent.db-shm
 anchor/chain.anchor
+anchor/*.lock
 runs/
 .pytest_cache/
 *.egg-info/
