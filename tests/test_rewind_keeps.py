@@ -440,3 +440,67 @@ def test_the_diff_view_names_files_as_they_are_and_is_not_misled_by_their_text(r
     (work / "b.txt").write_bytes(b"one\r" + fake.encode() + fake.encode())
     names, text = r.diffs([(a, r.checkpoint("step 1"))])[0]
     assert sorted(names) == ["work/b.txt", "work/moved.txt", "work/über ein wort.txt"] and "+ä" in text
+
+
+# ---- the stored conversation
+
+def test_every_step_gives_the_same_context_as_before_and_is_stored_once(on, task, workspace):
+    marks = [f"mark-{i}-" + "y" * 400 for i in range(6)]
+    for i, m in enumerate(marks):
+        _put(workspace, **{f"in{i}": m})
+    on.config.limits.max_steps = 30
+    script = []
+    for i in range(6):
+        script += ['<action tool="read_file">' + json.dumps({"path": f"work/in{i}.txt"}) + "</action>", _write(str(i))]
+    on.config.mechanisms.verify_before_stop = False
+    on.backends["cloud"].queue(*script, FINAL)
+    run_task(on, task.id)
+    tails = [c["tail"] for c in on.backends["cloud"].calls]
+    cps = list_checkpoints(on, task.id)
+    assert [c["step"] for c in cps] == [1, 3, 5, 7, 9, 11]
+    stored = "".join(r[0] for r in on.conn.execute("SELECT content FROM artifacts WHERE task_id=? AND kind='rewind_seed'", (task.id,)))
+    assert [stored.count(m) for m in marks] == [1] * 6
+    for c in cps:
+        rewind(on, task.id, event=c["event"], what="conversation")
+        on.backends["cloud"].queue('<action tool="git_push">{}</action>')
+        on.resolve_approval(run_task(on, task.id).approval_id, False)
+        now = on.backends["cloud"].calls[-1]["tail"]
+        was = tails[c["step"]]
+        assert now[:now.index("This task was resumed.")].rsplit("<", 1)[0].strip() in was or now.startswith(was), c["step"]
+        assert [m in now for m in marks] == [m in was for m in marks]
+
+
+def test_a_context_that_version_31_stored_still_loads(run):
+    from agent.kernel.events import sha256_hex
+    from agent.kernel.types import Taint
+    from agent.ledger.artifacts import write_artifact
+
+    ctx, task, _ = run
+    full = json.dumps([{"kind": "observation", "content": "an old observation", "artifact_id": None, "taint": "untrusted",
+                        "pinned": False, "label": "read_file", "exact_strings": [], "replaces": []}], sort_keys=True)
+    aid = write_artifact(ctx.conn, task.id, "rewind_seed", full, Taint.UNTRUSTED, {"entries": 1})
+    cp = list_checkpoints(ctx, task.id)[-1]
+    ctx.log.append(task.id, "checkpoint.shadow", {"step": 7, "sha": cp["sha"], "artifact": aid, "sha256": sha256_hex(full), "entries": 1})
+    rewind(ctx, task.id, step=7, what="conversation")
+    ctx.backends["cloud"].queue(_write("three"), FINAL)
+    run_task(ctx, task.id)
+    assert "an old observation" in ctx.backends["cloud"].calls[-1]["tail"]
+    rewind(ctx, task.id, what="conversation")
+    ctx.backends["cloud"].queue(FINAL)
+    run_task(ctx, task.id)
+    assert "an old observation" in ctx.backends["cloud"].calls[-1]["tail"], "a context stored on top of an old one loads too"
+
+
+@pytest.mark.parametrize("which", ["first", "last"])
+def test_a_stored_context_that_was_changed_is_refused(run, which):
+    from agent.kernel.integrity import IntegrityError
+
+    ctx, task, _ = run
+    order = "ASC" if which == "first" else "DESC"
+    ctx.conn.execute("UPDATE artifacts SET content = replace(content, 'taint', 'taunt') WHERE rowid = (SELECT rowid FROM artifacts "
+                     f"WHERE task_id=? AND kind='rewind_seed' ORDER BY rowid {order} LIMIT 1)", (task.id,))
+    ctx.conn.commit()
+    rewind(ctx, task.id, step=1, what="conversation")
+    ctx.backends["cloud"].queue(FINAL)
+    with pytest.raises(IntegrityError):
+        run_task(ctx, task.id)

@@ -90,12 +90,43 @@ def _session_boundary(ctx, task, entries, window, step, plan, memory, builder, p
     return entries
 
 
+def _read_seed(ctx, task, seed: dict) -> list[dict]:
+    parts = []
+    while seed is not None:
+        art = read_artifact(ctx.conn, seed["artifact"])
+        if art is None or sha256_hex(art["content"]) != seed["sha256"]:
+            raise IntegrityError(
+                f"park seed for {task.id} does not match the hash on its chain; "
+                "refusing to show the model a tail nobody can vouch for")
+        part = json.loads(art["content"])
+        seed = part.pop(0)["same_as"] if part and "same_as" in part[0] else None
+        parts.append((seed["entries"] if seed else 0, part))
+    out: list[dict] = []
+    for same, part in reversed(parts):
+        out = out[:same] + part
+    return out
+
+
+def _stored_before(ctx, task) -> tuple[dict | None, list[dict]]:
+    last = ctx.log.last(task.id, "checkpoint.shadow")
+    try:
+        return (last["payload"], _read_seed(ctx, task, last["payload"])) if last else (None, [])
+    except IntegrityError:  # nothing is built on a damaged one
+        return None, []
+
+
 def _seed_record(ctx, task, entries: list[LedgerEntry], kind: str = "park_seed") -> dict:
-    payload = json.dumps(
-        [{"kind": e.kind, "content": e.content, "artifact_id": e.artifact_id,
-          "taint": e.taint.value, "pinned": e.pinned, "label": e.label,
-          "exact_strings": list(e.exact_strings), "replaces": list(e.replaces)} for e in entries],
-        sort_keys=True)
+    full = [{"kind": e.kind, "content": e.content, "artifact_id": e.artifact_id,
+             "taint": e.taint.value, "pinned": e.pinned, "label": e.label,
+             "exact_strings": list(e.exact_strings), "replaces": list(e.replaces)} for e in entries]
+    since, before = _stored_before(ctx, task) if kind == "rewind_seed" else (None, [])
+    same = next((i for i, (a, b) in enumerate(zip(before, full)) if a != b), min(len(before), len(full)))
+    if same:
+        # version 31 and older read this entry as a note, and do not follow it
+        full[:same] = [{"kind": "note", "content": f"[{same} earlier entries are not shown: a newer version of Bucephalus stored them]",
+                        "taint": Taint.TRUSTED.value,
+                        "same_as": {"artifact": since["artifact"], "sha256": since["sha256"], "entries": same}}]
+    payload = json.dumps(full, sort_keys=True)
     aid = write_artifact(ctx.conn, task.id, kind, payload,
                          join_taint(*(e.taint for e in entries)),
                          {"entries": len(entries)})
@@ -136,16 +167,12 @@ def _restore_park_seed(ctx, task, fresh: list[LedgerEntry]) -> list[LedgerEntry]
     row = ctx.log.last(task.id, "task.park_seed")
     seed = row["payload"] if row else None
     if seed is not None:
-        art = read_artifact(ctx.conn, seed["artifact"])
-        if art is None or sha256_hex(art["content"]) != seed["sha256"]:
-            raise IntegrityError(
-                f"park seed for {task.id} does not match the hash on its chain; "
-                "refusing to show the model a tail nobody can vouch for")
+        stored = _read_seed(ctx, task, seed)
         already = {e.content for e in fresh}
         planned = any(_is_plan(e.kind, e.content) for e in fresh)
         history = next((e for e in fresh if e.label == "conversation"), None)
         tracker = ctx.taint_tracker(task.id)
-        for d in json.loads(art["content"]):
+        for d in stored:
             if d["kind"] == "note" and (d["content"] in already or d["content"].startswith(RESUMED)
                                         or planned and _is_plan(d["kind"], d["content"])):
                 continue
