@@ -388,7 +388,12 @@ class TelegramBot:
 
     def handle_update(self, update: dict) -> dict:
         if "callback_query" in update:
-            return self._handle_callback(update["callback_query"])
+            cb = update["callback_query"]
+            try:
+                return self._handle_callback(cb)
+            except Exception:
+                self._taken.discard((cb.get("data") or "").partition(":")[2])  # the worker finds the decision, if there is one
+                raise
         if "message" in update:
             return self._handle_message(update["message"])
         return {"action": "ignored", "why": "no message or callback"}

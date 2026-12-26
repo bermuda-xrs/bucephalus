@@ -129,6 +129,20 @@ def test_a_fresh_decision_is_left_for_the_program_where_it_was_made(bot, monkeyp
     assert bot.drain_once() == tid and load_task(bot.ctx.conn, tid).status.value == "done"
 
 
+def test_a_press_that_breaks_after_it_was_decided_still_resumes_the_task(bot, monkeypatch):  # noqa: F811
+    from agent.kernel import integrity
+
+    monkeypatch.setattr(telegram, "ELSEWHERE_S", 0.0)
+    tid = parked(bot)
+    appr = bot.run(tid)["approval_id"]
+    bot.queued, real = True, integrity.checkpoint
+    monkeypatch.setattr(integrity, "checkpoint", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError):
+        bot.handle_update(callback(appr))
+    monkeypatch.setattr(integrity, "checkpoint", real)
+    assert bot.drain_once() == tid and load_task(bot.ctx.conn, tid).status.value == "done"
+
+
 def refuses(monkeypatch, body, reason="Conflict"):
     def opened(req, timeout=None):
         raise urllib.error.HTTPError(req.full_url, 409, reason, {}, io.BytesIO(body))
