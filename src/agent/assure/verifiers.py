@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import configparser
 import json
 import math
 import os
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -36,7 +38,8 @@ def _refuse(kind: str, why: str) -> VerifyResult:
 
 def _workdir(contract: TaskContract, root: str | None) -> Path:
     base = Path(root) if root else Path.cwd()
-    return base / (contract.artifact_scope or ["."])[0]
+    scopes = [base / s for s in contract.artifact_scope or ["."]]
+    return next((p for p in scopes if p.is_dir()), scopes[0])
 
 
 def _folders(contract: TaskContract, root: str | None) -> tuple[list[Path], list[str]]:
@@ -51,7 +54,7 @@ def _folders(contract: TaskContract, root: str | None) -> tuple[list[Path], list
             folders.append(p)
         elif p.is_file():
             files.append(s)
-    return folders, files
+    return folders, [s for s in files if not any((base / s).resolve().is_relative_to(d.resolve()) for d in folders)]
 
 
 def _joined(found: list[tuple[Path, str]], files: list[str]) -> str:
@@ -117,21 +120,87 @@ def _pytest_settings(workdir: Path) -> list[str]:
 NO_TESTS, NONE_PASSED = 5, 77
 NONE_RAN = ("No test passed, because every test was skipped or marked as expected to fail. That checks nothing, so it is not "
             "a pass. At least one test must run and pass; if these tests cannot run here, use another check for this task.\n")
-_COUNTING = """
-class _Seen:
-    passed, why = 0, []
+NO_FAILURE = (0, NO_TESTS, NONE_PASSED)
+CUT_SHORT = ("The program ended before pytest had finished, so nobody knows how the other tests would have ended. That is not a pass. "
+             "Look for code that ends the whole program, such as os._exit.\n")
+_RUN_PYTEST = """
+def _run_pytest():
+    import os, sys
+    write, pid, me, pipe, box = os.write, os.getpid, os.getpid(), os.dup(1), os.getcwd()
+    os.chdir(os.path.realpath({here!r}))
+    os.environ['PYTEST_XDIST_AUTO_NUM_WORKERS'] = '0'
+    sys.dont_write_bytecode = True
+    first = [os.path.realpath(os.path.join(box, p)) for p in {first!r}] + [os.getcwd()]
+    sys.path[:0] = first
+    import pytest
+    sys.path.insert(len(first), box)
+    sys.path += [os.path.realpath(os.path.join(box, p)) for p in {last!r}]
 
-    def pytest_runtest_logreport(self, report):
-        self.passed += report.when == 'call' and report.passed
-        self.pytest_collectreport(report)
+    class Seen:
+        passed, failed, stopped, why = 0, 0, False, []
 
-    def pytest_collectreport(self, report):
-        if report.skipped and isinstance(report.longrepr, tuple):
-            self.why.append(str(report.longrepr[2])[:200])
+        def pytest_runtest_logreport(self, report):
+            self.passed += report.when == 'call' and report.passed
+            self.pytest_collectreport(report)
 
+        def pytest_collectreport(self, report):
+            self.failed += report.failed and not hasattr(report, 'wasxfail')
+            if report.skipped and isinstance(report.longrepr, tuple):
+                self.why.append(str(report.longrepr[2])[:200])
 
-_seen = _Seen()
+        def pytest_keyboard_interrupt(self):
+            self.stopped = True
+
+    seen = Seen()
+    code = int(pytest.main(['-q', '--no-header', '-p', 'no:cacheprovider', '-p', 'no:logging', '-p', 'no:faulthandler', *{hidden!r}, '.'],
+                           plugins=[seen]))
+    if code in (0, {no_tests}) and (seen.failed or seen.stopped):
+        print('A test failed, or pytest was told to stop before the last test, so this is not a pass.')
+        code = 1
+    elif not seen.passed and (code == 0 or code == {no_tests} and seen.why):
+        print('Reasons given: ' + '; '.join(dict.fromkeys(seen.why[:5])) if seen.why else '')
+        code = {none_passed}
+    sys.stdout.flush()
+    if pid() == me:  # a test can leave a copy of this process behind
+        line = ({mark!r} + str(code) + chr(10)).encode()
+        try:
+            write(pipe, line)
+        except OSError:
+            write(1, line)
+    sys.exit(code)
 """
+
+
+def _pytest_end(r: dict, mark: str) -> tuple[int, str]:
+    out, found, rest = r["stdout"].rpartition(mark)
+    if not found:
+        early = r["returncode"] in NO_FAILURE
+        return -1 if early else r["returncode"], (CUT_SHORT if early else "") + r["stdout"]
+    said, _, late = rest.partition("\n")
+    return next((c for c in (int(said), r["returncode"]) if c not in NO_FAILURE), int(said)), out + late
+
+
+def _pytest_section(f: Path) -> dict | None:
+    try:
+        if f.suffix == ".toml":
+            found = tomllib.loads(f.read_text(encoding="utf-8"))
+            tool = found.get("tool", {}).get("pytest") if f.name == "pyproject.toml" else found.get("pytest", {})
+            return tool.get("ini_options", tool) if tool is not None else None
+        ini = configparser.RawConfigParser(strict=False)
+        ini.read_string(f.read_text(encoding="utf-8"))
+        name = "tool:pytest" if f.name == "setup.cfg" else "pytest"
+        return dict(ini[name]) if name in ini else {} if f.name.endswith("pytest.ini") else None
+    except (OSError, ValueError, AttributeError, configparser.Error):
+        return None
+
+
+def _pythonpath(here: Path) -> list[Path]:
+    # where the folders are copied, pytest does not find the settings above them
+    for f in (d / n for d in (here, *here.parents) for n in PYTEST_SETTINGS):
+        if f.is_file() and (section := _pytest_section(f)) is not None:
+            named = section.get("pythonpath") or []
+            return [(f.parent / p).resolve() for p in (shlex.split(named) if isinstance(named, str) else named)]
+    return []
 
 
 class PytestVerifier:
@@ -148,46 +217,43 @@ class PytestVerifier:
             return _refuse(self.kind, f"no workspace at {workdir}")
         protected = _protected(self.ctx, task)
         folders, files = _folders(contract, root)
+        others = [p.resolve() for p in (*folders, *((Path(root) if root else Path.cwd()) / f for f in files))]
         ran = []
         for i, d in enumerate(folders):
-            r = self._run(d, folders, folders[:i], protected)
+            mark = f"\n\x02RESULT{secrets.token_hex(16)} "
+            r = self._run(d, others, folders[:i], protected, mark)
             if refused := _unread(self.kind, r):
                 return refused
-            ran.append((d, r["returncode"], (r["stdout"] + r["stderr"])[-6000:] + _left_out(r) or f"returncode={r['returncode']}"))
+            code, said = _pytest_end(r, mark)
+            ran.append((d, code, (said + r["stderr"])[-6000:] + _left_out(r) or f"returncode={r['returncode']}"))
         # a folder without tests is no failure beside one that has them
-        failed = [text for _, code, text in ran if code not in (0, NO_TESTS, NONE_PASSED)]
+        failed = [text for _, code, text in ran if code not in NO_FAILURE]
         codes = {code for _, code, _ in ran}
         passed = not failed and 0 in codes
         out = _joined([(d, text) for d, _, text in ran], files)
         if not failed and not passed and NONE_PASSED in codes:
             out = NONE_RAN + out
+        scores = [s if s < 1 else 0.0 for s in map(_pytest_score, failed)]
         return VerifyResult(
-            passed=passed, score=1.0 if passed else min(map(_pytest_score, failed), default=0.0),
+            passed=passed, score=1.0 if passed else min(scores, default=0.0),
             observation=out, verifier_id=self.kind,
         )
 
-    def _run(self, workdir: Path, folders: list[Path], done: list[Path], protected: list[str]) -> dict:
+    def _run(self, workdir: Path, others: list[Path], done: list[Path], protected: list[str], mark: str) -> dict:
         from ..execute.sandbox import run_sandboxed
 
         here = workdir.resolve()
         hidden = [f"--ignore={p.relative_to(here)}" for p in (*map(Path, protected), *(d.resolve() for d in done))
                   if p != here and p.is_relative_to(here)]
-        beside = [(str(d), str(d.resolve().relative_to(here.parent))) for d in folders
-                  if d != workdir and d.resolve().is_relative_to(here.parent) and not d.resolve().is_relative_to(here)
-                  and d.resolve() != here.parent]
-        harness = (
-            f"import os, sys\nos.chdir(os.path.realpath({workdir.name!r}))\n"
-            "os.environ['PYTEST_XDIST_AUTO_NUM_WORKERS'] = '0'\n"
-            "sys.dont_write_bytecode = True\nsys.path.insert(0, os.getcwd())\n"
-            f"import pytest\n{_COUNTING}"
-            "_code = pytest.main(['-q', '--no-header', "
-            "'-p', 'no:cacheprovider', '-p', 'no:logging', "
-            f"'-p', 'no:faulthandler', *{hidden!r}, '.'], plugins=[_seen])\n"
-            f"if not _seen.passed and (_code == 0 or _code == {NO_TESTS} and _seen.why):\n"
-            "    print('Reasons given: ' + '; '.join(dict.fromkeys(_seen.why[:5])) if _seen.why else '')\n"
-            f"    _code = {NONE_PASSED}\n"
-            "sys.exit(_code)\n")
-        return run_sandboxed(harness, allowed_paths=[str(workdir), *beside], timeout_s=120, protected_paths=protected,
+        beside = [p for p in others if p.anchor == here.anchor and not p.is_relative_to(here) and not here.is_relative_to(p)]
+        top = os.path.commonpath([here.parent, *(p.parent for p in beside)])
+        first = [p for p in _pythonpath(here) if any(p.is_relative_to(d) for d in (here, *beside))]
+        inside = {p: str(p.relative_to(top)) for p in (here, *beside, *first)}
+        harness = _RUN_PYTEST.format(here=inside[here], first=[inside[p] for p in first], hidden=hidden, mark=mark, no_tests=NO_TESTS,
+                                     last=[inside[p] for p in beside if p.is_dir()], none_passed=NONE_PASSED)
+        # a program that a test starts may load this file again, and must not run the tests again
+        return run_sandboxed("if __name__ == '__main__':\n    globals().pop('_run_pytest')()\n", preamble=harness,
+                             allowed_paths=[(str(p), inside[p]) for p in (here, *beside)], timeout_s=120, protected_paths=protected,
                              readable_paths=_pytest_settings(workdir), **_fences(self.ctx))
 
 
@@ -465,7 +531,7 @@ class VerifyProgramVerifier:
 
         base = Path(root) if root else Path.cwd()
         scope = contract.artifact_scope or ["."]
-        workdir = base / scope[0]
+        workdir = _workdir(contract, root)
 
         script = None
         if contract.grader_dir:
