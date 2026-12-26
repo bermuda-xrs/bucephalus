@@ -16,18 +16,12 @@ def task_diffs(ctx, task_id: str, step: int | None = None) -> list[dict]:
     repo = ShadowRepo.for_task(ctx, task)
     try:
         now = repo.snapshot()
-        out = []
-        for i, c in enumerate(cps):
-            if step is not None and c["step"] != step:
-                continue
-            after = cps[i + 1]["sha"] if i + 1 < len(cps) else now
-            text = repo.diff(c["sha"], after)
-            out.append({"step": c["step"], "tools": _calls(ctx, task_id, c, cps[i + 1] if i + 1 < len(cps) else None),
-                        "files": repo.changed(c["sha"], after), "diff": text[:MAX_DIFF_CHARS],
-                        "truncated": len(text) > MAX_DIFF_CHARS})
-        return out
+        steps = [(c, following) for c, following in zip(cps, [*cps[1:], None]) if step is None or c["step"] == step]
+        diffs = repo.diffs([(c["sha"], following["sha"] if following else now) for c, following in steps])
     except ShadowUnavailable:
         return []
+    return [{"step": c["step"], "tools": _calls(ctx, task_id, c, following), "files": files, "diff": text[:MAX_DIFF_CHARS],
+             "truncated": len(text) > MAX_DIFF_CHARS} for (c, following), (files, text) in zip(steps, diffs)]
 
 
 def _calls(ctx, task_id: str, cp: dict, following: dict | None) -> list[str]:

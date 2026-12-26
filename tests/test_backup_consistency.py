@@ -103,3 +103,34 @@ def test_a_backup_that_fails_halfway_leaves_nothing_behind(ctx, monkeypatch):
     with pytest.raises(OSError, match="disk full"):
         system.backup(ctx)
     assert system.listing() == [] and os.listdir(system.backups_dir()) == []
+
+
+def test_checking_a_backup_does_not_hold_a_whole_file_in_memory(ctx, tmp_path):
+    import tracemalloc
+
+    big = 40_000_000
+    _finished(ctx)
+    path = system.backups_dir() / system.backup(ctx)["name"]
+    with zipfile.ZipFile(path, "a", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("memory/big.bin", bytes(big))
+    tracemalloc.start()
+    try:
+        found = system.check(path)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert found["ok"], found
+    assert peak < big / 4
+
+
+def test_a_backup_with_a_damaged_file_is_still_refused(ctx):
+    _finished(ctx)
+    path = system.backups_dir() / system.backup(ctx)["name"]
+    with zipfile.ZipFile(path) as z:
+        info = z.getinfo("agent.db")
+        name_len = len(info.filename)
+    data = bytearray(path.read_bytes())
+    middle = info.header_offset + 30 + name_len + info.compress_size // 2
+    data[middle] ^= 0xFF
+    path.write_bytes(data)
+    assert not system.check(path)["ok"]

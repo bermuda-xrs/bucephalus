@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     updated_at      REAL NOT NULL,
     followup_root   TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id);
 
 CREATE TABLE IF NOT EXISTS events (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

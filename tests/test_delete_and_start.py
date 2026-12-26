@@ -136,3 +136,40 @@ def test_a_delete_and_a_start_at_the_same_moment_end_in_one_of_two_states(ctx, w
             assert there[0] == "running" and said["start"] is None and "stop them first" in str(said["delete"]), said
             assert ctx.log.verify(task.id)[0]
         assert critical(verify_all(ctx.conn, ctx.log, ctx.anchor)) == []
+
+
+def test_a_long_record_is_not_read_again_while_everyone_waits_for_the_deletion(ctx, task, monkeypatch):
+    from agent.kernel import events
+
+    for n in range(200):
+        ctx.log.append(task.id, "model.called", {"n": n})
+    set_status(ctx.conn, ctx.log, task, TaskStatus.DONE)
+    read, real = [0], events.sha256_hex
+
+    def count(s):
+        read[0] += 1
+        return real(s)
+
+    monkeypatch.setattr(events, "sha256_hex", count)
+    records = ctx.log.count(task.id)
+    remove_tasks(ctx, [task.id])
+    assert read[0] == records
+
+
+def test_a_check_waits_for_a_deletion_that_is_going_on(ctx, task, monkeypatch):
+    marked, looked, real = threading.Event(), threading.Event(), EventLog.delete_removed_tasks
+
+    def delete(self, ids):
+        marked.set()
+        looked.wait(1)
+        return real(self, ids)
+
+    monkeypatch.setattr(EventLog, "delete_removed_tasks", delete)
+    remover = threading.Thread(target=remove_tasks, args=(ctx, [task.id]))
+    remover.start()
+    assert marked.wait(60)
+    found = verify_all(ctx.conn, ctx.log, ctx.anchor)
+    looked.set()
+    remover.join(60)
+    assert not [f for f in found if "did not finish" in f["detail"]], found
+    assert critical(found) == []

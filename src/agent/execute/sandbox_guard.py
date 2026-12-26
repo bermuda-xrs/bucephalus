@@ -282,16 +282,20 @@ def _unpct(s):
     i = 0
     while i < len(s):
         h = s[i + 1:i + 3]
-        if s[i] == "%" and len(h) == 2:
-            try:
-                out.append(int(h, 16))
-                i += 3
-                continue
-            except ValueError:
-                pass
-        out.extend(s[i].encode("utf-8"))
+        if s[i] == "%" and len(h) == 2 and all(c in "0123456789abcdefABCDEF" for c in h):
+            out.append(int(h, 16))
+            i += 3
+            continue
+        out.extend(_os.fsencode(s[i]))
         i += 1
-    return out.decode("utf-8", "replace")
+    return _os.fsdecode(bytes(out).partition(bytes(1))[0])  # SQLite stops at a zero too
+
+
+def _as_plain_name(s):
+    # Where `:` starts a data stream, `file:name` is a stream of the file `file`, and that file is what it can touch. An
+    # address with a folder in it opens nothing there, unless it goes up again: then it is looked at as it is.
+    up = any(p.count(".") > 1 and not p.strip(" .") for p in s.replace(chr(92), "/").split("/"))
+    return s[:4] if _STREAMS and not up else s
 
 
 def _sqlite_targets(db):
@@ -299,7 +303,8 @@ def _sqlite_targets(db):
 
     SQLite opens files itself, in C, where no Python audit event sees them, so
     the string must be read the way SQLite reads it: as a URI when it starts
-    with file:, and as a plain name as well. `file:C:/x/agent.db?mode=ro` was
+    with file:, and as a plain name as well, whatever the call says about it:
+    code of the program can run inside the call. `file:C:/x/agent.db?mode=ro` was
     checked only as a plain name - a path under the work directory - and
     opened the project database.
     """
@@ -308,17 +313,20 @@ def _sqlite_targets(db):
         return []
     if s[:5].lower() != "file:":
         return [s]
+    plain = [_as_plain_name(s)]
     body = s[5:].partition("?")[0].partition("#")[0]
     # What the query asks for is left to SQLite: a database in memory has a
     # name too, and that name is in the work directory.
     if body in ("", ":memory:"):
-        return []
+        return plain
     if body.startswith("//"):
         body = "/" + body[2:].partition("/")[2]     # file://host/p -> /p
     body = _unpct(body)
-    if len(body) >= 3 and body[0] == "/" and body[2] == ":":
+    if not body:
+        return plain
+    if _STREAMS and len(body) >= 3 and body[0] == "/" and body[2] == ":":
         body = body[1:]                                # /C:/x -> C:/x
-    return [body, s]
+    return [body, *plain]
 
 
 def _check_sqlite(db):
@@ -327,7 +335,11 @@ def _check_sqlite(db):
     creates is a write the write-confinement below never sees."""
     if not (_DENY_SPAWN or _READ_FENCE):
         return
-    for t in _sqlite_targets(db):
+    try:
+        targets = _sqlite_targets(db)
+    except UnicodeError:
+        raise PermissionError("sandbox: this address of a database cannot be read: %a" % (db,)) from None
+    for t in targets:
         _check_protected(t)
         _BUSY.on = True
         try:

@@ -15,11 +15,12 @@ from ...cost import BudgetStop, spend_view, spent_usd
 from ...execute.loop import not_started, run_task
 from ...kernel.tasks import create_task, pause
 from ...kernel.types import Budget, TaskContract, TaskStatus
+from ...models.base import BackendError
 from ...plan.board import is_board
 from ...plan.planner import approve_plan, draft_plan, load_plan, reject_plan
 from ...runlock import RunLockBusy, task_lock
 from ..events import stream_events, stream_many
-from .shared import _runs, _runs_lock, task_or_404, to_run
+from .shared import _runs, _runs_lock, task_or_404, to_run, with_reason
 
 
 RETRY_NEWS_S = 60
@@ -32,6 +33,14 @@ def _busy(why: str) -> HTTPException:
     return HTTPException(409, why, headers={"X-Running": "1"})  # the page may pass over this 409 and no other
 
 
+def _draft(ctx, task):
+    try:
+        return draft_plan(ctx, task)
+    except (BackendError, BudgetStop) as e:
+        ctx.log.append(task.id, "task.crashed", {"error": f"{type(e).__name__}: {e}", "during": "plan"})
+        raise
+
+
 def _draft_once(ctx, task):
     key = (id(ctx), task.id)
     with _drafts_lock:
@@ -41,7 +50,7 @@ def _draft_once(ctx, task):
     if first is not None:
         return first.result()
     try:
-        mine.set_result(draft_plan(ctx, task))
+        mine.set_result(_draft(ctx, task))
     except BaseException as e:
         mine.set_exception(e)
         raise
@@ -118,7 +127,7 @@ def register(app: FastAPI, ctx) -> None:
         tokens = ctx.conn.execute(
             "SELECT COALESCE(SUM(input_tokens),0) + COALESCE(SUM(output_tokens),0) "
             "FROM calls WHERE task_id=?", (task_id,)).fetchone()[0]
-        return {
+        return with_reason(ctx, task_id, {
             "task_id": task.id,
             "status": task.status.value,
             "goal": task.contract.goal,
@@ -133,7 +142,7 @@ def register(app: FastAPI, ctx) -> None:
             "tokens": tokens,
             "conversation_id": conversation_of(ctx.conn, task_id),
             **from_record(ctx, task_id),
-        }
+        })
 
     @app.get("/tasks/{task_id}/stream")
     def stream(task_id: str, last_event_id: str | None = Header(default=None)) -> StreamingResponse:

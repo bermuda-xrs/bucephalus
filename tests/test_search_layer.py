@@ -162,3 +162,22 @@ def test_a_database_from_before_the_layer_column_is_rebuilt_with_it(tmp_path):
         assert {h.layer for h in search_mod.find(c, "walrus", limit=20)} == {"history", "arsenal"}
     finally:
         c.close()
+
+
+@pytest.mark.parametrize("status", [None, "candidate"])
+def test_without_a_skill_in_use_the_history_is_not_searched_for_one(conn, tmp_path, monkeypatch, status):
+    from agent.kernel import db
+
+    add_task(conn, "t1", "tune the turbine blades")
+    if status:
+        _skill(conn, tmp_path, "turbine-tuning", "when tuning turbine blades", status=status)
+    asked, real = [], db._Cursor.execute
+
+    def execute(self, sql, *a):
+        asked.append(sql)
+        return real(self, sql, *a)
+
+    monkeypatch.setattr(db._Cursor, "execute", execute)
+    assert search_mod.find(conn, "turbine", layers=("skill",)) == []
+    assert not [q for q in asked if "search_index" in q]
+    assert search_mod.find(conn, "turbine", layers=("skill", "history"))

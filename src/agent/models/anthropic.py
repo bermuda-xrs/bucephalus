@@ -5,11 +5,12 @@ import os
 import time
 from contextlib import contextmanager
 
+from .. import keystore
 from ..config import BackendConfig
 from ..cost import price
 from ..kernel.types import ModelResponse, TokenUsage
 from . import tiers
-from .base import CUT, BackendBase, BackendError, Retryable, retry_after
+from .base import CUT, BackendBase, BackendError, Billing, NotLoggedIn, Retryable, retry_after
 from .stall import StallWatch, injected_stall, injecting_timeout, next_call_index
 
 
@@ -23,8 +24,35 @@ def _busy(e) -> bool:
     return isinstance(err, dict) and err.get("type") in BUSY
 
 
+def _said(e) -> str:
+    body = getattr(e, "body", None)
+    err = body.get("error") if isinstance(body, dict) else None
+    text = err.get("message") if isinstance(err, dict) else None
+    return (text if isinstance(text, str) and text.strip() else str(e)).strip().rstrip(".")
+
+
+def _refused(status: int, e, source: str) -> BackendError:
+    text = f"api.anthropic.com answered {status}: {_said(e)}"
+    if status == 401:
+        return NotLoggedIn(f"{text}. The key {source} was not accepted. Correct it there, or save another one on the console's Keys page")
+    if status == 402 or "credit balance" in text.lower():
+        return Billing(f"{text}. Add credit under Billing at platform.claude.com, then try again")
+    if status == 403:
+        return BackendError(f"{text}. The key {source} may not do this. Allow it at platform.claude.com, or use another key")
+    if status == 404:
+        return BackendError(f"{text}. Check the model of this backend in the config")
+    return BackendError(text)
+
+
+def _of_the_library(e) -> bool:
+    import anthropic
+    import httpx
+
+    return isinstance(e, (anthropic.AnthropicError, httpx.TransportError))
+
+
 @contextmanager
-def _drops(streamed, timeouts: bool = False):
+def _drops(streamed, source: str = "", timeouts: bool = False):
     import anthropic
     import httpx
 
@@ -37,9 +65,11 @@ def _drops(streamed, timeouts: bool = False):
         if isinstance(e, (anthropic.APITimeoutError, httpx.TimeoutException)) and not timeouts:
             raise
         if streamed() or not again:
-            raise BackendError(f"api.anthropic.com {f'answered {status}' if status else 'broke off the answer'}: {e}") from e
+            raise (_refused(status, e, source) if status else BackendError(f"api.anthropic.com broke off the answer: {e}")) from e
         raise Retryable(f"api.anthropic.com {f'answered {status}' if status else 'could not be reached'}",
                         after=retry_after(e.response.headers) if status else 0.0) from e
+    except anthropic.AnthropicError as e:
+        raise BackendError(f"the call to api.anthropic.com failed: {e}") from e
 
 
 def _usage(u) -> TokenUsage:
@@ -58,23 +88,38 @@ def _note_partial(watch: StallWatch, stream) -> None:
                     if b.type in ("thinking", "tool_use")]
 
 
-def _trimmed_key() -> dict[str, str]:
+def _from_environment() -> tuple[str, dict[str, str]]:
     for k in ("api_key", "auth_token"):
-        if v := os.environ.get(f"ANTHROPIC_{k.upper()}"):
-            return {k: v.strip()} if v != v.strip() else {}
-    return {}
+        name = f"ANTHROPIC_{k.upper()}"
+        if v := os.environ.get(name):
+            return f"from {name} in the environment or .env", {k: v.strip()} if v != v.strip() else {}
+    return "from the Anthropic sign-in on this computer", {}
+
+
+def _can_sign_in(client) -> bool:
+    return bool(getattr(client, "credentials", None) or {"x-api-key", "authorization"} & {k.lower() for k in client.default_headers})
 
 
 class AnthropicBackend(BackendBase):
     def __init__(self, name: str, cfg: BackendConfig, client=None):
         super().__init__(name, cfg)
         self._client = client
+        self._given = client is not None
+        self._key: str | None = None
+        self._source = ""
         self.model = cfg.model
 
     @property
     def resolved(self) -> tiers.Resolved:
         if self._resolved is None:
-            self._resolved = tiers.resolve(self.client, self.tier)
+            client = self.client
+            with _drops(lambda: 0, self._source, timeouts=True):
+                try:
+                    self._resolved = tiers.resolve(client, self.tier)
+                except BackendError as e:
+                    if _of_the_library(e.__cause__):
+                        raise e.__cause__ from None
+                    raise
             self.price = price(self.cfg.model_copy(update={"model": self._resolved.id}))
         return self._resolved
 
@@ -91,15 +136,36 @@ class AnthropicBackend(BackendBase):
 
     @property
     def client(self):
-        if self._client is None:
-            try:
-                import anthropic
-            except ImportError as e:  # pragma: no cover
-                raise BackendError("pip install anthropic") from e
-            client = anthropic.Anthropic(max_retries=0, **_trimmed_key())
-            self._not_the_users(str(client.base_url))
-            self._client = client
+        if self._given:
+            return self._client
+        key = keystore.get(keystore.key_name(self.cfg))
+        if self._client is None or key != self._key:  # a key can be saved or removed while the console runs
+            client, self._source = self._connect(key)
+            self._client, self._key = client, key
         return self._client
+
+    def _connect(self, key: str | None):
+        try:
+            import anthropic
+        except ImportError as e:  # pragma: no cover
+            raise BackendError("pip install anthropic") from e
+        name = keystore.key_name(self.cfg)
+        saved = f"from {name} in the environment or .env" if keystore.source(name) == "environment" else "from the Keys page"
+        try:
+            if key and name != keystore.ANTHROPIC_KEY:
+                client, source = anthropic.Anthropic(max_retries=0, api_key=key), saved
+            else:
+                source, auth = _from_environment()
+                client = anthropic.Anthropic(max_retries=0, **auth)
+                if key and not _can_sign_in(client):
+                    client, source = anthropic.Anthropic(max_retries=0, api_key=key), saved
+        except anthropic.AnthropicError as e:
+            raise NotLoggedIn(f"the Anthropic sign-in on this computer cannot be used: {e}") from e
+        self._not_the_users(str(client.base_url))
+        if not _can_sign_in(client):
+            raise NotLoggedIn(f"backend {self.name!r} has no key for api.anthropic.com. Save {name} on the console's Keys page, "
+                              "or set it in the environment, then try again")
+        return client, source
 
     def complete(
         self,
@@ -112,8 +178,7 @@ class AnthropicBackend(BackendBase):
         on_chunk=None,
     ) -> ModelResponse:
         t0 = time.time()
-        with _drops(lambda: 0, timeouts=True):
-            r = self.resolved
+        client, r = self.client, self.resolved
 
         kwargs: dict = {
             "model": self.model,
@@ -142,9 +207,9 @@ class AnthropicBackend(BackendBase):
             kwargs["thinking"] = thinking
 
         with StallWatch(f"anthropic|{self.model}") as watch:
-            return self._call(kwargs, watch, on_chunk, t0)
+            return self._call(client, kwargs, watch, on_chunk, t0)
 
-    def _call(self, kwargs: dict, watch: StallWatch, on_chunk, t0: float) -> ModelResponse:
+    def _call(self, client, kwargs: dict, watch: StallWatch, on_chunk, t0: float) -> ModelResponse:
         n = next_call_index()
         injected = injected_stall(n, watch.baseline)
         if injected is not None:
@@ -156,7 +221,7 @@ class AnthropicBackend(BackendBase):
             if injecting_timeout(n):
                 raise anthropic.APITimeoutError(None)
             watch.sent = True
-            with _drops(lambda: watch.n), self.client.messages.stream(**kwargs) as stream:
+            with _drops(lambda: watch.n, self._source), client.messages.stream(**kwargs) as stream:
                 try:
                     for text in stream.text_stream:
                         watch.count(text)

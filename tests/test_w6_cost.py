@@ -186,3 +186,44 @@ def test_cached_tokens_are_never_free_by_accident(own, want):
 
     used = TokenUsage(input_tokens=0, output_tokens=0, cache_read_tokens=1_000_000, cache_write_tokens=1_000_000)
     assert price(BackendConfig(kind="openai", model="x-1", **own)).of(used) == pytest.approx(want)
+
+
+def _steps(conn, ask) -> int:
+    n = [0]
+
+    def count():
+        n[0] += 1
+
+    conn.set_progress_handler(count, 1)
+    try:
+        ask()
+    finally:
+        conn.set_progress_handler(None, 0)
+    return n[0]
+
+
+@pytest.mark.parametrize("ask", [spent_usd, run_ledger])
+def test_the_cost_of_a_run_is_found_without_reading_the_other_tasks(ctx, ask):
+    root = _task(ctx)
+    child = _task(ctx, parent=root.id)
+    for t in (root, child):
+        record_call(ctx.conn, t.id, "cloud", "step", TokenUsage(input_tokens=5), 0.5, 10)
+    few, answer = _steps(ctx.conn, lambda: ask(ctx.conn, root.id)), ask(ctx.conn, root.id)
+    for _ in range(60):
+        record_call(ctx.conn, _task(ctx).id, "cloud", "step", TokenUsage(input_tokens=5), 0.5, 10)
+    many = _steps(ctx.conn, lambda: ask(ctx.conn, root.id))
+    assert ask(ctx.conn, root.id) == answer
+    assert many <= few * 1.2, (few, many)
+
+
+def test_an_existing_database_gets_the_faster_way_too(tmp_path):
+    from agent.kernel.db import open_db
+
+    old = open_db(tmp_path / "old.db")
+    for (name,) in old.execute("SELECT name FROM sqlite_master WHERE type='index' AND sql LIKE '%tasks(parent_id)%'").fetchall():
+        old.execute(f"DROP INDEX {name}")
+    old.close()
+    new = open_db(tmp_path / "old.db")
+    plan = " ".join(r[3] for r in new.execute("EXPLAIN QUERY PLAN SELECT id FROM tasks WHERE parent_id = 'x'"))
+    new.close()
+    assert plan.startswith("SEARCH"), plan

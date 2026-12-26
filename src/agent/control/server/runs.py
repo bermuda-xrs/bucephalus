@@ -15,7 +15,7 @@ TRACE_EVENTS = ("model.called", "model.returned", "model.thought", "tool.intent"
                 "review.decided", "verify.passed",
                 "verify.failed", "read_first.held", "edit_first.held",
                 "compute_first.held", "pages.unread_held", "verify.continued", "stuck.warned",
-                "stuck.detected", "hook.stop_blocked", "evaluator.returned", "human.message_delivered",
+                "stuck.detected", "hook.stop_blocked", "checkpoint.skipped", "evaluator.returned", "human.message_delivered",
                 "human.approved", "human.denied", "tool.not_exposed", "hook.denied", "delegation.opened", "task.status_changed")
 
 

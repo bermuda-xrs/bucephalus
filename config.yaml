@@ -9,6 +9,7 @@ git_mode: false                     # true = each task commits its files to its 
 backends:
   cloud:
     kind: anthropic
+    api_key_env: ANTHROPIC_API_KEY  # the name of the key, never the key: set it in the environment or on the Keys page
     model: "opus"                   # M1: a tier (opus|sonnet|haiku|fable) resolves to the newest model at start; a full id pins
     reports_prompt_cache: true      # cache_read_input_tokens; UNVERIFIED like the rest of this adapter
                                     # prices come from cost.PRICES by the resolved id; *_cost_per_mtok here would override it
@@ -22,6 +23,7 @@ backends:
 
   review:                            # M13.3 auto-review — MUST differ from the executor
     kind: anthropic
+    api_key_env: ANTHROPIC_API_KEY
     model: "sonnet"
     reports_prompt_cache: true      # cache_read_input_tokens; UNVERIFIED like the rest of this adapter
     context_window: 1000000

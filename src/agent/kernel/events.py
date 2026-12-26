@@ -197,6 +197,13 @@ class EventLog:
         bad, _ = self.verify_from(task_id, None)
         return bad is None, bad
 
+    def last_links(self) -> dict[str, tuple[int, str]]:
+        # one question for all tasks. As bytes, like verify_from: one unreadable text would stop the whole reading
+        rows = self.conn.execute("SELECT t.id, e.seq, CAST(e.hash AS BLOB) FROM tasks t JOIN events e ON e.id = "
+                                 "(SELECT id FROM events WHERE task_id = t.id ORDER BY seq DESC LIMIT 1) "
+                                 "WHERE typeof(e.seq)='integer' AND typeof(e.hash)='text'").fetchall()
+        return {task_id: (seq, h.decode("latin-1")) for task_id, seq, h in rows}
+
     def verify_from(self, task_id: str, known: tuple[int, str] | None) -> tuple[int | None, tuple[int, str] | None]:
         # known is the last link already checked; returns the first broken number, or the new last link
         seq0, prev = known or (-1, GENESIS)

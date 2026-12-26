@@ -33,6 +33,13 @@ def cmd_steer(ctx, args, console) -> int:
     return 0
 
 
+def _without_checkpoints(ctx, task_id: str, otherwise: str) -> str:
+    from .rewind import skipped_checkpoints
+
+    skipped = skipped_checkpoints(ctx, task_id)
+    return f"this task has no checkpoints: they could not be made ({skipped[-1]['why']})" if skipped else otherwise
+
+
 def cmd_diff(ctx, args, console) -> int:
     from .diffview import task_diffs
 
@@ -43,7 +50,7 @@ def cmd_diff(ctx, args, console) -> int:
         if d["truncated"]:
             print("  [cut at 50000 characters]")
     if not got:
-        console.print("no checkpoints: this task changed nothing, or checkpoints were off")
+        console.print(_without_checkpoints(ctx, args.task_id, "no checkpoints: this task changed nothing, or checkpoints were off"), markup=False)
     return 0
 
 
@@ -56,7 +63,7 @@ def cmd_rewind(ctx, args, console) -> int:
             when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(c["at"]))
             console.print(f"--at {c['event']}  step {c['step']}  {when}  {(c['sha'] or '-')[:10]}  {c['entries']} ledger entries")
         if not cps:
-            console.print("this task has no checkpoints")
+            console.print(_without_checkpoints(ctx, args.task_id, "this task has no checkpoints"), markup=False)
         return 0 if cps else 1
     try:
         out = undo(ctx, args.task_id) if args.undo else rewind(ctx, args.task_id, args.step, args.what, args.at)
@@ -64,12 +71,15 @@ def cmd_rewind(ctx, args, console) -> int:
         console.print(str(e), style="red")
         return 1
     if args.undo:
-        console.print("files put back as they were before the last rewind")
+        console.print("files put back as they were before the last rewind"
+                      + ("; to get back what was there until now, run rewind --undo again" if out["undo"] else ""))
     else:
         console.print(f"rewound {args.task_id} to step {out['step']} ({out['what']}); "
                       f"paused, continue with: bucephalus run {args.task_id}")
     if out["kept"]:
-        console.print(f"left as they are, too big for a checkpoint: {', '.join(out['kept'])}", markup=False)
+        console.print(f"left as they are, because they could not be saved or replaced: {', '.join(out['kept'])}", markup=False)
+    if out["missing"]:
+        console.print(f"not brought back, because the checkpoint could not hold them: {', '.join(out['missing'])}", markup=False)
     return 0
 
 
