@@ -490,11 +490,12 @@ function stateCard(it) {
   if (S.drafting.has(it.task_id)) return `<div class="card drafting"><span class="spin"></span>
       <div>Drafting a plan. It reads only what it may read, and changes nothing while it plans.
       A local model takes a minute or more.</div></div>`;
-  if (it.status === "pending" && !p) return `<div class="card"><h3>No plan yet</h3>
+  const failed = it.status === "pending" && it.why ? `<p class="caveat">The plan could not be drafted: ${esc(it.why)}</p>` : "";
+  if (it.status === "pending" && !p) return `<div class="card"><h3>No plan yet</h3>${failed}
       <button class="btn primary" data-action="draft" ${args(it.task_id)}>Draft a plan</button></div>`;
   if (it.status === "pending" && p && p.status === "drafted") return planCard(it);
   if (p && p.status === "rejected" && it.status === "pending") return `<div class="card"><h3>Sent back</h3>
-      <p class="note">The plan was sent back with your comment on the record.</p>
+      <p class="note">The plan was sent back with your comment on the record.</p>${failed}
       <button class="btn" data-action="draft" ${args(it.task_id)}>Draft again</button></div>`;
   if (it.status === "pending" && p.status === "approved") return `<div class="card"><h3>Signed, not started</h3>
       <button class="btn primary" data-action="resumeTask" ${args(it.task_id)}>Run</button></div>`;
@@ -603,26 +604,36 @@ function resumeTask(taskId) {
     catch (e) { toast(e.message, true); }
   });
 }
+async function unsavedSteps(taskId) {   // steps whose files could not be saved first; the save at the very end has no step
+  return (await api(`/tasks/${taskId}/trace`)).filter(e => e.type === "checkpoint.skipped" && e.data.step != null).map(e => e.data);
+}
+function unsavedNote(unsaved) {
+  if (!unsaved.length) return "";
+  const at = [...new Set(unsaved.map(x => x.step))], many = at.length > 1;
+  return `<p class="caveat">The files could not be saved before step${many ? "s" : ""} ${at.slice(0, 20).join(", ")}${at.length > 20 ? " and more" : ""}, so you
+    cannot go back to ${many ? "those points" : "that point"}. What ${many ? "they" : "it"} changed may be missing here, or shown with an earlier step.
+    Reason: ${esc(unsaved[0].why)}</p>`;
+}
 function changesBody() {
-  const {steps} = S.changes;
-  if (!steps.length) return `<p class="note">No file changed in this task, or checkpoints were off.</p>`;
-  return steps.map(d => `<details open><summary>Step ${d.step}: ${esc((d.tools || []).join("; ") || "no call recorded")}</summary>
+  const {steps, unsaved} = S.changes, gap = unsavedNote(unsaved);
+  if (!steps.length) return gap || `<p class="note">No file changed in this task, or checkpoints were off.</p>`;
+  return gap + steps.map(d => `<details open><summary>Step ${d.step}: ${esc((d.tools || []).join("; ") || "no call recorded")}</summary>
     <pre class="code">${d.diff ? esc(d.diff) : "No file changed."}</pre>${d.truncated ? `<p class="note">Cut at 50,000 characters.</p>` : ""}</details>`).join("");
 }
 async function showChanges(taskId) {
   if (S.changes && S.changes.task === taskId) { S.changes = null; return opened(`ch-${taskId}`, false); }
   try {
-    const steps = await api(`/tasks/${taskId}/diff`);
+    const [steps, unsaved] = await Promise.all([api(`/tasks/${taskId}/diff`), unsavedSteps(taskId)]);
     const now = document.getElementById(`ch-${taskId}`);
     if (!now) return;
-    S.changes = {task: taskId, steps};
+    S.changes = {task: taskId, steps, unsaved};
     now.innerHTML = changesBody(); opened(now.id, true);
   } catch (e) { toast(e.message, true); }
 }
 function rewindBody() {
-  const {task, cps, step} = S.rewind;
-  if (!cps.length) return `<p class="note">This task has no checkpoints: it changed nothing.</p>`;
-  return `<label>Go back to <select id="rws-${esc(task)}" data-change="rewindStep">${cps.map(c =>
+  const {task, cps, step, unsaved} = S.rewind, gap = unsavedNote(unsaved);
+  if (!cps.length) return gap || `<p class="note">This task has no checkpoints: it changed nothing, or checkpoints were off.</p>`;
+  return `${gap}<label>Go back to <select id="rws-${esc(task)}" data-change="rewindStep">${cps.map(c =>
       `<option value="${c.event}" ${c.event === step ? "selected" : ""}>before step ${c.step}${
         cps.filter(x => x.step === c.step).length > 1 ? `, ${new Date(c.at * 1000).toLocaleString()}` : ""}</option>`).join("")}</select></label>
     <div class="row"><button class="btn" data-action="doRewind" ${args(task, "code")}>Files only</button>
@@ -635,8 +646,8 @@ async function showRewind(taskId) {
   if (!box) return;
   if (S.rewind && S.rewind.task === taskId) { S.rewind = null; return opened(box.id, false); }
   try {
-    const cps = await api(`/tasks/${taskId}/checkpoints`);
-    S.rewind = {task: taskId, cps, step: cps.length ? cps[cps.length - 1].event : null};
+    const cps = await api(`/tasks/${taskId}/checkpoints`), unsaved = await unsavedSteps(taskId);
+    S.rewind = {task: taskId, cps, unsaved, step: cps.length ? cps[cps.length - 1].event : null};
     const now = document.getElementById(`rw-${taskId}`);
     if (now) { now.innerHTML = rewindBody(); opened(now.id, true); }
   } catch (e) { toast(e.message, true); }
@@ -988,19 +999,33 @@ function toolCard(t, taskId) {
     <span class="name">${open ? `<button class="quiet" data-action="toggleTool" ${args(taskId, t.key)} aria-expanded="${!!t.open}">${t.open ? "▾" : "▸"} ${esc(t.tool)}</button>` : esc(t.tool)}</span><span class="pv" title="${esc(t.preview)}">${esc(t.preview)}</span>
     <span class="res">${res}</span>${toolDetail(t)}</div>`;
 }
+const TO_DRAW = new Map();   // task -> the parts that the next frame draws, however many events come before it
+function drawSoon(taskId, part) {
+  if (!TO_DRAW.size) requestAnimationFrame(drawNow);
+  if (!TO_DRAW.has(taskId)) TO_DRAW.set(taskId, new Set());
+  TO_DRAW.get(taskId).add(part);
+}
+function drawNow() {
+  const due = [...TO_DRAW];
+  TO_DRAW.clear();
+  for (const [taskId, parts] of due) {
+    const tr = trail(taskId), tools = parts.has("tools") && $("#tools-" + taskId);
+    if (tools) tools.innerHTML = tr.tools.map(x => toolCard(x, taskId)).join("");
+    const boxes = parts.has("live") ? [$("#live-" + taskId), taskId === S.traceTask && VIEW !== "normal" && $("#traceLive")] : [];
+    for (const box of boxes) if (box) { box.textContent = tr.live; box.scrollTop = box.scrollHeight; }
+  }
+}
 function onEvent(taskId, name, d) {
   if (name === "task.damaged") { S.damaged.set(taskId, d.detail); return redraw(); }
-  const tr = trail(taskId);
-  const live = $("#live-" + taskId), pre = $("#pre-" + taskId), tools = $("#tools-" + taskId);
-  const redrawTools = () => { if (tools) tools.innerHTML = tr.tools.map(x => toolCard(x, taskId)).join(""); };
+  const tr = trail(taskId), pre = $("#pre-" + taskId);
   if (name === "live.waiting") { tr.waiting = true; if (pre) pre.hidden = false; }
   else if (name === "live.tool_output") {
     tr.live = (tr.live + (d.text || "")).slice(-6000);
-    if (live) { live.textContent = tr.live; live.scrollTop = live.scrollHeight; }
+    drawSoon(taskId, "live");
   } else if (name === "live.token") {
     tr.waiting = false; if (pre) pre.hidden = true;
     tr.live = (tr.live + (d.text || "")).slice(-6000);
-    if (live) { live.textContent = tr.live; live.scrollTop = live.scrollHeight; }
+    drawSoon(taskId, "live");
   } else if (name === "live.step") {
     tr.waiting = false; if (pre) pre.hidden = true;
     tr.step = d.step + 1;
@@ -1008,25 +1033,23 @@ function onEvent(taskId, name, d) {
     updateRing(taskId);
   } else if (name === "tool.called") {
     tr.tools.push({key: d.key || "", tool: d.tool, preview: d.preview || ""});
-    tr.live = ""; if (live) live.textContent = "";
-    redrawTools();
+    tr.live = "";
+    drawSoon(taskId, "live"); drawSoon(taskId, "tools");
   } else if (name === "tool.returned") {
     const t = [...tr.tools].reverse().find(x => x.key === (d.key || "") && x.ok == null);
-    if (t) { t.ok = !!d.ok; t.ms = d.wall_ms; redrawTools(); }
+    if (t) { t.ok = !!d.ok; t.ms = d.wall_ms; drawSoon(taskId, "tools"); }
   } else if (name === "delegation.opened") {
     tr.tools.push({key: "", tool: "delegated", preview: d.child_task_id || d.goal || "a sub-task", ok: true, ms: 0});
-    redrawTools();
+    drawSoon(taskId, "tools");
   } else if (name === "task.status" && TERMINAL(d.status || "")) {
     for (const t of tr.tools) if (t.ok === undefined) t.ok = null;
-    redrawTools();
+    drawSoon(taskId, "tools");
     setTimeout(afterChange, 300);
   } else if (name === "task.status" || name === "budget.updated") {
     clearTimeout(onEvent._t); onEvent._t = setTimeout(afterChange, 1500);
   }
   if (taskId !== S.traceTask || VIEW === "normal") return;
-  if (name === "live.token" || name === "live.tool_output") {
-    const l = $("#traceLive"); if (l) { l.textContent = tr.live; l.scrollTop = l.scrollHeight; }
-  } else if (name.startsWith("tool.") || name === "live.step" || name === "task.status") {
+  if (name.startsWith("tool.") || name === "live.step" || name === "task.status") {
     clearTimeout(S.traceT); S.traceT = setTimeout(loadTrace, 400);
   }
 }
@@ -1096,7 +1119,9 @@ function traceNodes(evs) {
     else if (type === "verify.passed" || type === "verify.failed")
       out.push({lane: "check", kind: "check", label: d.verifier || "check", ok: type === "verify.passed", text: d.detail || "",
                 score: d.score});
-    else if (HOLDS[type]) out.push({lane: "check", kind: "hold", label: HOLDS[type], text: ""});
+    else if (type === "checkpoint.skipped") {
+      if (d.step != null) out.push({lane: "check", kind: "hold", label: "files not saved: this step cannot be undone", text: d.why || ""});
+    } else if (HOLDS[type]) out.push({lane: "check", kind: "hold", label: HOLDS[type], text: ""});
     else if (type === "human.message_delivered") out.push({lane: "model", kind: "human", label: "your message", text: d.text || ""});
     else if (type === "human.approved" || type === "human.denied")
       out.push({lane: "check", kind: "human", label: type === "human.approved" ? "you allowed it" : "you refused it", text: d.tool || ""});
@@ -2272,7 +2297,8 @@ const PANES = {
     const d = await api("/keys");
     return `<h3>Keys</h3><p class="lede">The secrets your config names: the Telegram bot token and any backend's API key. You can
       set or clear one here, but nothing ever shows it back, not even part of it. The console keeps it in a private file in
-      your config folder, outside the workspace and out of backups, and an environment variable of the same name wins.</p>
+      your config folder, outside the workspace and out of backups, and an environment variable of the same name wins. For Claude, an
+      Anthropic sign-in on this computer wins too. A change is used from the next call on.</p>
       <table><tr><th>Key</th><th>Used by</th><th>State</th><th>New value</th><th></th></tr>
       ${d.keys.map(k => `<tr><td><code>${esc(k.name)}</code></td><td>${esc(k.used_by)}</td>
         <td>${k.set ? "Set" + (k.source === "environment" ? " (environment)" : "") : "Not set"}</td>
