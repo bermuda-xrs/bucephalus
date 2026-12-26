@@ -92,6 +92,9 @@ def find(conn: sqlite3.Connection, query: str, layers=None, limit: int = DEFAULT
         scope = f" AND task_id IN ({','.join('?' * len(tasks))})"
         args = sorted(tasks)
     try:
+        # the index cannot look for one layer: it finds the words in the whole history and only then drops the rest
+        if set(layers) == {"skill"} and not conn.execute("SELECT 1 FROM skills WHERE status = 'promoted' LIMIT 1").fetchone():
+            return []
         rows = conn.execute(
             f"""SELECT ref, layer, kind, source, task_id, created_at, taint,
                        snippet(search_index, 0, '', '', ' … ', {SNIPPET_TOKENS})
