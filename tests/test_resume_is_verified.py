@@ -270,3 +270,11 @@ def test_a_record_that_is_really_broken_halts_the_task_and_keeps_its_place(ctx, 
     assert ctx.log.last(task.id, "task.status_changed", since=seq)["payload"]["reason"] == "integrity_halt"
     assert f"chain break at seq {seq}" in [f["detail"] for f in verify_all(ctx.conn, ctx.log, ctx.anchor)]
     assert not ctx.backends["cloud"].calls
+
+
+def test_a_task_that_is_not_there_is_not_resumed(ctx, task):
+    from agent.kernel.integrity import resume
+
+    with pytest.raises(KeyError, match="no such task: t_gone"):
+        resume(ctx.conn, "t_gone", ctx.log, ctx.anchor)
+    resume(ctx.conn, task.id, ctx.log, ctx.anchor)

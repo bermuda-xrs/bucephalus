@@ -84,11 +84,12 @@ def price_of(model: str) -> Price:
     return _highest([m for m in PRICES if tier_of(m) == tier])
 
 
+# read as `FROM run CROSS JOIN calls`: the order is fixed, because SQLite cannot know that a run is small and starts at the calls
 _DOWN = "WITH RECURSIVE run(id) AS (SELECT ? UNION ALL SELECT t.id FROM tasks t JOIN run ON t.parent_id = run.id) "
 
 
 def spent_usd(conn, task_id: str) -> float:
-    return conn.execute(_DOWN + f"SELECT COALESCE(SUM({API_USD}),0) FROM calls c JOIN run ON c.task_id = run.id",
+    return conn.execute(_DOWN + f"SELECT COALESCE(SUM({API_USD}),0) FROM run CROSS JOIN calls c ON c.task_id = run.id",
                         (task_id,)).fetchone()[0]
 
 
@@ -100,7 +101,7 @@ def _tree(root: str) -> str:
     return (_DOWN + "SELECT c.task_id, COUNT(*), COALESCE(SUM(c.input_tokens),0), COALESCE(SUM(c.output_tokens),0), "
             "COALESCE(SUM(c.cache_read_tokens),0), COALESCE(SUM(c.cache_write_tokens),0), "
             f"COALESCE(SUM({API_USD}),0), COALESCE(SUM({PLAN_USD}),0) "
-            "FROM calls c JOIN run ON c.task_id = run.id GROUP BY c.task_id")
+            "FROM run CROSS JOIN calls c ON c.task_id = run.id GROUP BY c.task_id")
 
 
 _FIELDS = ("calls", "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "api_usd", "plan_usd")

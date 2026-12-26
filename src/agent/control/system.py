@@ -129,7 +129,8 @@ def _unpack(zip_path: Path, dest: Path) -> list[str]:
         for n in names:
             out = dest / n
             out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_bytes(z.read(n))
+            with z.open(n) as packed, out.open("wb") as f:
+                shutil.copyfileobj(packed, f)
     return names
 
 

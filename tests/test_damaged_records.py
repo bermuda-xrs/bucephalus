@@ -197,7 +197,9 @@ def test_a_task_that_vanished_during_a_check_is_reported_at_once(ctx, two, monke
         during_the_sweep(monkeypatch, victim.id, lambda: erase(ctx, victim.id))
     else:
         during_the_sweep(monkeypatch, first.id, lambda: erase(ctx, victim.id))
-    assert [f["task_id"] for f in critical(verify_all(ctx.conn, ctx.log, ctx.anchor))] == [victim.id]
+    found = critical(verify_all(ctx.conn, ctx.log, ctx.anchor))
+    assert [f["task_id"] for f in found] == [victim.id]
+    assert ("deleted after it was checkpointed" if anchored else "disappeared during this check") in found[0]["detail"]
 
 
 def test_a_task_made_while_a_check_begins_is_no_alarm(ctx, two, monkeypatch):
