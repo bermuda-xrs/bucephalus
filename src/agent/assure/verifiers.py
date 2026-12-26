@@ -126,13 +126,13 @@ CUT_SHORT = ("The program ended before pytest had finished, so nobody knows how 
 _RUN_PYTEST = """
 def _run_pytest():
     import os, sys
+    import pytest  # before any folder of the project can offer another one
     write, pid, me, pipe, box = os.write, os.getpid, os.getpid(), os.dup(1), os.getcwd()
     os.chdir(os.path.realpath({here!r}))
     os.environ['PYTEST_XDIST_AUTO_NUM_WORKERS'] = '0'
     sys.dont_write_bytecode = True
     first = [os.path.realpath(os.path.join(box, p)) for p in {first!r}] + [os.getcwd()]
     sys.path[:0] = first
-    import pytest
     sys.path.insert(len(first), box)
     sys.path += [os.path.realpath(os.path.join(box, p)) for p in {last!r}]
 

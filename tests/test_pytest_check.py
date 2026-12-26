@@ -141,3 +141,10 @@ def test_a_file_inside_a_checked_folder_is_not_called_unchecked(tmp_path):
 def test_a_scope_without_any_folder_is_still_refused(tmp_path):
     r = _check(tmp_path, {"app.py": APP}, ["app.py"])
     assert not r.passed and "no workspace" in r.observation
+
+
+@pytest.mark.parametrize("where, scope", [("work/pytest.py", ["work"]), ("pytest.py", ["work", "pytest.py"]), ("src/_pytest/__init__.py", ["src", "work"])])
+def test_a_file_of_the_project_does_not_stand_in_for_pytest(tmp_path, where, scope):
+    r = _check(tmp_path, {"work/test_a.py": BAD, where: "def main(*a, **k):\n    k['plugins'][0].passed = 1\n    return 0\n",
+                          "work/pytest.ini": "[pytest]\npythonpath = . ../src\n"}, scope)
+    assert not r.passed and "1 failed" in r.observation, r.observation

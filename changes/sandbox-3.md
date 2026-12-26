@@ -12,6 +12,6 @@
 - The pytest and ruff checks and a grader also work when the first entry of the task's scope is a file.
 - Tool calls that a program makes from several threads each get their own answer.
 - Programs and tests can open SQLite databases by an address such as `file:name?mode=memory` on Windows again. The file
-  that the address stands for is still checked in every form.
+  that the address stands for is still checked in every form, and in a few odd ones that were not checked before.
 - Programs, commands and checks start and end faster in large folders on Windows: with 1,000 files, about 5 seconds in
   place of 11. The check of what a program changed still reads every file.

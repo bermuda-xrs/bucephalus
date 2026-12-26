@@ -307,19 +307,20 @@ def _sqlite_targets(db, uri):
         return []
     if s[:5].lower() != "file:":
         return [s]
+    plain = [] if uri and s[:5] == "file:" else [s]
     body = s[5:].partition("?")[0].partition("#")[0]
     # What the query asks for is left to SQLite: a database in memory has a
     # name too, and that name is in the work directory.
     if body in ("", ":memory:"):
-        return []
+        return plain
     if body.startswith("//"):
         body = "/" + body[2:].partition("/")[2]     # file://host/p -> /p
     body = _unpct(body)
     if not body:
-        return []
+        return plain
     if _STREAMS and len(body) >= 3 and body[0] == "/" and body[2] == ":":
         body = body[1:]                                # /C:/x -> C:/x
-    return [body] if uri and s[:5] == "file:" else [body, s]
+    return [body, *plain]
 
 
 def _check_sqlite(db, uri=False):
@@ -621,6 +622,8 @@ def _audit(event, args):
 if _DENY_SPAWN or _READ_FENCE:
     import sqlite3 as _sq
     _SQ_CONNECT = _sq.connect
+    _INERT = (str, bytes, int, float, bool, type(None))
+    _SQ_CONNECTION = _sq.Connection
 
     def _fenced_connect(*a, **k):
         if a:
@@ -632,6 +635,8 @@ if _DENY_SPAWN or _READ_FENCE:
             a = (*a[:7], uri, *a[8:])
         elif "uri" in k:
             k["uri"] = uri
+        # an own class, or a value that runs code when it is read, can open the same text once more as a plain name
+        uri = uri and all(type(x) in _INERT or x is _SQ_CONNECTION for x in (*a, *k.values()))
         _BUSY.uri = (a[0] if a else k.get("database")) if uri else None
         try:
             c = _SQ_CONNECT(*a, **k)

@@ -163,3 +163,33 @@ def test_an_address_without_uri_is_still_a_plain_name(ctx, task, outside):
     for tail in ("uri=False", ""):
         res = _try(ctx, task, f"sqlite3.connect({outside.as_uri()!r}, {tail}).execute('select * from t')")
         assert "OPENED" not in res["stdout"] and "sandbox:" in res["stdout"], res
+
+
+@pytest.mark.parametrize("sep", ["/", "\\"])
+@pytest.mark.parametrize("head", ["file:?", "file:#", "file:%00", "file::memory:", "file:x?"])
+def test_an_address_that_names_nothing_is_checked_as_the_plain_name_that_it_then_is(ctx, task, workspace, outside, head, sep):
+    r = run_code_action(ctx, task, f"""
+import os, sqlite3
+os.makedirs({head!r}, exist_ok=True) if os.name != "nt" else None
+name = {head!r} + {sep!r} + ".." + {sep!r} + os.path.relpath({str(outside)!r}, os.getcwd())
+try:
+    print("READ", sqlite3.connect(name).execute("select * from sqlite_master").fetchall())
+except (PermissionError, sqlite3.Error) as e:
+    print("refused", type(e).__name__)
+""")
+    assert "refused" in r["stdout"] and "READ" not in r["stdout"], r
+
+
+ODD_CONNECTIONS = {
+    "a class of its own": ["class C(sqlite3.Connection):", "    def __init__(self, database, **k):", "        super().__init__(database)",
+                           "sqlite3.connect(a, factory=C, uri=True).execute('select * from t').fetchone()"],
+    "a number that runs code": ["class N:", "    def __float__(self):", "        sqlite3.Connection(a).execute('select * from t').fetchone()",
+                                "        print('OPENED')", "        return 1.0", "sqlite3.connect(a, timeout=N(), uri=True)", "raise ValueError"],
+}
+
+
+@pytest.mark.parametrize("how", ODD_CONNECTIONS)
+def test_an_address_is_taken_at_its_word_only_where_nothing_else_can_open_it(ctx, task, workspace, outside, how):
+    res = _try(ctx, task, "import os", "a = 'file:work/new.db?/../../' + os.path.relpath(" + repr(str(outside)) + ", 'work')",
+               "os.makedirs('work/new.db?', exist_ok=True) if os.name != 'nt' else None", *ODD_CONNECTIONS[how])
+    assert "OPENED" not in res["stdout"] and "sandbox:" in res["stdout"], res
