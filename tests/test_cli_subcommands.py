@@ -556,7 +556,14 @@ def test_lineage_of_a_task_with_no_sessions_is_exit_1(cli):
 
 def test_github_manages_allowlists_and_polls_nothing_without_a_repo(cli):
     assert "nobody" in cli("github", "list").stdout
-    assert "no repo is allowlisted" in cli("github", "poll", expect=2).stdout
+    assert "git_mode" in cli("github", "poll", expect=2).stdout
+    config = cli.root / "config.yaml"
+    before = config.read_text(encoding="utf-8")
+    config.write_text(before + "git_mode: true\n", encoding="utf-8")
+    try:
+        assert "no repo is allowlisted" in cli("github", "poll", expect=2).stdout
+    finally:
+        config.write_text(before, encoding="utf-8")
     assert "added to trigger" in cli("github", "allow", "alice", "--list", "trigger").stdout
     assert "refused" in cli("github", "allow", "x y", "--list", "merge", expect=1).stdout
 
