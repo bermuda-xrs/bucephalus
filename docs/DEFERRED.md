@@ -37,14 +37,29 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D90 | open: search is BM25 only, and `run` has no writer yet |
 | D105 | open: a GitHub program that stops between a finished task and its push leaves the push undone |
 | D106 | known: what the sandbox still allows, and what was not tried on a real Mac or in the packaged app |
+| D107 | known: small limits left after the third review |
 
 ---
+
+## D107 - what the third review left (2026-12-27)
+
+- With a skill in use, the search for matching skills at the start of a task still reads the whole history.
+- `verify_program` sees only the first folder of a task's scope.
+- A repair round that changes no file can still make an empty commit.
+- An exported conversation gives only the short reason of a failure ("crashed"); the console and the command line give the
+  whole one.
+- `runs/promotions.jsonl` and `runs/outbox.log` are appended without a lock. Two programs that write at the same moment
+  could mix two lines. No check reads them as proof.
+- What GitHub sends for a review comment that polling finds was built from its documentation. The first live poll (D91)
+  shows whether it is right.
+- Plain webhook tasks keep a fifth of the usual budget; only GitHub and Telegram tasks have their own setting.
 
 ## D106 - limits of the sandbox after the second review (2026-12-25)
 
 - The pytest check may read a `.env` or `config.yaml` deeper in the task's folder, because a project's own tests often do.
   `run_code` and `run_command` may not. `run_sandboxed(..., protected_names=True)` would close it for the check too.
-- The guard lives in the same process as the program (D32). A program that searches Python's internals can reach it.
+- The guard lives in the same process as the program (D32). A program that searches Python's internals can reach it. The same
+  holds for the sign by which the pytest check knows that pytest reached its end.
 - On macOS a program that sets its own alarm cancels the one that ends it after its time. Children of a program that may
   start programs can outlive a Bucephalus that was killed, on Linux and macOS.
 - Keeping a file's access list on macOS is tested in CI only. The packaged app's UTF-8 option (`packaging/build.py`) has
