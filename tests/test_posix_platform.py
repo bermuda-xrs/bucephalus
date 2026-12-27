@@ -209,6 +209,24 @@ def test_real_macos_a_saved_file_keeps_its_attribute_and_access_list(tmp_path, r
         subprocess.run(["chmod", "-N", str(old)], check=True)
 
 
+@pytest.mark.parametrize("still_there", [True, False])
+def test_a_process_that_goes_away_during_the_check_is_not_alive(monkeypatch, still_there):
+    from agent.platform import posix
+
+    there = [True]
+
+    def kill(pid, sig):
+        if not there[0]:
+            raise ProcessLookupError(pid)
+
+    def stat(pid):
+        there[0] = still_there
+
+    monkeypatch.setattr(posix.os, "kill", kill)
+    monkeypatch.setattr(posix, "_stat_fields", stat)
+    assert posix.alive(4242) is still_there
+
+
 @POSIX_ONLY
 def test_real_a_child_does_not_outlive_a_caller_that_was_killed(tmp_path):
     from agent.proc import _alive
