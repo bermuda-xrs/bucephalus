@@ -154,7 +154,7 @@ def test_a_link_two_levels_down_is_found(tmp_path):
 
     if not make_dir_link(tmp_path / "w" / "work" / "sub" / "d", tmp_path / "out"):
         pytest.skip("cannot make a junction here")
-    assert ShadowRepo(tmp_path / "s", tmp_path / "w", ["work"])._links() == ["work/sub/d"]
+    assert ShadowRepo(tmp_path / "s", tmp_path / "w", ["work"])._walk([]).links == ["work/sub/d"]
 
 
 def _big(monkeypatch):
