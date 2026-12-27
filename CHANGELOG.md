@@ -113,6 +113,7 @@ what still stands between here and a first iteration.
 - A running task with many calls no longer freezes the page: it is drawn at most once per frame.
 - Rewind and Changes say which steps had no saved copy of the files, and why, in place of "it changed nothing". The
   Verbose view shows it at the step.
+- On Linux, a task or program that ended at the very moment it was looked at could be reported as still running. Now it is not.
 
 ## Tools, plans and approvals, second round - 2026-12-25 (no HARNESS_VERSION change: no prompt bytes)
 

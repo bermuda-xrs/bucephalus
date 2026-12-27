@@ -134,15 +134,21 @@ def _stat_fields(pid: int) -> list[str] | None:
         return None
 
 
-def alive(pid: int) -> bool:
+def _exists(pid: int) -> bool:
     try:
         os.kill(pid, 0)
     except PermissionError:
         return True  # it exists, under another user (Windows: access denied is alive too)
     except OSError:
         return False
+    return True
+
+
+def alive(pid: int) -> bool:
+    if not _exists(pid):
+        return False
     f = _stat_fields(pid)
-    return not (f and f[0] == "Z")
+    return f[0] not in ("Z", "X") if f else _exists(pid)  # no record: it may have gone since the first look
 
 
 PROC = "/proc"
