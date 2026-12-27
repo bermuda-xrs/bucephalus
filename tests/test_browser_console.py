@@ -947,7 +947,8 @@ def test_streamed_words_are_not_announced(console):
     console.page.wait_for_selector(f"#live-{tid}", state="attached")
     console.page.evaluate("id => { for (const w of ['one ', 'two ', 'three']) onEvent(id, 'live.token', {text: w}); }", tid)
     live = console.page.locator(f"#live-{tid}")
-    assert live.inner_text() == "one two three" and live.get_attribute("aria-live") == "off"
+    console.page.wait_for_function("id => document.getElementById('live-' + id).textContent === 'one two three'", arg=tid)
+    assert live.get_attribute("aria-live") == "off"
     assert _news(console) == []
 
 
