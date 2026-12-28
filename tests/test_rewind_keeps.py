@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import subprocess
@@ -524,3 +525,18 @@ def test_an_edit_made_while_a_task_waits_is_saved_before_the_approved_action_run
     assert len(cps) == asked + edited, "a second checkpoint only where there is something new to save"
     rewind(on, task.id, event=cps[-1]["event"], what="code")
     assert _read(workspace) == {"a.txt": "mine" if edited else "before"}
+
+
+def test_the_command_line_says_why_there_are_no_checkpoints(on, task, capsys):
+    from rich.console import Console
+
+    from agent.execute.cli import cmd_diff, cmd_rewind
+
+    args = argparse.Namespace(task_id=task.id, step=None, list=True)
+    for cmd in (cmd_diff, cmd_rewind):
+        cmd(on, args, Console(width=200))
+        assert "could not be made" not in capsys.readouterr().out
+    on.log.append(task.id, "checkpoint.skipped", {"step": 0, "why": "git took too long"})
+    for cmd in (cmd_diff, cmd_rewind):
+        cmd(on, args, Console(width=200))
+        assert "could not be made (git took too long)" in capsys.readouterr().out

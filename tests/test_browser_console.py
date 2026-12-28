@@ -947,7 +947,8 @@ def test_streamed_words_are_not_announced(console):
     console.page.wait_for_selector(f"#live-{tid}", state="attached")
     console.page.evaluate("id => { for (const w of ['one ', 'two ', 'three']) onEvent(id, 'live.token', {text: w}); }", tid)
     live = console.page.locator(f"#live-{tid}")
-    assert live.inner_text() == "one two three" and live.get_attribute("aria-live") == "off"
+    console.page.wait_for_function("id => document.getElementById('live-' + id).textContent === 'one two three'", arg=tid)
+    assert live.get_attribute("aria-live") == "off"
     assert _news(console) == []
 
 
@@ -1513,3 +1514,91 @@ def test_a_stream_that_closes_does_not_drop_a_task_that_was_just_opened(console)
     assert sorted(page.evaluate("[...S.streams.keys()]")) == sorted([tid, "t_other"])
     page.evaluate("closeStreams(); follow()")
     assert page.evaluate("asked.length") == 2, "nothing is asked for when no task is followed"
+
+
+# ---- a model that refuses, many events in a row, and steps whose files were not saved
+
+@pytest.mark.parametrize("loose", [False, True])
+def test_a_plan_that_the_model_refused_keeps_its_reason_on_the_page(console, ctx, monkeypatch, loose):
+    from agent.models.base import NotLoggedIn
+
+    say = "the key was not accepted, save another one on the Keys page"
+
+    def refuse(*a, **k):
+        raise NotLoggedIn(say)
+    tid = console.task("plan this") if loose else console.conversation("plan this", run=False)[1]
+    monkeypatch.setattr(ctx.backends["cloud"], "complete", refuse)
+    console.expect_failure("/plan")
+    console.open(task=tid)
+    console.page.wait_for_selector(f"#t-{tid}")
+    console.page.locator(f"#t-{tid}").get_by_role("button", name="Draft a plan").click()
+    console.shows("could not be drafted: " + say, f"#t-{tid}")
+    console.page.goto("about:blank")
+    console.open(task=tid)
+    console.page.wait_for_selector(f"#t-{tid}")
+    console.shows("could not be drafted: " + say, f"#t-{tid}")
+    monkeypatch.undo()
+    ctx.backends["cloud"].queue(PLAN_A)
+    console.page.locator(f"#t-{tid}").get_by_role("button", name="Draft a plan").click()
+    console.shows("Plan for your signature", f"#t-{tid}")
+    assert say not in console.text(f"#t-{tid}")
+
+
+def test_many_events_in_a_row_are_drawn_once_and_none_is_lost(console):
+    tid = console.task("many calls", "running")
+    console.open(task=tid)
+    page = console.page
+    page.wait_for_selector(f"#tools-{tid}", state="attached")
+    drawn = page.evaluate("""async tid => {
+        const box = document.querySelector('#tools-' + tid);
+        let cards = 0;
+        const seen = new MutationObserver(all => { for (const m of all) cards += [...m.addedNodes].filter(n => n.nodeType === 1).length; });
+        seen.observe(box, {childList: true});
+        for (let i = 0; i < 200; i++) {
+            onEvent(tid, "tool.called", {key: "k" + i, tool: "read_file", preview: "file " + i});
+            onEvent(tid, "tool.returned", {key: "k" + i, ok: i !== 199, wall_ms: 5});
+        }
+        onEvent(tid, "live.token", {text: "the last words"});
+        await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+        return cards; }""", tid)
+    assert drawn == 200, "each card is drawn once"
+    shown = page.locator(f"#tools-{tid} .tool")
+    assert shown.count() == 200 and "failed, 5 ms" in shown.last.inner_text()
+    assert page.locator(f"#live-{tid}").text_content() == "the last words"
+
+
+def _unsaved(ctx, tid, *steps):
+    for step in steps:
+        ctx.log.append(tid, "checkpoint.skipped", {"step": step, "why": "git took too long"})
+
+
+def test_a_step_whose_files_were_not_saved_is_not_called_a_step_that_changed_nothing(console, ctx):
+    tid = console.task("change files", "running")
+    _unsaved(ctx, tid, 0, 3, None)
+    console.set(tid, "done")
+    console.open(task=tid)
+    for button, box in (("Rewind", "rw"), ("Changes", "ch")):
+        console.page.get_by_role("button", name=button).first.click()
+        console.shows("could not be saved before steps 0, 3", f"#{box}-{tid}")
+        said = console.text(f"#{box}-{tid}")
+        assert "git took too long" in said and "changed nothing" not in said and "No file changed" not in said
+
+
+def test_the_saved_steps_can_still_be_chosen_beside_one_that_was_not_saved(console, ctx):
+    tid = console.task("change files", "running")
+    ctx.log.append(tid, "checkpoint.shadow", {"step": 0, "sha": None, "entries": 0})
+    _unsaved(ctx, tid, 1)
+    console.set(tid, "done")
+    console.open(task=tid)
+    console.page.get_by_role("button", name="Rewind").first.click()
+    console.shows("could not be saved before step 1,", f"#rw-{tid}")
+    assert "before step 0" in console.text(f"#rw-{tid}")
+
+
+def test_a_task_that_only_answered_still_says_that_it_changed_nothing(console, ctx):
+    tid = console.task("just answer", "running")
+    _unsaved(ctx, tid, None)
+    console.set(tid, "done")
+    console.open(task=tid)
+    console.page.get_by_role("button", name="Rewind").first.click()
+    console.shows("it changed nothing", f"#rw-{tid}")

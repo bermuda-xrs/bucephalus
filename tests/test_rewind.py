@@ -358,9 +358,9 @@ def test_the_console_goes_to_the_checkpoint_that_it_shows(two_runs):
     ui = JS.read_text(encoding="utf-8")
     code = ("const S = {rewind: null}, esc = String, args = () => '', toast = () => {}, opened = () => {}, afterChange = () => {};\n"
             f"const box = {{id: 'b'}}, document = {{getElementById: () => box}}, api = async () => ({json.dumps(cps)});\n"
-            "let sent; const post = async (_, body) => { sent = body; return {step: 0, kept: []}; };\n"
+            "let sent; const post = async (_, body) => { sent = body; return {step: 0, kept: [], missing: []}; };\n"
             + "\n".join(re.search(rf"^(async )?function {f}\(.*?^}}", ui, re.S | re.M).group(0)
-                        for f in ("rewindBody", "showRewind", "doRewind"))
+                        for f in ("unsavedSteps", "unsavedNote", "rewindBody", "showRewind", "doRewind"))
             + "\n(async () => { await showRewind('t'); await doRewind('t', 'code');"
               " console.log(JSON.stringify({sent, html: box.innerHTML})); })();")
     r = subprocess.run(["node", "-"], input=code, capture_output=True, text=True, encoding="utf-8", timeout=60)

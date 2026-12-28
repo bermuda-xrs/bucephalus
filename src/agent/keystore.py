@@ -65,9 +65,11 @@ def source(name: str) -> str | None:
 
 
 def declared(cfg) -> dict[str, str]:
-    out = {cfg.channels.telegram.token_env: "the Telegram bot"}
-    out.update({b.api_key_env: f"backend {n}" for n, b in cfg.backends.items() if b.api_key_env})
-    return out
+    users: dict[str, list[str]] = {}
+    for n, b in cfg.backends.items():
+        if name := b.key_name:
+            users.setdefault(name, []).append(f"backend {n}")
+    return {cfg.channels.telegram.token_env: "the Telegram bot", **{k: ", ".join(v) for k, v in users.items()}}
 
 
 _retired: set[str] = set()

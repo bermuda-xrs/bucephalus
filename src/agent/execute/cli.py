@@ -33,6 +33,13 @@ def cmd_steer(ctx, args, console) -> int:
     return 0
 
 
+def _without_checkpoints(ctx, task_id: str, otherwise: str) -> str:
+    from .rewind import skipped_checkpoints
+
+    skipped = skipped_checkpoints(ctx, task_id)
+    return f"this task has no checkpoints: they could not be made ({skipped[-1]['why']})" if skipped else otherwise
+
+
 def cmd_diff(ctx, args, console) -> int:
     from .diffview import task_diffs
 
@@ -43,7 +50,7 @@ def cmd_diff(ctx, args, console) -> int:
         if d["truncated"]:
             print("  [cut at 50000 characters]")
     if not got:
-        console.print("no checkpoints: this task changed nothing, or checkpoints were off")
+        console.print(_without_checkpoints(ctx, args.task_id, "no checkpoints: this task changed nothing, or checkpoints were off"), markup=False)
     return 0
 
 
@@ -56,7 +63,7 @@ def cmd_rewind(ctx, args, console) -> int:
             when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(c["at"]))
             console.print(f"--at {c['event']}  step {c['step']}  {when}  {(c['sha'] or '-')[:10]}  {c['entries']} ledger entries")
         if not cps:
-            console.print("this task has no checkpoints")
+            console.print(_without_checkpoints(ctx, args.task_id, "this task has no checkpoints"), markup=False)
         return 0 if cps else 1
     try:
         out = undo(ctx, args.task_id) if args.undo else rewind(ctx, args.task_id, args.step, args.what, args.at)
