@@ -293,3 +293,13 @@ def test_a_lost_connection_is_still_tried_again_when_the_model_name_is_looked_up
     b = AnthropicBackend("cloud", BackendConfig(kind="anthropic", model="opus"), client=NS(models=NS(list=listing)))
     with pytest.raises(Retryable):
         b.complete("p", "t")
+
+
+@pytest.mark.parametrize("var", [NAME, "ANTHROPIC_AUTH_TOKEN"])
+@pytest.mark.parametrize("blank", ["", "  "])
+def test_a_blank_key_in_the_environment_does_not_hide_the_saved_one(service, monkeypatch, var, blank):
+    srv = service()
+    monkeypatch.setenv(var, blank)
+    keystore.put(NAME, SAVED)
+    _backend().complete("p", "t")
+    assert srv.keys == [SAVED]
