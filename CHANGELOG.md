@@ -20,6 +20,8 @@ what still stands between here and a first iteration.
 - Version 31 can open data from 32. After a rewind of the conversation it shows the model only the newest part.
 - On Windows, a sandboxed program's result is no longer lost when its temporary folder is still in use as it ends. The
   folder is tried again for five seconds. One that is in use for longer stays in the temp folder.
+- The console closes promptly with anyio 4.17 (29 December) too. That version waits for a live view that is still open, and
+  a quiet one could take up to 30 seconds to answer. It now answers four times a second.
 
 ## Storage: no lost anchor lines, and a console that stays quick with a long history - 2026-12-26 (no HARNESS_VERSION change: no prompt bytes)
 
