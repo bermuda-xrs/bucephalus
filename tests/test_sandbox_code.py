@@ -481,7 +481,7 @@ def _held_box(seconds):
 
 
 def test_a_folder_that_is_still_in_use_does_not_lose_the_result(monkeypatch):
-    monkeypatch.setattr(sb, "CLEAN_S", 0.5, raising=False)
+    monkeypatch.setattr("agent.scratch.CLEAN_S", 0.5)
     r, box, holder = _held_box(100)
     try:
         assert "done" in _ok(r)["stdout"]
