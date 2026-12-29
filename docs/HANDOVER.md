@@ -51,7 +51,7 @@ One measurement process at a time (`src/agent/runlock.py`); nothing else runs du
 
 ## State
 
-Verified 2026-12-27 against commit `e716623`: ruff and the whole suite on Windows and in WSL2 (Debian, Python 3.11), and CI
+Verified 2026-12-30 against commit `1de1dd9`: ruff and the whole suite on Windows and in WSL2 (Debian, Python 3.11), and CI
 on Windows, Ubuntu and macOS. The frozen gate and the packaged app were last verified 2026-10-26 (`59fa20c`); build them again before a release.
 
 | Fact | Value | Regenerate with |
