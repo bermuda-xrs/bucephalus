@@ -15,8 +15,9 @@ from .app import AppSetupError
 from ..kernel.events import NOT_A_PART
 from ..kernel.receipts import WAIT_S, execute_once, idempotency_key
 from ..kernel.integrity import IntegrityError
+from ..kernel.tasks import SUPERSEDED
 from ..kernel.types import TaskStatus
-from ..retries import begin, failed_before, notice
+from ..retries import WHY, begin, failed_before, notice
 from ..runlock import RunLockBusy, task_lock
 from .client import Gh, GitHubUnreachable, Resp, limited, read_pages
 from .intake import epoch, grown, handle, listed, start_kept
@@ -26,6 +27,9 @@ from .pr import pr_push, pr_state, task_repo
 from . import checks, repair
 
 log = logging.getLogger("agent.github")
+TOLD = frozenset({"crashed", "retry_limit", "already_done"})  # a retry is announced when it starts, and also when there is none
+BY_A_PERSON = frozenset({"human requested", SUPERSEDED})
+NO_PUSH = {"needs_replan": "its plan no longer fits the work, so it needs a new plan"}
 FAILS = (GitHubUnreachable, AppSetupError, OSError, subprocess.SubprocessError)
 
 POLL_EVENTS = {"IssuesEvent": "issues", "IssueCommentEvent": "issue_comment",
@@ -53,7 +57,7 @@ class Waits:
 
 class Unread(GitHubUnreachable):
     def __init__(self, repo: str, r: Resp):
-        said = "it asks us to slow down" if limited(r) else f"answer {r.status}" if r.status else "no answer"
+        said = "it asks us to slow down" if limited(r) else f"answer {r.status}" if r.status else r.error or "no answer"
         super().__init__(f"the events of {repo} could not be read: {said}")
         h = r.headers
         self.after = 0.0
@@ -246,9 +250,51 @@ def _run_one(ctx, gh: Gh, iso, tid: str) -> dict | None:
         entry.update(repair.finish_round(ctx, task, r, iso))
         if "committed" in entry:
             entry.update(_deliver(ctx, gh, task))
-    elif loop.is_done(r.status) and pr_state(ctx.conn, tid).committed:
+    elif loop.is_done(r.status) and _has_work(ctx, task):
         entry.update(_deliver(ctx, gh, task))
+    if why := _not_pushed(ctx, task, r, entry):
+        notice(ctx, tid, "github.trouble", {"text": why})
     return entry
+
+
+def _has_work(ctx, task) -> bool:
+    return pr_state(ctx.conn, task.id).committed and not _empty(ctx, task)
+
+
+def _empty(ctx, task) -> bool:
+    # each run ends with a commit, also one that changed no file
+    from ..gitmode import git, task_branch_where, toplevel
+
+    if (row := ctx.log.first(task.id, "git.committed")) is None:
+        return False
+    top = toplevel(task_branch_where(ctx, task)[1])
+    return top is not None and git(top, "diff", "--quiet", f"{row['payload']['sha']}^", f"refs/heads/bucephalus/{task.id}",
+                                   check=False).returncode == 0
+
+
+def _not_pushed(ctx, task, r, entry: dict) -> str | None:
+    from ..execute.loop import is_done
+
+    seen = ctx.log.first(task.id, "github.event")
+    p = seen["payload"] if seen else {}
+    name = f"{task.id} ({p.get('repo')}#{p.get('number')})"
+    if refused := entry.get("push_refused"):
+        return f"The push of {name} was refused: {refused}"
+    if r.status in TOLD or "round" in entry or r.approval_id or r.status == "paused" and r.reason in BY_A_PERSON:
+        return None
+    if is_done(r.status):
+        if "pushed" in entry or "approval_id" in entry:
+            return None
+        skipped = ctx.log.last(task.id, "git.skipped")
+        why = f"its work could not be committed: {plain(skipped['payload']['why'])}" if skipped else \
+            "it changed no file, so there is nothing to push. Read its answer in the console"
+        return f"{name} is done, but {why}"
+    how = "is paused" if task.status == TaskStatus.PAUSED else "ended without a push"
+    text = f"{name} {how}: {NO_PUSH.get(r.status) or WHY.get(r.status) or plain(r.reason or r.status)}"
+    if r.status == "budget_exhausted":
+        text += (f" (${task.budget.usd:.2f} and {task.budget.seconds} seconds). To give such tasks more, raise "
+                 "limits.channel_task_budget_usd or limits.channel_task_budget_seconds, then ask again on GitHub")
+    return text + (f". What it did so far is on the branch bucephalus/{task.id}" if _has_work(ctx, task) else "")
 
 
 def _broke(ctx, tid: str, e: Exception) -> dict:

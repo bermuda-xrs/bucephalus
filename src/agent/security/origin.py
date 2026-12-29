@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from ..kernel.types import Budget
 from .exposure import UNRESTRICTED, ToolPolicy
 
 LOCAL = "local"
@@ -31,7 +32,7 @@ CHANNEL_DENIED = frozenset({
     "memory_consolidate",
 })
 
-CHANNEL_BUDGET_FRACTION = 0.2
+WEBHOOK_BUDGET_FRACTION = 0.2
 
 
 def is_channel(origin: str | None) -> bool:
@@ -51,12 +52,14 @@ def policy_for(origin: str | None) -> ToolPolicy:
     return ToolPolicy(denied=denied, reason=f"{origin} channel task", denied_prefixes=("mcp__",))
 
 
+def channel_budget(limits) -> Budget:
+    return Budget(usd=limits.channel_task_budget_usd, seconds=limits.channel_task_budget_seconds)
+
+
 def clamp_budget(budget, limits, origin: str | None):
     if not is_channel(origin):
         return budget
-    ceiling_usd = limits.default_task_budget_usd * CHANNEL_BUDGET_FRACTION
-    ceiling_s = limits.default_task_budget_seconds * CHANNEL_BUDGET_FRACTION
-    return budget.model_copy(update={
-        "usd": min(budget.usd, ceiling_usd),
-        "seconds": min(budget.seconds, int(ceiling_s)),
-    })
+    most = channel_budget(limits) if origin != WEBHOOK else Budget(
+        usd=limits.default_task_budget_usd * WEBHOOK_BUDGET_FRACTION,
+        seconds=int(limits.default_task_budget_seconds * WEBHOOK_BUDGET_FRACTION))
+    return budget.model_copy(update={"usd": min(budget.usd, most.usd), "seconds": min(budget.seconds, most.seconds)})

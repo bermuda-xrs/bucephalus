@@ -461,7 +461,7 @@ class BucephalusTUI(App):
             from ..execute.loop import run_task
             try:
                 r = run_task(self.ctx, tid)
-                if r.status == "already_done":
+                if r.status in ("already_done", "refused"):
                     bus.publish(tid, "token", {"text": f"{chr(10)}{r.reason}{chr(10)}"})
             except Exception as e:  # noqa: BLE001
                 bus.publish(tid, "token",

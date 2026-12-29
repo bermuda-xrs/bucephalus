@@ -17,6 +17,7 @@ PHRASE = "apply config"
 TENFOLD = 10
 LIMITS = {"max_steps": int, "max_retries": int, "max_parallel_tools": int,
           "default_task_budget_seconds": int, "default_task_budget_usd": float,
+          "channel_task_budget_seconds": int, "channel_task_budget_usd": float,
           "delegation_min_isolated_tokens": int, "context_fill_ratio": float}
 NO_TENFOLD = {"context_fill_ratio", "delegation_min_isolated_tokens"}
 LONG_FILES = ["pages", "elide", "whole"]
@@ -82,7 +83,7 @@ def _check(path: str, spec: dict, value):
         ok = isinstance(value, int) and not isinstance(value, bool) and value >= (0 if path == "limits.max_retries" else 1)
     elif kind == "float":
         ok = isinstance(value, (int, float)) and not isinstance(value, bool) and (
-            value > 0 or (value == 0 and path == "limits.default_task_budget_usd"))
+            value > 0 or (value == 0 and path in ("limits.default_task_budget_usd", "limits.channel_task_budget_usd")))
         if ok and path == "limits.context_fill_ratio":
             ok = value <= 1
     elif kind == "choice":
@@ -140,7 +141,7 @@ def _loosens(ctx, raw: dict, new: dict, changes: dict) -> list[dict]:
         k = p.split(".", 1)[-1]
         old = _get(raw, p, _defaults(ctx).get(p))
         if p.startswith("limits.") and k in LIMITS and k not in NO_TENFOLD and v > (old or 0) * TENFOLD and (
-                old or k == "default_task_budget_usd"):
+                old or k in ("default_task_budget_usd", "channel_task_budget_usd")):
             out.append({"path": p, "why": f"raised more than {TENFOLD}x ({old} to {v})"})
     rev = _get(new, "autonomy.auto_review_backend", "review")
     same = lambda r: same_model(str(_get(r, f"backends.{rev}.model")), str(_get(r, "backends.cloud.model")))  # noqa: E731

@@ -389,6 +389,17 @@ def test_a_pull_request_that_a_person_ended_is_left_alone(ctx, gh, state):
     assert len([c for c in gh.calls if c[:2] == ("pr", "view")]) == 1
 
 
+@pytest.mark.parametrize("state, said", [("MERGED", {"merged": URL}), ("CLOSED", {"merge_refused": merge.CLOSED})])
+def test_an_approved_merge_of_a_pull_request_that_a_person_ended_meanwhile_is_not_made(ctx, gh, state, said):
+    ctx.config.github.merge = "ask"
+    t = gtask(ctx)
+    ctx.resolve_approval(merge.after_checks(ctx, t.id, gh)["approval_id"], True)
+    gh.view["state"] = state
+    entry = runner.run_pending(ctx, gh)[-1]
+    assert said.items() <= entry.items()
+    assert gh.merged == [] and ("pr", "ready", URL) not in gh.calls
+
+
 def test_a_push_made_while_merging_was_off_is_not_merged_after_the_setting_changed(ctx, gh):
     ctx.config.github.merge = "never"
     gtask(ctx)

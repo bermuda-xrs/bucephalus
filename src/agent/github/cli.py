@@ -48,6 +48,7 @@ def cmd_github(ctx, args, console) -> int:
         for lst in intake.LISTS:
             console.print(Text(f"{lst}: {', '.join(intake.listed(ctx.conn, lst)) or 'nobody'}"))
         console.print(Text(f"mode: {ctx.config.github.mode}; merge: {ctx.config.github.merge}; strangers notified: {ctx.config.github.notify.strangers}"))
+        console.print(Text(f"git_mode: {'on' if ctx.config.git_mode else f'off. {intake.NEEDS_GIT_MODE}'}"))
         policy = ctx.config.github.policy
         console.print(Text(f"unattended credential: {'GitHub App ' + str(policy.app_id) if app.wanted(policy) else 'gh login (no App set up)'}"))
         return 0
@@ -75,6 +76,9 @@ def cmd_github(ctx, args, console) -> int:
             return 1
         console.print(Text(f"the App private key is in the keystore as {app.KEY}; delete {args.name} now"))
         return 0
+    if not ctx.config.git_mode:
+        console.print(Text(f"refused: {intake.NEEDS_GIT_MODE}"))
+        return 2
     try:
         if args.action == "run":
             gh = Gh(cwd=ctx.config.root)

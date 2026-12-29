@@ -150,6 +150,7 @@ def test_poll_without_the_key_prints_the_setup_message_not_a_traceback(ctx, gith
     from agent.github.cli import cmd_github
 
     keystore.remove(app.KEY)
+    ctx.config.git_mode = True
     intake.allow(ctx.conn, "o/r", "repo")
     console = Console(record=True, width=200)
     args = type("A", (), {"action": "poll", "name": "", "list": None})()

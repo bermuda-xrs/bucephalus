@@ -85,6 +85,7 @@ def test_our_own_open_pr_is_found_behind_a_newer_fork_pr(ctx, repo, gh, watchers
     gh.set(prs=[pr_row(66, branch, cross=True), pr_row(3, branch)])
     assert ghpr.pr_push(ctx, t, gh.client)["url"] == "https://github.example/o/r/pull/3"
     assert not gh("pr", "create")
+    assert merge.base_of(ctx.conn, t.id) == "main", "an adopted pull request has no other record of its target branch"
 
 
 def test_the_stored_pr_address_is_used_before_the_branch_name(ctx, repo, gh, watchers):
@@ -325,7 +326,8 @@ def test_a_network_failure_ends_neither_the_poll_nor_the_loop(gh_ctx, monkeypatc
     with pytest.raises(KeyboardInterrupt):
         p.run(sleep)
     assert slept[0] < slept[1] and len(tasks(gh_ctx)) == 1
-    assert len(trouble(gh_ctx)) == 1 and "no network" in trouble(gh_ctx)[0]
+    unread = [t for t in trouble(gh_ctx) if "is not read" in t]
+    assert len(unread) == 1 and "no network" in unread[0]
 
 
 def test_an_error_while_running_tasks_does_not_end_the_loop(gh_ctx, monkeypatch):

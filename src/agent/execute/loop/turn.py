@@ -1,22 +1,24 @@
 from __future__ import annotations
 
+import copy
 import json
 import re
 from typing import Any
 
 from ...config import fill_ratio
 from ... import plan_limit, retries
-from ...cost import BudgetStop, spend_view
+from ...cost import BudgetStop, _spent, spend_view
 from ...models.base import PlanLimit
 from ...kernel.events import canonical, sha256_hex
 from ...kernel.integrity import IntegrityError, checkpoint, resume
 from ...models.ollama import ModelStall
 from ...platform import current
 from ...kernel.tasks import charge, load_task, set_status
-from ...kernel.types import Taint, TaskStatus
+from ...kernel.types import Taint, TaskStatus, TokenUsage
 from ...ledger.compact import enforce_ceiling
 from ...ledger.entries import LedgerEntry, render_tail, sum_tokens
 from ...ledger.prefix import PrefixBuilder, PrefixGuard, system_contract
+from ...security.origin import is_channel
 from ...skills.store import SkillSetChanged
 from ...tokens import Calibration, calibration, count_tokens
 from ..say import take as take_messages
@@ -223,12 +225,13 @@ def _work(ctx, task, retry: retries.Retry | None) -> TaskResult:
 
             stream.publish(task.id, "waiting", {"step": step,
                                                 "backend": backend.name})
+            payer = _within_money(ctx, task, backend, count_tokens(prefix) + count_tokens(tail))
             resp = ctx.call_model(
-                task, backend, "step",
+                task, payer, "step",
                 prefix=prefix,
                 tail=tail,
                 tools=_tool_list(ctx, backend),
-                max_tokens=backend.default_max_tokens(),
+                max_tokens=payer.default_max_tokens(),
                 temperature=0.0,
                 schema=step_schema,
                 on_chunk=stream.token_sink(task.id),
@@ -249,7 +252,8 @@ def _work(ctx, task, retry: retries.Retry | None) -> TaskResult:
 
             parsed = _lost_call(ctx, resp) or _canonical(ctx, backend, parse_action(resp.text), resp.text)
             if _needs_body(ctx, backend, parsed):
-                parsed = _fetch_body(ctx, task, backend, prefix, tail, parsed, step)
+                payer = _within_money(ctx, task, backend, count_tokens(prefix) + count_tokens(tail))
+                parsed = _fetch_body(ctx, task, payer, prefix, tail, parsed, step)
             if parsed.thought or parsed.carry:
                 ctx.log.append(task.id, "model.thought", {"step": step, "thought": parsed.thought, "carry": parsed.carry})
             if parsed.carry and backend.cfg.requires_carry:
@@ -432,6 +436,26 @@ def _work(ctx, task, retry: retries.Retry | None) -> TaskResult:
         ctx.log.append(task.id, "task.crashed",
                        {"error": f"{type(e).__name__}: {e}"})
         return _final_sweep(ctx, task, "crashed", best_answer, 0)
+
+
+MIN_ANSWER = 4096  # thinking is spent from the same allowance, so less would give cut or empty answers
+
+
+def _within_money(ctx, task, backend, prompt_tokens: int):
+    # only a task from outside: one of the user's own may end a little over its budget rather than with a cut answer
+    b = plan_limit.route(ctx, backend)
+    if not is_channel(ctx.task_origin(task.id)) or b.cfg.billing != "api" or b.price.estimated or not b.price.output:
+        return backend
+    spent, cap = _spent(ctx, task.id)
+    prompt = b.price.of(TokenUsage(input_tokens=prompt_tokens))
+    per_token = (b.price.of(TokenUsage(input_tokens=prompt_tokens, output_tokens=1_000_000)) - prompt) / 1e6
+    room = max(MIN_ANSWER, int((cap - spent - prompt) / per_token))
+    if room >= b.cfg.max_output_tokens:
+        return backend
+    # a backend asks for its own max_output_tokens, whatever the call says
+    b = copy.copy(b)
+    b.cfg = b.cfg.model_copy(update={"max_output_tokens": room})
+    return b
 
 
 CALL_CUT = ("Your reply reached the output limit before its tool call{tool} was complete. Nothing was written or run. Send a "

@@ -10,9 +10,10 @@ from pathlib import Path
 
 from ..channel.telegram import send_to_allowed
 from ..execute.isolate import IsolatedResult, IsolationUnavailable, run_isolated
-from ..kernel.types import Budget, Taint, TaskStatus, VerifyResult
+from ..kernel.types import Taint, TaskStatus, VerifyResult
+from ..retries import notice
 from ..runlock import RunLockBusy, task_lock
-from ..security.origin import GITHUB, clamp_budget
+from ..security.origin import GITHUB, channel_budget
 from .checks import FAILED, check_runs
 from .notify import insert, plain
 
@@ -20,7 +21,8 @@ LOG_MAX = 20000
 SHA = re.compile(r"^[0-9a-f]{40}$")
 NOT_RUN = ("not run: no isolation (G-X) is wired, so the PR's tests were not run here; "
            "GitHub's CI runs them after the push")
-
+API_REPOS = "https://api.github.com/repos/"
+UNNAMED = "GitHub did not say which repository the pull request's head is in"
 
 RunIsolated = Callable[..., IsolatedResult]
 
@@ -87,6 +89,12 @@ def _capped_before(ctx, task_id: str) -> bool:
                             "AND json_extract(detail_json,'$.result') LIKE 'stopped%'", (task_id,)).fetchone() is not None
 
 
+def _head_repo(pr: dict) -> str | None:
+    # a polled event can leave the full name out and give only the address
+    r = (pr.get("head") or {}).get("repo") or {}
+    return str(r.get("full_name") or r.get("url") or "").lower().removeprefix(API_REPOS) or None
+
+
 def _not_ours(ctx, task_id: str, repo: str, kind: str, payload: dict) -> str | None:
     row = ctx.log.last(task_id, "pr.opened", "pr.pushed")
     if row is None:
@@ -94,9 +102,10 @@ def _not_ours(ctx, task_id: str, repo: str, kind: str, payload: dict) -> str | N
     pr = row["payload"]
     if kind == "review_comment":
         p = payload.get("pull_request") or {}
-        head_repo = (((p.get("head") or {}).get("repo")) or {}).get("full_name")
-        number = p.get("number")
-        if str(head_repo or "").lower() != repo:
+        number, head_repo = p.get("number"), _head_repo(p)
+        if head_repo is None:
+            return UNNAMED
+        if head_repo != repo:
             return f"the pull request's head is not in {repo}"
         if not isinstance(number, int) or isinstance(number, bool) or \
                 str(pr.get("url") or "").rsplit("/", 1)[-1] != str(number):
@@ -143,6 +152,9 @@ def reenter(ctx, client, event: str, delivery: str, payload: dict, repo: str, ac
         return intake._drop(ctx, actor, f"a {kind} on a branch that is no GitHub task's", payload)
     task, branch = load_task(ctx.conn, row[0]), m.group(0)
     if why := _not_ours(ctx, task.id, repo, kind, payload):
+        if why == UNNAMED:
+            notice(ctx, task.id, "github.trouble", {"text": (
+                f"A review comment of {actor} on {branch} in {repo} was not acted on: {UNNAMED}. Read it on GitHub")})
         return intake._drop(ctx, actor, why, payload)
     n, cap = rounds(ctx.log, task.id), ctx.config.github.repair_rounds
     joining = _joinable(ctx, task)
@@ -195,12 +207,10 @@ def _take(ctx, task, event: str, delivery: str, raw: str, repo: str, actor: str,
         reopen(ctx.conn, ctx.log, task, note, task.budget)
         intake.link(ctx, key, task.id)
         return {"action": "joined", "task_id": task.id, "round": n}
-    lim = ctx.config.limits
     withdraw(ctx.conn, task.id, "pr_merge", ("pending", "approved"))
     ctx.log.append(task.id, "github.repair", {"round": n, "kind": kind, "delivery": delivery, "actor": actor,
                                               "branch": branch})
-    reopen(ctx.conn, ctx.log, task, note, clamp_budget(
-        Budget(usd=lim.default_task_budget_usd, seconds=lim.default_task_budget_seconds), lim, GITHUB))
+    reopen(ctx.conn, ctx.log, task, note, channel_budget(ctx.config.limits))
     intake.link(ctx, key, task.id)
     return {"action": "reopened", "task_id": task.id, "round": n}
 

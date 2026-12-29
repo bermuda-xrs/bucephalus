@@ -6,6 +6,17 @@ an hour. Attended work (`bucephalus pr`, the console's "open PR") keeps your `gh
 
 Until the App is set up, unattended work also uses your `gh` login.
 
+## Before you start
+
+1. Install the GitHub CLI, `gh`, from https://cli.github.com and sign in with `gh auth login`. Bucephalus makes every
+   GitHub call through it, also when the App is set up.
+2. Turn on git mode: put `git_mode: true` at the top level of your `config.yaml` and start Bucephalus again. It is off by
+   default. With it each task works in its own folder and commits to its own branch, `bucephalus/<task id>`, and your
+   checkout is left alone. Without it there is nothing to push, so `bucephalus github poll` and `bucephalus github run`
+   refuse to start, and events that arrive by webhook are kept until it is on.
+3. Each GitHub task may use $0.50 and 600 seconds. To change that, set `channel_task_budget_usd` and
+   `channel_task_budget_seconds` under `limits` in `config.yaml`. The text of an issue cannot raise them.
+
 ## 1. Create the App
 
 1. Open https://github.com/settings/apps/new (for an organization: the organization's Settings, Developer settings,
@@ -73,6 +84,8 @@ Until the App is set up, unattended work also uses your `gh` login.
   events, or logs. The App key is removed from every child environment like any keystore key.
 - If something is missing (the key, `app_id` or `installation_id`) or GitHub refuses the token, Bucephalus says
   which part and points here. `bucephalus github poll` stops with that message; an approved push is kept and tried again.
+- When a GitHub task ends without a push (no budget or steps left, stuck, failed, or no file changed), you get one
+  notification that says why: `bucephalus notifications`, the console, and Telegram if it is on.
 
 To stop using the App, remove `app_id` and `installation_id` from `config.yaml`, run `bucephalus github app-forget`,
 then uninstall the App on GitHub.

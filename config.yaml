@@ -2,6 +2,10 @@ db_path: "./agent.db"
 anchor_path: "./anchor/chain.anchor"
 skills_path: "./skills_store"
 
+git_mode: false                     # true = each task commits its files to its own branch, bucephalus/<task id>. Your own
+                                    # branch stays as it is. GitHub tasks need it: without it nothing can be pushed, so
+                                    # `github poll` and `github run` refuse to start. See docs/GITHUB_APP.md
+
 backends:
   cloud:
     kind: anthropic
@@ -99,6 +103,8 @@ limits:
   context_fill_ratio: 0.28          # HARD CAP — see M3.4
   default_task_budget_usd: 0.50
   default_task_budget_seconds: 600
+  channel_task_budget_usd: 0.50     # for each task that starts from GitHub or Telegram; nothing in the message can raise it
+  channel_task_budget_seconds: 600
   max_steps: 24
   delegation_min_isolated_tokens: 1000
   board_lease_seconds: 900

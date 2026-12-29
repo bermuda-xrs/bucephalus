@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from agent.control import webhooks
 from agent.control.server import create_app
 from agent.kernel.tasks import load_task
-from agent.security.origin import CHANNEL_BUDGET_FRACTION, CHANNEL_DENIED, CHANNEL_ORIGINS, WEBHOOK, is_channel
+from agent.security.origin import CHANNEL_DENIED, CHANNEL_ORIGINS, WEBHOOK, WEBHOOK_BUDGET_FRACTION, is_channel
 from test_console_reskin_guards import HTML, UI, _calls
 
 GOAL = "Summarise the delivered notes"
@@ -98,7 +98,7 @@ def test_a_delivery_makes_one_pending_channel_task_whose_goal_never_holds_the_bo
     assert t.contract.artifact_scope == ["work"]
     assert CHANNEL_DENIED <= ctx.tool_policy(t.id).denied
     limits = ctx.config.limits
-    assert t.budget.usd <= limits.default_task_budget_usd * CHANNEL_BUDGET_FRACTION + 1e-9
+    assert t.budget.usd <= limits.default_task_budget_usd * WEBHOOK_BUDGET_FRACTION + 1e-9
 
 
 def test_the_body_arrives_as_an_untrusted_file_on_the_tasks_chain(ctx, sender, hook):

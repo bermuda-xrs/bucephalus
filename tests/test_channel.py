@@ -25,7 +25,6 @@ from agent.security.capabilities import gate_tool_call  # noqa: E402
 from agent.security.exposure import UNRESTRICTED, ToolNotExposed  # noqa: E402
 from agent.security.exposure import check as exposure_check  # noqa: E402
 from agent.security.origin import (  # noqa: E402
-    CHANNEL_BUDGET_FRACTION,
     CHANNEL_DENIED,
     TELEGRAM,
     is_channel,
@@ -263,9 +262,8 @@ def test_the_budget_ceiling_is_clamped_and_durable(bot):
     out = bot.handle_update(message())
     task = load_task(bot.ctx.conn, out["task_id"])
     limits = bot.ctx.config.limits
-    assert task.budget.usd <= limits.default_task_budget_usd * CHANNEL_BUDGET_FRACTION
-    assert task.budget.seconds <= int(
-        limits.default_task_budget_seconds * CHANNEL_BUDGET_FRACTION)
+    assert task.budget.usd <= limits.channel_task_budget_usd
+    assert task.budget.seconds <= limits.channel_task_budget_seconds
 
     reloaded = load_task(bot.ctx.conn, out["task_id"])
     assert reloaded.budget.usd == task.budget.usd, (

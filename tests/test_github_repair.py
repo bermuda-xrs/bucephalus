@@ -15,7 +15,7 @@ from agent.execute.loop.outcome import finish
 from agent.github import checks, client as ghclient, intake, merge, repair, runner
 from agent.kernel.tasks import load_task
 from agent.security.capabilities import gate_tool_call
-from agent.security.origin import CHANNEL_BUDGET_FRACTION, GITHUB
+from agent.security.origin import GITHUB
 from test_github_intake import EVIL, comment, gh_ctx, issue  # noqa: F401
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
@@ -174,7 +174,7 @@ def test_a_review_comment_reenters_the_same_task_and_worktree(opened):
     assert (before / "work" / intake.INBOX / "r1.json").is_file(), "the comment lands in the same worktree"
     assert EVIL not in t.contract.goal and "review comment" in t.contract.goal
     lim = ctx.config.limits
-    assert t.budget.usd <= lim.default_task_budget_usd * CHANNEL_BUDGET_FRACTION + 1e-9
+    assert t.budget.usd <= lim.channel_task_budget_usd
     assert t.budget.spent_seconds == 0
 
 
