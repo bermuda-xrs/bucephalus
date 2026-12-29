@@ -11,6 +11,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
 
@@ -494,6 +495,22 @@ def _outermost(scopes: list, workdir: str) -> list:
     return [s for i, s in enumerate(scopes) if not any(inside(i, j) for j in range(len(scopes)))]
 
 
+CLEAN_S = 5
+
+
+@contextmanager
+def _scratch():
+    tmp = tempfile.TemporaryDirectory(prefix="bucephalus_sbx_", ignore_cleanup_errors=True)
+    try:
+        yield tmp.name
+    finally:
+        end = time.monotonic() + CLEAN_S
+        tmp.cleanup()
+        while os.path.exists(tmp.name) and time.monotonic() < end:  # Windows lets go of a stopped program's folder late
+            time.sleep(0.1)
+            tmp.cleanup()
+
+
 def run_sandboxed(
     code: str,
     allowed_paths: list[str] | None = None,
@@ -519,7 +536,7 @@ def run_sandboxed(
     if note:
         notes.append(note)
 
-    with tempfile.TemporaryDirectory(prefix="bucephalus_sbx_") as tmp:
+    with _scratch() as tmp:
         # One name for the work directory everywhere - cwd, TEMP, the guard.
         # The guard fences by the resolved name; given the unresolved one (an
         # 8.3 short name, C:\Users\RUNNER~1\..., or a symlinked TMPDIR),

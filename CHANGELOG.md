@@ -18,6 +18,8 @@ what still stands between here and a first iteration.
 - The fixed prompt text is the same as in 31. A run can still end differently: the pytest check passes only when pytest
   reached its end, and a program's version of a database that is open elsewhere is not written back.
 - Version 31 can open data from 32. After a rewind of the conversation it shows the model only the newest part.
+- On Windows, a sandboxed program's result is no longer lost when its temporary folder is still in use as it ends. The
+  folder is tried again for five seconds. One that is in use for longer stays in the temp folder.
 
 ## Storage: no lost anchor lines, and a console that stays quick with a long history - 2026-12-26 (no HARNESS_VERSION change: no prompt bytes)
 
