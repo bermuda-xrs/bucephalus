@@ -303,3 +303,23 @@ def test_a_blank_key_in_the_environment_does_not_hide_the_saved_one(service, mon
     keystore.put(NAME, SAVED)
     _backend().complete("p", "t")
     assert srv.keys == [SAVED]
+
+
+@pytest.mark.parametrize("real", [NAME, "ANTHROPIC_AUTH_TOKEN"])
+def test_a_blank_variable_does_not_hide_the_other_one(service, monkeypatch, real):
+    srv = service()
+    monkeypatch.setenv(NAME, "  ")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "  ")
+    monkeypatch.setenv(real, IN_ENV)
+    keystore.put(NAME, SAVED)
+    _backend().complete("p", "t")
+    assert srv.keys == [IN_ENV]
+
+
+@pytest.mark.parametrize("var", [NAME, "ANTHROPIC_AUTH_TOKEN"])
+def test_only_a_blank_key_is_no_key(service, monkeypatch, var):
+    srv = service()
+    monkeypatch.setenv(var, "  ")
+    with pytest.raises(BackendError, match="Keys page"):
+        _backend().complete("p", "t")
+    assert srv.keys == [] and keystore.source(var) is None

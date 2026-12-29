@@ -36,11 +36,12 @@ what still stands between here and a first iteration.
 
 ## A second look at the sandbox and the test checks - 2026-12-26 (no HARNESS_VERSION change: no prompt bytes)
 
-- A database that another program has open is safe from the agent's programs. When a program works on a copy of your
-  files, its version of an SQLite database is written back only if nobody else has the database open and nothing changed
-  in it meanwhile, its `-wal` and `-journal` files included. Otherwise your version stays as it is, and a note says that
-  the program's version was not written. If the disk is full halfway, the version from before is put back. Close the app
-  that has the database open and run the program again to keep its changes.
+- A database that another program has open is safe when the agent's program works on a copy of your files (the usual case
+  on Windows; elsewhere a program works in the folder itself). The program's version of an SQLite database is written back
+  only if nobody else has the database open and nothing changed in it meanwhile, its `-wal` and `-journal` files included.
+  Otherwise your version stays as it is, and a note says that the program's version was not written. If the disk is full
+  halfway, the version from before is put back. Close the app that has the database open and run the program again to keep
+  its changes.
 - The pytest check passes only when pytest itself reached its end. Tests, or code under test, that end the whole program
   early are no longer a pass, and neither is a run that was told to stop, or a failed test with a good exit code.
 - The usual layout with `src` and `tests` works in the pytest check: tests can import the other folders and files of the
@@ -66,14 +67,15 @@ what still stands between here and a first iteration.
   and names them.
 - A checkpoint that took longer than 120 seconds no longer stops all later ones: the next one goes on where it stopped. After
   three in a row that took too long, the task tries no more in that run. `rewind` says why a task has no checkpoints.
-- A rewind that stops half way, for example on a full disk, can be undone.
+- A rewind that stops half way, for example on a full disk, can be undone once there is space again.
 - A task that changes nothing makes no checkpoint. The first checkpoint of a folder with 1,000 files took 2 seconds in place of
   10, and left 49 files on disk in place of 1,047.
 - The list of changes of a task starts the same few git programs for any number of checkpoints.
 - The conversation stored with each checkpoint holds only what is new since the one before. Everything that older versions stored
   still loads. An older version can open a task made by this one and rewind its files, but after a rewind of the conversation it
   shows the model only the newest part.
-- What you change while a task waits for your approval is saved before the approved action runs.
+- What you change while a task waits for your approval is saved before the approved action runs. If it cannot be saved, the
+  action still runs, and Rewind says that this step has no saved copy.
 
 ## The first GitHub task and the first Telegram message - 2026-12-26 (no HARNESS_VERSION change: no prompt bytes)
 
@@ -104,7 +106,7 @@ what still stands between here and a first iteration.
 - The Keys page offers `ANTHROPIC_API_KEY`, also with a config from before this version, and the key saved there is
   used. The order is: the environment variable or `.env`, then an Anthropic sign-in on this computer, then the saved
   key. If you give a backend its own `api_key_env`, the key of that name comes first. A key that you save or remove
-  counts from the next call on, without a restart.
+  counts from the next call on, without a restart. A variable that holds only spaces does not hide the saved key.
 - When a model refuses or cannot be reached, the console says why and what to do: a missing key, a wrong key and where
   it came from, no credit, no connection. Before, it said only "Internal error". The reason also stays on the task, for
   a plan that could not be drafted and for a run that failed. Keys and the private parts of addresses are taken out of

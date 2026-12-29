@@ -53,7 +53,7 @@ def _read() -> dict[str, str]:
 
 
 def get(name: str) -> str | None:
-    return (os.environ.get(name) or _read().get(name) or "").strip() or None
+    return ((os.environ.get(name) or "").strip() or _read().get(name) or "").strip() or None
 
 
 def names() -> list[str]:
@@ -61,7 +61,7 @@ def names() -> list[str]:
 
 
 def source(name: str) -> str | None:
-    return "environment" if os.environ.get(name) else "console" if _read().get(name) else None
+    return "environment" if (os.environ.get(name) or "").strip() else "console" if _read().get(name) else None
 
 
 def declared(cfg) -> dict[str, str]:

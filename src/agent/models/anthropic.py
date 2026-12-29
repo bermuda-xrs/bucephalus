@@ -91,13 +91,15 @@ def _note_partial(watch: StallWatch, stream) -> None:
 def _from_environment() -> tuple[str, dict[str, str]]:
     for k in ("api_key", "auth_token"):
         name = f"ANTHROPIC_{k.upper()}"
-        if v := os.environ.get(name):
-            return f"from {name} in the environment or .env", {k: v.strip()} if v != v.strip() else {}
+        if v := (os.environ.get(name) or "").strip():
+            return f"from {name} in the environment or .env", {k: v}
     return "from the Anthropic sign-in on this computer", {}
 
 
 def _can_sign_in(client) -> bool:
-    return bool(getattr(client, "credentials", None) or {"x-api-key", "authorization"} & {k.lower() for k in client.default_headers})
+    headers = {k.lower(): v for k, v in client.default_headers.items() if isinstance(v, str)}
+    key, token = headers.get("x-api-key") or "", headers.get("authorization") or ""
+    return bool(getattr(client, "credentials", None) or key.strip() or token.removeprefix("Bearer ").strip())
 
 
 class AnthropicBackend(BackendBase):
