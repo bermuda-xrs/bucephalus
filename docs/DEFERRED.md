@@ -35,7 +35,6 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 | D103 | open: G-E self-hosted Actions runner is planned, not built |
 | D104 | open: G-F read-only GitHub MCP server is planned, not built |
 | D90 | open: search is BM25 only, and `run` has no writer yet |
-| D105 | open: a GitHub program that stops between a finished task and its push leaves the push undone |
 | D106 | known: what the sandbox still allows, and what was not tried on a real Mac or in the packaged app |
 | D107 | known: small limits left after the third review |
 
@@ -45,11 +44,10 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 
 - With a skill in use, the search for matching skills at the start of a task still reads the whole history.
 - `verify_program` sees only the first folder of a task's scope.
-- A repair round that changes no file can still make an empty commit.
 - An exported conversation gives only the short reason of a failure ("crashed"); the console and the command line give the
   whole one.
-- `runs/promotions.jsonl` and `runs/outbox.log` are appended without a lock. Two programs that write at the same moment
-  could mix two lines. No check reads them as proof.
+- A GitHub task whose program stops in the moment between its end and the note that it is ready to push is still not pushed;
+  `bucephalus pr <task>` does it by hand.
 - What GitHub sends for a review comment that polling finds was built from its documentation. The first live poll (D91)
   shows whether it is right.
 - A wait that Telegram asks for is kept up to a minute; a longer one is tried again after a minute.
@@ -69,14 +67,6 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 - Keeping a file's access list on macOS is tested in CI only. The packaged app's UTF-8 option (`packaging/build.py`) has
   not been built yet.
 - Copilot (D97) gives no sign that an answer was cut at the output limit, so a cut tool call is not noticed there.
-
-## D105 - a finished GitHub task whose push was lost (2026-12-25)
-
-A GitHub task that was running when its program stopped is taken up again, and so is a lost merge step. One gap is left:
-when the program stops after the task is done and before its push, or before the question about the push, nobody takes up
-the push. A repair round that is stopped at that point stays open. The work is in the task's worktree, and
-`bucephalus pr <task>` pushes it by hand.
-**What closes it:** the poller takes up done tasks without a push, with care for tasks from before that change.
 
 ## D104 - G-F read-only GitHub MCP server: planned, not built (2026-12-21, Wave D)
 
@@ -602,9 +592,7 @@ real queries justifies them (the `ponytail:` note at `find`). `run` is a kind wi
 G-B and G-N are built and tested against a fake client; nothing has called GitHub. Open:
 - No live call. `Gh.api` parses `gh api --include`; its 304 and rate-limit handling has only met fakes. The first
   `bucephalus github poll` against a real repo closes this.
-- GitHub ends a delivery that is not answered within 10 seconds. The route answers after the event is handled, which can take
-  longer in a large repository; press Redeliver on GitHub's page then. Polling does not have this limit.
-- A pull request that GitHub's merge queue drops is not merged again; the notice says that it was queued.
+- A webhook event waits for `github poll` or `github run`; nothing else starts its task.
 - Reaching the webhook needs a tunnel the user runs (Cloudflare Tunnel or Tailscale Funnel) to the console's
   loopback port (D83 stands: nothing listens beyond loopback).
 - Tasks run in the console's own checkout: an event starts a task only when its repo is that checkout's `origin`.
@@ -641,7 +629,7 @@ G-C is built and tested against a fake transport and a test RSA key; nothing has
 - The offer is a line after `bucephalus run`, a button in the console, and a line after the editor's answer
   (closed 2026-12-14).
 - A protected branch is found with `gh api repos/{owner}/{repo}/branches/<branch>`; a 404 (a new branch) counts as
-  unprotected, and rulesets are not read. GitHub still enforces them at push time.
+  unprotected, and rulesets are not read. GitHub enforces them at push time, and its answer names the rule.
 - `github_actor` is filled for GitHub-started tasks (G-B) and is the requester there; the merge commit's names
   are still open (D96).
 

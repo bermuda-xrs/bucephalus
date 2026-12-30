@@ -13,7 +13,7 @@ from typing import Protocol
 
 from .. import keystore, retries
 from ..execute.loop import run_task
-from ..kernel.asks import answers, owner, to_resume
+from ..kernel.asks import answers, owner, to_resume, to_run
 from ..kernel.db import chain_lock, transaction
 from ..kernel.events import NOT_A_PART, EventLog, sha256_hex
 from ..kernel.tasks import create_task, load_task, set_status
@@ -590,9 +590,9 @@ class TelegramBot:
         self._reply(cb_id, "approved" if out["approved"] else "denied")
         # either way the task resumes: a refusal is consumed at its next start, and it carries on without the action
         if self.queued:
-            self._resume.append(self._owner(task_id))
+            self._resume.append(to_run(self.ctx.conn, task_id))
         else:
-            self.run(self._owner(task_id))
+            self.run(to_run(self.ctx.conn, task_id))
         return {"action": decision, "task_id": task_id, "sender": str(sender)}
 
     def poll_once(self, timeout: int | None = None) -> list[dict]:
@@ -629,7 +629,7 @@ class TelegramBot:
         rows = self.ctx.conn.execute(
             "SELECT a.id, a.task_id FROM approvals a JOIN tasks t ON t.id=a.task_id WHERE t.origin=? AND a.consumed_at IS NULL "
             "AND a.status IN ('approved', 'denied') AND a.decided_at<=?", (TELEGRAM, time.time() - after_s)).fetchall()
-        fresh = {aid: self._owner(tid) for aid, tid in rows if aid not in self._taken}
+        fresh = {aid: to_run(self.ctx.conn, tid) for aid, tid in rows if aid not in self._taken}
         for task_id in to_resume(self.ctx.conn, TELEGRAM) if fresh else ():
             if ids := {aid for aid, tid in fresh.items() if tid == task_id}:
                 self._taken |= ids

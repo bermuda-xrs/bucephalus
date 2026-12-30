@@ -71,6 +71,10 @@ def _waits(ctx, task) -> str | None:
         return f"The task of {name} waits for an answer"
     if task.status == TaskStatus.DONE and _push_asked(ctx, task.id):
         return f"The push of {name} waits for an answer"
+    if task.status == TaskStatus.DONE:
+        from .runner import _unfinished_push
+        if _unfinished_push(ctx, task.id):
+            return f"The push of {name} has not been made yet"
     return None
 
 
@@ -258,7 +262,7 @@ def finish_round(ctx, task, result, run_isolated: RunIsolated | None) -> dict:
         ctx.log.append(task.id, "verify.passed" if j.passed else "verify.failed",
                        {"verifier": j.verifier_id, "score": round(j.score, 4), "detail": j.observation})
         record["judge"] = "pass" if j.passed else "fail"
-        sha = git_commit(ctx, task) if j.passed else None
+        sha = git_commit(ctx, task, empty=False) if j.passed else None
         outcome = "committed" if sha else "checks failed" if not check.passed else \
             "judge failed" if not j.passed else "nothing to commit"
     ctx.log.append(task.id, "github.repaired", {**record, "sha": sha, "result": outcome})

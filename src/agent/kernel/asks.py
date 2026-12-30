@@ -74,8 +74,20 @@ def owner(conn, task_id: str) -> str:
     return task_id
 
 
+def to_run(conn, task_id: str) -> str:
+    # a delegated task goes on inside the one that waits for it, never on its own
+    top, log = owner(conn, task_id), EventLog(conn)
+    parent = conn.execute("SELECT parent_id FROM tasks WHERE id=?", (top,)).fetchone()[0]
+    if parent is None or not log.has(parent, "delegation.opened", match={"child_task_id": top}):
+        return top
+    item = log.last(parent, "board.item_taken", "board.item_paused", "board.item_unpaused", match={"child": top})
+    if item is not None and item["type"] == "board.item_paused":
+        return parent
+    return parent if conn.execute("SELECT 1 FROM tasks WHERE id=? AND status='running'", (parent,)).fetchone() else top
+
+
 def to_resume(conn, origin: str) -> list[str]:
-    ids = dict.fromkeys(owner(conn, a.task_id) for a in answers(conn, origin=origin) if a.question not in ("pr_push", "pr_merge"))
+    ids = dict.fromkeys(to_run(conn, a.task_id) for a in answers(conn, origin=origin) if a.question not in ("pr_push", "pr_merge"))
     return [t for t in ids if conn.execute("SELECT 1 FROM tasks WHERE id=? AND status='paused'", (t,)).fetchone()]
 
 

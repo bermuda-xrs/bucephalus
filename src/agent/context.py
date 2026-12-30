@@ -405,10 +405,13 @@ class AgentContext:
                 self.skills.record_invocation(sid, task_id, success)
 
     def record_promotion(self, skill_id: str, detail: dict) -> None:
+        from .kernel.integrity import _only_writer
+
         path = self.config.resolve_state("runs") / "promotions.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps({"skill_id": skill_id, "at": time.time(), **detail}) + "\n")
+        line = json.dumps({"skill_id": skill_id, "at": time.time(), **detail}) + "\n"
+        with _only_writer(path.with_name(path.name + ".lock")), path.open("a", encoding="utf-8") as f:
+            f.write(line)
 
     def seed_entries(self, task) -> list[LedgerEntry]:
         entries = [
