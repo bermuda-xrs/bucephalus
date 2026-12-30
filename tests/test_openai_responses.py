@@ -98,7 +98,7 @@ def test_function_call_maps_to_anthropic_shaped_raw():
     assert r.raw["content"] == [{"type": "tool_use", "id": "call_9", "name": "read_file",
                                  "input": {"path": "a.py"}}]
     assert c.sent[0]["json"]["tools"] == [{"type": "function", "name": "read_file", "description": "read",
-                                          "parameters": TOOLS[0]["input_schema"]}]
+                                          "parameters": TOOLS[0]["input_schema"], "strict": False}]
 
 
 def test_schema_goes_to_text_format():

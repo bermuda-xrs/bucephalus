@@ -68,8 +68,8 @@ class Unread(GitHubUnreachable):
 
 
 class Poller:
-    def __init__(self, ctx, client):
-        self.ctx, self.client = ctx, client
+    def __init__(self, ctx, client, say=None):
+        self.ctx, self.client, self.say = ctx, client, say
         self.etag: dict[str, str] = {}
         self.modified: dict[str, str] = {}
         self.waits = Waits()
@@ -151,6 +151,8 @@ class Poller:
         log.warning(text)
         if first:
             notice(self.ctx, None, "github.trouble", {"text": text})
+            if self.say:
+                self.say(text)
 
     def poll(self) -> float:
         left = self.due - time.time()
@@ -190,6 +192,9 @@ class Poller:
         return self.poll()
 
     def run(self, sleep=time.sleep) -> None:
+        if self.say:
+            repos = ", ".join(listed(self.ctx.conn, "repo"))
+            self.say(f"polling {repos}; Ctrl+C to stop")
         while True:
             try:
                 wait = self.step()

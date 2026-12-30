@@ -9,9 +9,13 @@ from .. import keystore
 from ..config import KEY_NAMES, BackendConfig
 from ..cost import price
 from ..kernel.types import ModelResponse, TokenUsage
+from ..tokens import count_tokens
 from . import tiers
 from .base import CUT, BackendBase, BackendError, Billing, NotLoggedIn, Retryable, retry_after
 from .stall import StallWatch, injected_stall, injecting_timeout, next_call_index
+
+# thinking is spent from the same allowance; turn.py uses this floor for the same reason
+MIN_ANSWER = 4096
 
 
 # error types that arrive inside a stream, after HTTP 200
@@ -102,6 +106,13 @@ def _can_sign_in(client) -> bool:
     return bool(getattr(client, "credentials", None) or key.strip() or token.removeprefix("Bearer ").strip())
 
 
+def _tokens_for(cfg: BackendConfig, max_tokens: int, thinking: dict | None, prefix: str, tail: str) -> int:
+    n = max(max_tokens, cfg.max_output_tokens)
+    if n >= MIN_ANSWER or not thinking or thinking.get("type") == "disabled":
+        return n
+    return max(n, min(MIN_ANSWER, cfg.budgeted_window - count_tokens(prefix) - count_tokens(tail)))
+
+
 class AnthropicBackend(BackendBase):
     def __init__(self, name: str, cfg: BackendConfig, client=None):
         super().__init__(name, cfg)
@@ -184,7 +195,6 @@ class AnthropicBackend(BackendBase):
 
         kwargs: dict = {
             "model": self.model,
-            "max_tokens": max(max_tokens, self.cfg.max_output_tokens),
             "system": [
                 {
                     "type": "text",
@@ -196,6 +206,7 @@ class AnthropicBackend(BackendBase):
         }
         if tools:
             kwargs["tools"] = tools
+            kwargs["tool_choice"] = {"type": "auto", "disable_parallel_tool_use": True}
 
         output_config: dict = {}
         if effort := tiers.effort_param(r, self.cfg.effort):
@@ -205,8 +216,10 @@ class AnthropicBackend(BackendBase):
         if output_config:
             kwargs["output_config"] = output_config
 
-        if thinking := tiers.thinking_param(r, self.cfg.thinking, self.cfg.effort):
+        thinking = tiers.thinking_param(r, self.cfg.thinking, self.cfg.effort)
+        if thinking:
             kwargs["thinking"] = thinking
+        kwargs["max_tokens"] = _tokens_for(self.cfg, max_tokens, thinking, prefix, tail)
 
         with StallWatch(f"anthropic|{self.model}") as watch:
             return self._call(client, kwargs, watch, on_chunk, t0)

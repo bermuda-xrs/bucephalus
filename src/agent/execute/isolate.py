@@ -139,6 +139,7 @@ def setup(rootfs: Path, *, wsl: Wsl | None = None, image: Path | None = None) ->
     name, root = _new_name(), Path(tempfile.mkdtemp(prefix=PREFIX))
     part = image.with_name(image.name + ".part")
     try:
+        (root / "disk").mkdir()
         _must(wsl(["--import", name, str(root / "disk"), str(rootfs), "--version", "2"], None, IMPORT_TIMEOUT),
               "importing the root filesystem failed")
         _must(wsl(["-d", name, "-u", "root", "--cd", "/", "--exec", "/bin/sh", "-c", _BUILD], None, IMPORT_TIMEOUT),
@@ -191,6 +192,7 @@ def _sweep(wsl: Wsl) -> None:
     for name in _listed(wsl):
         m = _NAME.fullmatch(name)
         if m and (name not in _in_use if int(m[1]) == os.getpid() else not alive(int(m[1]))):
+            _try(wsl, ["-d", name, "-u", "root", "--exec", "/bin/sh", "/iso/teardown.sh"], RETRY_TIMEOUT)
             unregister(wsl, name)
 
 
@@ -283,6 +285,7 @@ def _run(worktree: Path, argv: list[str], timeout_s: int, *, wsl: Wsl, image: Pa
     name, finished = _new_name(), False
     try:
         try:
+            (root / "disk").mkdir()
             _must(wsl(["--import", name, str(root / "disk"), str(image), "--version", "2"], None, IMPORT_TIMEOUT),
                   "importing the base image failed")
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -342,7 +345,7 @@ find / -xdev -type f \( -perm -4000 -o -perm -2000 \) -exec chmod ug-s {} + 2>/d
 echo "sandbox:x:@UID@:@UID@::/iso/home:/bin/sh" >> /etc/passwd
 echo "sandbox:x:@UID@:" >> /etc/group
 mkdir -p /iso/home /iso/work && chown -R @UID@:@UID@ /iso/home /iso/work || refuse "could not hand the tree to the sandbox user"
-cp /iso/hosts /etc/hosts && : > /etc/resolv.conf || refuse "could not write /etc/hosts"
+cp /iso/hosts /etc/hosts && rm -f /etc/resolv.conf && : > /etc/resolv.conf || refuse "could not write /etc/hosts"
 cd /iso/work
 ulimit -u 2048
 ulimit -f 4194304

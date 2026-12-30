@@ -16,11 +16,13 @@ from .repair import round_open
 
 PASSED = frozenset({"pass", "skipping"})
 MERGEABLE = frozenset({"CLEAN", "HAS_HOOKS"})
+DRAFT_OK = frozenset({"DRAFT", "BLOCKED"})
 GUARDED = ".github/"
 VIEW = "state,baseRefName,headRefOid,isDraft,mergeStateStatus,changedFiles,isCrossRepository"
 NOT_OURS = "the pull request comes from another repository, so it is not ours"
 CLOSED = "the pull request is closed"
 NEVER = "github.merge is never"
+QUEUED = "GitHub has queued it"
 SETTLE_S, SETTLE_STEP_S = 60, 5
 
 
@@ -77,14 +79,20 @@ def _retargeted(view: dict, base: str | None) -> str | None:
     return None if now == base else f"its target branch is now {plain(now or 'unknown')}, not {plain(base or 'the recorded one')}"
 
 
+def _queued(ctx, task_id: str, since: int = -1) -> bool:
+    row = ctx.log.last(task_id, "pr.merge_asked", since=since)
+    return bool(row and QUEUED in (row["payload"].get("blocks") or ()))
+
+
 def open_steps(ctx) -> list[str]:
     # pushed, and nobody has merged it, asked about it or found it closed since
     out = []
     for (tid,) in ctx.log.select("DISTINCT task_id", "WHERE type IN ('pr.opened', 'pr.pushed') AND task_id IN "
                                  "(SELECT id FROM tasks WHERE origin=?) ORDER BY task_id", (GITHUB,)):
         seq = ctx.log.last(tid, "pr.opened", "pr.pushed")["seq"]
-        if not (round_open(ctx.log, tid) or ctx.log.has(tid, "pr.merged", "pr.merge_asked", since=seq)
-                or ctx.log.has(tid, "approval.asked", since=seq, match={"tool": "pr_merge"})
+        if not (round_open(ctx.log, tid) or ctx.log.has(tid, "pr.merged", since=seq)
+                or not _queued(ctx, tid, seq) and (ctx.log.has(tid, "pr.merge_asked", since=seq)
+                                                   or ctx.log.has(tid, "approval.asked", since=seq, match={"tool": "pr_merge"}))
                 or any(ctx.log.has(tid, "pr.merge_refused", since=seq, match={"why": why}) for why in (NOT_OURS, CLOSED, NEVER))):
             out.append(tid)
     return out
@@ -98,6 +106,9 @@ def over(ctx, task_id: str, gh) -> dict | None:
     if view.get("state") == "CLOSED":
         ctx.log.append(task_id, "pr.merge_refused", {"url": url, "head": view.get("headRefOid"), "why": CLOSED})
         return {"merge": CLOSED}
+    push = ctx.log.last(task_id, "pr.opened", "pr.pushed")
+    if _queued(ctx, task_id, push["seq"] if push else -1):
+        return {"merge": "queued"}
     return None
 
 
@@ -128,7 +139,7 @@ def gate(ctx, task_id: str, gh, url: str) -> Gate:
     if any(p.replace("\\", "/").lower().startswith(GUARDED) for p in files):
         blocks.append(f"the diff touches {GUARDED}")
     state = view.get("mergeStateStatus")
-    if state not in MERGEABLE and state != "DRAFT":
+    if state not in MERGEABLE and not (view.get("isDraft") and state in DRAFT_OK):
         blocks.append(f"branch protection does not allow the merge ({state or 'unknown'})")
     if not actor or actor not in listed(ctx.conn, "merge"):
         blocks.append(f"{actor or 'the triggering human'} is not on the merge list")
@@ -139,6 +150,19 @@ def gate(ctx, task_id: str, gh, url: str) -> Gate:
         except GitHubUnreachable as e:
             blocks.append(str(e))
     return Gate(str(view.get("headRefOid") or ""), tuple(blocks), ours=not view or ours(view), base=view.get("baseRefName"))
+
+
+def _merge_flag(gh, url: str) -> str:
+    v = _json(gh, "repo", "view", url.split("/pull/")[0], "--json", "squashMergeAllowed,mergeCommitAllowed,rebaseMergeAllowed")
+    if not isinstance(v, dict):
+        return "--squash"
+    if v.get("squashMergeAllowed"):
+        return "--squash"
+    if v.get("mergeCommitAllowed"):
+        return "--merge"
+    if v.get("rebaseMergeAllowed"):
+        return "--rebase"
+    return "--squash"
 
 
 def merge(ctx, task_id: str, gh, url: str, head: str, by: str, auto: bool, base: str | None = None) -> dict:
@@ -161,12 +185,17 @@ def merge(ctx, task_id: str, gh, url: str, head: str, by: str, auto: bool, base:
     elif auto and (state := _settled(gh, url).get("mergeStateStatus")) not in MERGEABLE:
         refused = f"branch protection does not allow the merge ({state or 'unknown'})"
     else:
-        r = gh.run("pr", "merge", url, "--squash", "--match-head-commit", head)
+        r = gh.run("pr", "merge", url, _merge_flag(gh, url), "--match-head-commit", head)
         if r.returncode != 0:
             refused = f"gh pr merge failed: {(r.stderr or r.stdout).strip()[:300]}"
     if refused:
         ctx.log.append(task_id, "pr.merge_refused", {"url": url, "head": head, "why": refused})
         return {"merge_refused": refused}
+    again = pr_view(gh, url, VIEW)
+    if again.get("state") == "OPEN":
+        notice(ctx, task_id, "github.trouble", {"url": url, "text": f"{url} is not merged yet: {QUEUED}"})
+        ctx.log.append(task_id, "pr.merge_asked", {"url": url, "head": head, "blocks": [QUEUED]})
+        return {"queued": url}
     ctx.log.append(task_id, "pr.merged", {"url": url, "head": head, "by": by, "auto": auto})
     return {"merged": url}
 
@@ -201,19 +230,20 @@ def after_checks(ctx, task_id: str, gh) -> dict:
             out = merge(ctx, task_id, gh, url, g.head, f"auto (setting github.merge, actor {actor})", auto=True)
         except GitHubUnreachable as e:
             out = {"merge_refused": str(e)}
-        if "merged" in out:
+        if "merged" in out or "queued" in out:
             return out
         blocks = [out["merge_refused"]]
-    return ask_person(ctx, task_id, url, g.head, g.base, blocks)
+    return ask_person(ctx, task_id, url, g.head, g.base, blocks, _merge_flag(gh, url).removeprefix("--"))
 
 
-def ask_person(ctx, task_id: str, url: str, head: str, base: str | None, blocks: list[str]) -> dict:
+def ask_person(ctx, task_id: str, url: str, head: str, base: str | None, blocks: list[str],
+               method: str = "squash") -> dict:
     from .. import schedule as sched
 
     withdraw(ctx.conn, task_id, "pr_merge")
     into = f" into {plain(base)}" if base else ""
     aid = ask(ctx.conn, task_id, "pr_merge", {"url": url, "head": head, **({"base": base} if base else {})},
-              f"merge {url} at {head[:12] or '?'}{into} (squash, no admin bypass)",
+              f"merge {url} at {head[:12] or '?'}{into} ({method}, no admin bypass)",
               "not merged by itself: " + "; ".join(blocks), asker="harness")
     ctx.log.append(task_id, "pr.merge_asked", {"url": url, "head": head, "blocks": blocks})
     return {"approval_id": aid, "blocks": blocks, "notification": sched.notify_parked(ctx, task_id, aid)}

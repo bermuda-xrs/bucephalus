@@ -45,7 +45,7 @@ def to_openai_tools(tools: list[dict] | None) -> list[dict] | None:
 
 
 def to_responses_tools(tools: list[dict] | None) -> list[dict] | None:
-    return [{"type": "function", **t["function"]} for t in to_openai_tools(tools) or []] or None
+    return [{"type": "function", **t["function"], "strict": False} for t in to_openai_tools(tools) or []] or None
 
 
 def _usage(total, details, out) -> TokenUsage:
@@ -68,6 +68,7 @@ TRANSIENT = re.compile(r"server_error|rate_limit_exceeded|overloaded(_error)?|40
 
 class OpenAICompatibleBackend(BackendBase):
     sends_temperature = True
+    sends_max_output_tokens = True
 
     def __init__(self, name: str, cfg: BackendConfig,
                  client: httpx.Client | None = None):
@@ -153,8 +154,9 @@ class OpenAICompatibleBackend(BackendBase):
 
     def _responses(self, prefix, tail, tools, max_tokens, temperature, schema, on_chunk, t0, watch) -> ModelResponse:
         body: dict = {"model": self.model, "instructions": prefix, "input": [{"role": "user", "content": tail}],
-                      "stream": True, "store": False,
-                      "max_output_tokens": self._output_room(max_tokens)}
+                      "stream": True, "store": False}
+        if self.sends_max_output_tokens:
+            body["max_output_tokens"] = self._output_room(max_tokens)
         if self.cfg.accepts_temperature and self.sends_temperature:
             body["temperature"] = temperature
         if schema:
@@ -162,6 +164,7 @@ class OpenAICompatibleBackend(BackendBase):
                                        "strict": False}}
         if converted := to_responses_tools(tools):
             body["tools"] = converted
+            body["parallel_tool_calls"] = False
         read = _ResponsesStream(self, watch)
         said = self._stream("/responses", body, read, on_chunk, t0, watch)
         final = read.final or {}

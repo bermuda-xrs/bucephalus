@@ -44,6 +44,10 @@ LOOK_S = 1.0
 # the console and the terminal run a task themselves after its approval; the bot takes only what they leave
 ELSEWHERE_S = 5.0
 
+PART_S = 1.1  # Telegram allows about one message a second in a chat
+
+_MUTE = threading.local()  # _send holds this while Telegram asked us to wait
+
 HELP = re.compile(r"/(start|help)(@\w+)?(\s|$)", re.I)
 HELP_TEXT = ("Write a task as a message. I work on it and send the answer here. If I need your approval, I ask here with buttons.\n"
              "Each task may use ${usd:.2f} and {seconds} seconds, and only the files in: {scope}")
@@ -102,17 +106,20 @@ class HttpTransport:
 
 
 class TransportError(RuntimeError):
-    pass
+    after = 0.0
 
 
-def _described(e: BaseException | None) -> str:
+def _refusal(e: BaseException | None) -> tuple[str, float]:
+    # what Telegram says, and the seconds it asks us to wait; the reason alone must do when it cannot be read
     if not isinstance(e, urllib.error.HTTPError):
-        return ""
+        return "", 0.0
     try:
-        said = json.loads(e.read())["description"]
-    except Exception:  # noqa: BLE001 - the reason alone must do
-        return ""
-    return f" ({said[:300]})" if isinstance(said, str) and said else ""
+        body = json.loads(e.read())
+        said, after = body.get("description"), (body.get("parameters") or {}).get("retry_after")
+    except Exception:  # noqa: BLE001
+        return "", 0.0
+    return (f" ({said[:300]})" if isinstance(said, str) and said else "",
+            float(after) if type(after) is int and after > 0 else 0.0)
 
 
 class Quiet:
@@ -126,10 +133,13 @@ class Quiet:
             try:
                 return call(*args, **kwargs)
             except TransportError as e:
-                why = (str(e) + _described(e.__context__)).replace(self._token, "[token]")
+                said, after = _refusal(e.__context__)
+                why = (str(e) + said).replace(self._token, "[token]")
             except Exception as e:  # noqa: BLE001 - its text can hold the address, and the address holds the token
-                why = f"{name} failed: {type(e).__name__}"
-            raise TransportError(why)
+                why, after = f"{name} failed: {type(e).__name__}", 0.0
+            err = TransportError(why)
+            err.after = after
+            raise err
         return quiet
 
 
@@ -200,6 +210,8 @@ def allowed_senders(conn, cfg) -> list[dict]:
 
 
 def send_to_allowed(ctx, text: str) -> None:
+    if getattr(_MUTE, "n", 0):
+        return
     cfg = ctx.config.channels.telegram
     token = keystore.get(cfg.token_env) if cfg.enabled else None
     if not token:
@@ -268,6 +280,7 @@ class TelegramBot:
         self._unsent: collections.deque = collections.deque()
         self._album = None
         self._stop = threading.Event()
+        self._skip_unseen, self._say = False, None
 
     def _resume_offset(self) -> int:
         row = self.ctx.conn.execute(
@@ -323,14 +336,20 @@ class TelegramBot:
                 self.tx.send_message(chat, text, buttons=buttons)
                 return True
             except Exception as e:  # noqa: BLE001
-                why, last = _why(e), n > limit
-            if task_id:
-                retries.tell(self.ctx, task_id, "A Telegram message", n, why, stopped=last)
-            else:
-                self._trouble(f"A Telegram message was not sent: {why}. "
-                              + ("It is not tried again" if last else f"It is tried again, retry {n} of {limit}"))
-            if not last:
-                self._stop.wait(retries.wait_s(min(n, 6), 0))
+                why, last, after = _why(e), n > limit, getattr(e, "after", 0.0)
+            if after:
+                _MUTE.n = getattr(_MUTE, "n", 0) + 1
+            try:
+                if task_id:
+                    retries.tell(self.ctx, task_id, "A Telegram message", n, why, stopped=last)
+                else:
+                    self._trouble(f"A Telegram message was not sent: {why}. "
+                                  + ("It is not tried again" if last else f"It is tried again, retry {n} of {limit}"))
+                if not last:
+                    self._stop.wait(retries.wait_s(min(n, 6), after))
+            finally:
+                if after:
+                    _MUTE.n -= 1
         return False
 
     def _reply(self, callback_id: str, text: str) -> None:
@@ -502,9 +521,13 @@ class TelegramBot:
         parts = [text] if len(text) <= MAX_MESSAGE else [text[i:i + size] for i in range(0, len(text), size)]
         if len(parts) > 1:  # Telegram refuses a message that is only spaces, and the reader must see that none is missing
             parts = [f"[{n} of {len(parts)}]\n{part}" for n, part in enumerate(parts, 1)]
-        if not all(self._send(chat, part, task_id) for part in parts[:-1]):
-            parts, buttons = [f"A part of the question for {task_id} could not be sent, so it can only be denied here. Read it "
-                              "whole and decide in the console or with `bucephalus approvals`."], buttons[-1:]
+        for part in parts[:-1]:
+            if not self._send(chat, part, task_id):
+                parts, buttons = [f"A part of the question for {task_id} could not be sent, so it can only be denied here. Read it "
+                                  "whole and decide in the console or with `bucephalus approvals`."], buttons[-1:]
+                break
+            if PART_S:
+                self._stop.wait(PART_S)
         self._send(chat, parts[-1], task_id, [buttons])
 
     def _handle_callback(self, cb: dict) -> dict:
@@ -642,7 +665,7 @@ class TelegramBot:
                 raise
         return task_id
 
-    def _keep_going(self, stop: threading.Event, what: str, work, idle_s: float) -> None:
+    def _keep_going(self, stop: threading.Event, what: str, work, idle_s: float, say=None) -> None:
         fails = 0
         while not stop.is_set():
             try:
@@ -650,16 +673,43 @@ class TelegramBot:
                 fails = 0
             except Exception as e:  # noqa: BLE001
                 fails += 1
-                pause = retries.wait_s(min(fails, 6), 0)
+                pause = retries.wait_s(min(fails, 6), getattr(e, "after", 0.0))
                 if fails == 1:
                     try:
-                        self._trouble(f"{what}: {_why(e)}. It is tried again, with growing waits")
+                        why = _why(e)
+                        if what.startswith("Telegram is not read") and "Conflict" in why:
+                            why += (". A webhook is set for this bot, or another program is reading it. "
+                                    "Stop the other program, or remove the webhook with Telegram's deleteWebhook")
+                        text = f"{what}: {why}. It is tried again, with growing waits"
+                        if say is not None:
+                            say(text)
+                        self._trouble(text)
                     except Exception:  # noqa: BLE001
                         log.exception(what)
             stop.wait(pause)
 
+    def _skip_old(self) -> None:
+        if self.ctx.conn.execute(
+                "SELECT 1 FROM channel_updates WHERE channel=? LIMIT 1", (TELEGRAM,)).fetchone():
+            return
+        updates = self.tx.get_updates(-1, 0)
+        if not updates:
+            return
+        uid = max(int(u.get("update_id") or 0) for u in updates)
+        self._claim(uid)
+        self.offset, self._heard = max(self.offset, uid + 1), time.time()
+        if self._say is not None:
+            self._say("Telegram messages from before this bot first started were skipped. "
+                "Send a task now if you still want it done.")
+
+    def _poll(self) -> list[dict]:
+        if self._skip_unseen:
+            self._skip_old()
+            self._skip_unseen = False
+        return self.poll_once()
+
     def work_queue(self, stop: threading.Event, idle_s: float = 0.5, say=None) -> None:
-        self.queued, self._stop = True, stop
+        self.queued, self._stop, self._say = True, stop, say
         self.resend_pending()
         self.resume_decided()
         self._unsent.extend(self._owed())
@@ -668,7 +718,7 @@ class TelegramBot:
                              name="telegram-queue", daemon=True)
         w.start()
         try:
-            self._keep_going(stop, "Telegram is not read", self.poll_once, idle_s)
+            self._keep_going(stop, "Telegram is not read", self._poll, idle_s, say)
         except KeyboardInterrupt:
             pass
         finally:
@@ -683,7 +733,8 @@ class TelegramBot:
                 except KeyboardInterrupt:
                     pass
 
-    def serve_forever(self, say=None) -> None:  # pragma: no cover - needs a live token
+    def serve_forever(self, say=None) -> None:
+        self._skip_unseen = True
         self.work_queue(threading.Event(), say=say)
 
 

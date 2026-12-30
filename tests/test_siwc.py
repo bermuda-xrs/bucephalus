@@ -113,15 +113,23 @@ def test_listener_binds_loopback_on_an_ephemeral_port():
         t.join()
 
 
-def drive_login(http, callback_extra="&client_id=oaiapp_new", state_override=None):
-    seen = {}
+def drive_login(http, callback_extra="&client_id=oaiapp_new", state_override=None, seen=None):
+    if seen is None:
+        seen = {}
 
     def browser(url):
         q = {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
         seen.update(q)
         state = state_override or q["state"]
-        threading.Thread(target=lambda: urllib.request.urlopen(
-            f"{q['redirect_uri']}?code=thecode&state={state}{callback_extra}").read()).start()
+        target = f"{q['redirect_uri']}?code=thecode&state={state}{callback_extra}"
+        if state_override is not None:
+            try:
+                urllib.request.urlopen(target, timeout=5).read()
+            except urllib.error.HTTPError as e:
+                seen["error_page"] = e.code
+                seen["error_body"] = e.read()
+            return
+        threading.Thread(target=lambda: urllib.request.urlopen(target).read()).start()
 
     siwc.login(open_browser=browser, http=http, timeout=5)
     return seen
@@ -168,9 +176,11 @@ def test_login_without_plan_scope_stores_nothing():
 
 def test_login_state_mismatch_exchanges_nothing():
     http = FakeHttp(tokens())
+    seen = {}
     with pytest.raises(siwc.SiwcError):
-        drive_login(http, state_override="forged")
+        drive_login(http, state_override="forged", seen=seen)
     assert http.posts == []
+    assert seen["error_page"] == 400 and seen["error_body"]
 
 
 def test_fresh_token_is_used_without_refresh():

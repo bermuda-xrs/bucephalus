@@ -45,15 +45,16 @@ def register(app: FastAPI, ctx) -> None:
 
         hook, headers = webhooks.receiver(ctx, name), dict(request.headers)
         await run_in_threadpool(_hook_call, hook.before_body, ctx, name, headers)
+        cap = hook.max_body
         declared = request.headers.get("content-length", "0")
-        if not declared.isdigit() or int(declared) > webhooks.MAX_BODY:
-            raise HTTPException(413, "too large")
-        body = b""
+        if not declared.isdigit() or int(declared) > cap:
+            raise HTTPException(413, webhooks.too_large(cap))
+        body = bytearray()
         async for chunk in request.stream():
             body += chunk
-            if len(body) > webhooks.MAX_BODY:
-                raise HTTPException(413, "too large")
-        return await run_in_threadpool(_hook_call, hook.receive, ctx, name, headers, body)
+            if len(body) > cap:
+                raise HTTPException(413, webhooks.too_large(cap))
+        return await run_in_threadpool(_hook_call, hook.receive, ctx, name, headers, bytes(body))
 
     @app.get("/webhooks")
     def get_webhooks() -> dict:

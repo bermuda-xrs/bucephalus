@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import dataclasses
 import json
 import shutil
 import subprocess
@@ -31,6 +32,8 @@ class FakeGh:
         self.calls.append((path, dict(headers or {})))
         if path.endswith("/permission"):
             return ghclient.Resp(200, {}, {"permission": self.perms.get(path.split("/")[-2], "read")})
+        if path.endswith("/status"):
+            return ghclient.Resp(200, {}, {"state": "pending", "total_count": 0, "statuses": []})
         return self.answers.pop(0)
 
 
@@ -132,6 +135,7 @@ def test_the_server_route_passes_github_headers(gh_ctx, monkeypatch):
     r = c.post("/hooks/gh", content=body, headers={**hdr, "X-Hub-Signature-256": sign(out["secret"], body)})
     assert r.status_code == 202, r.text
     assert c.post("/hooks/gh", content=body, headers={**hdr, "X-Hook-Secret": out["secret"]}).status_code == 401
+    monkeypatch.setitem(webhooks.RECEIVERS, "github", dataclasses.replace(webhooks.RECEIVERS["github"], max_body=webhooks.MAX_BODY))
     big = b"x" * (webhooks.MAX_BODY + 1)
     r = c.post("/hooks/gh", content=big, headers={**hdr, "X-Hub-Signature-256": sign(out["secret"], big)})
     assert r.status_code == 413
