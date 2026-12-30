@@ -27,6 +27,7 @@ NEVER = "github.merge is never"
 QUEUED = "GitHub has queued it"
 DROPPED = "GitHub's merge queue dropped it"
 SETTLE_S, SETTLE_STEP_S = 60, 5
+QUEUE_S = 300  # GitHub can take a moment to put a pull request into its queue
 
 
 @dataclass(frozen=True)
@@ -130,9 +131,9 @@ def over(ctx, task_id: str, gh) -> dict | None:
     push = ctx.log.last(task_id, "pr.opened", "pr.pushed")
     since = push["seq"] if push else -1
     if _queued(ctx, task_id, since):
-        if url and view.get("state") == "OPEN" and _queue_dropped(gh, url):
-            return ask_person(ctx, task_id, url, str(view.get("headRefOid") or ""),
-                              view.get("baseRefName") or base_of(ctx.conn, task_id), [DROPPED])
+        age = time.time() - ctx.log.last(task_id, "pr.merge_asked")["created_at"]
+        if url and view.get("state") == "OPEN" and age >= QUEUE_S and _queue_dropped(gh, url):
+            return ask_person(ctx, task_id, url, pr_state(ctx.conn, task_id).head or "", base_of(ctx.conn, task_id), [DROPPED])
         return {"merge": "queued"}
     if DROPPED in _blocks(ctx, task_id, since):
         return {"merge": "asked"}

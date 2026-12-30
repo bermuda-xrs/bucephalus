@@ -289,8 +289,11 @@ def open_pushes(ctx) -> list[str]:
     out = []
     for (tid,) in ctx.log.select("DISTINCT task_id", "WHERE type='github.ready' AND task_id IN "
                                  "(SELECT id FROM tasks WHERE origin=? AND status='done') ORDER BY task_id", (GITHUB,)):
-        if _unfinished_push(ctx, tid):
-            out.append(tid)
+        try:
+            if _unfinished_push(ctx, tid):
+                out.append(tid)
+        except Exception:  # noqa: BLE001 - one task that cannot be read does not hold the others
+            log.exception("the push of %s could not be looked at", tid)
     return out
 
 

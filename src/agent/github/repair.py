@@ -265,6 +265,8 @@ def finish_round(ctx, task, result, run_isolated: RunIsolated | None) -> dict:
         sha = git_commit(ctx, task, empty=False) if j.passed else None
         outcome = "committed" if sha else "checks failed" if not check.passed else \
             "judge failed" if not j.passed else "nothing to commit"
+        if j.passed and not sha and (e := ctx.log.last(task.id, "git.skipped", since=ctx.log.last(task.id, "github.repair")["seq"])):
+            outcome = f"the commit failed: {e['payload']['why']}"
     ctx.log.append(task.id, "github.repaired", {**record, "sha": sha, "result": outcome})
     if sha:
         return {"round": n, "committed": sha}

@@ -396,7 +396,7 @@ class TelegramBot:
 
     def _due(self, task_id: str) -> bool:
         # asked under the run lock: another program may have ended the task since it was listed
-        answered = {self._owner(a.task_id) for a in answers(self.ctx.conn, origin=TELEGRAM)}
+        answered = {to_run(self.ctx.conn, a.task_id) for a in answers(self.ctx.conn, origin=TELEGRAM)}
         if load_task(self.ctx.conn, task_id).status not in (TaskStatus.PENDING, TaskStatus.RUNNING) and task_id not in answered:
             return False
         self._owe(task_id)

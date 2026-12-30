@@ -203,6 +203,30 @@ def test_a_denied_push_is_not_taken_up_again(ctx, repo, gh, watchers, monkeypatc
     assert runner.run_pending(ctx, gh.client) == [] and not ctx.log.has(t.id, "pr.opened")
 
 
+def test_a_task_that_cannot_be_read_does_not_hold_the_others(ctx, repo, gh, watchers, monkeypatch):
+    root, _ = repo
+    bad, good = gtask(ctx), gtask(ctx)
+    for t in (bad, good):
+        _committed(ctx, t, root)
+        ctx.conn.execute("UPDATE tasks SET status='done' WHERE id=?", (t.id,))
+        ctx.log.append(t.id, "github.ready", {"head": head_of(root, t.id)})
+    real = runner._unfinished_push
+    monkeypatch.setattr(runner, "_unfinished_push", lambda c, tid: real(c, tid) if tid != bad.id else {}["x"])
+    assert pushed(runner.run_pending(ctx, gh.client)) == [good.id]
+
+
+def test_a_repair_whose_commit_fails_says_so(opened, monkeypatch):
+    from agent import gitmode
+
+    ctx, tid, gh = opened
+    judge_says(ctx, PASS)
+    fake_fix(monkeypatch)
+    intake.handle(ctx, gh, "pull_request_review_comment", "r1", review(tid))
+    monkeypatch.setattr(gitmode, "commit_scope", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    out = runner.run_pending(ctx, gh, run_isolated=lambda w, a, *, timeout_s: Ran(0, "ok"))
+    assert "disk full" in out[0]["repair"]
+
+
 def test_poll_takes_up_a_lost_push(ctx, repo, gh, watchers, monkeypatch):
     root, _ = repo
     t = gtask(ctx)

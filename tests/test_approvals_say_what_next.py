@@ -6,6 +6,7 @@ import io
 import pytest
 from rich.console import Console
 
+from agent.channel.telegram import FakeTransport, TelegramBot
 from agent.cli import cmd_approvals
 from agent.execute.loop import run_task
 from agent.kernel.asks import to_resume
@@ -69,6 +70,8 @@ def test_a_board_item_continues_its_board(ctx, task, origin):
         assert f"next: bucephalus run {task.id}" in out
     else:
         assert to_resume(ctx.conn, origin) == [task.id] and "takes it up" in out
+    if origin == TELEGRAM:
+        assert TelegramBot(ctx, FakeTransport())._due(task.id)
 
 
 @pytest.mark.parametrize("origin, program", [
