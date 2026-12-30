@@ -45,8 +45,8 @@ variable (`.env` beside the config counts as one), an Anthropic sign-in on this 
 its own `api_key_env` uses the key of that name first. A key that you save or remove is used from the next call on.
 
 **The cloud adapter is UNVERIFIED.** It is written and unit-tested and has
-never made a live call. Do not describe it as working until it has. There is
-no subscription login and none is planned; it is an API key or nothing.
+never made a live call. Do not describe it as working until it has. It
+uses an API key or an Anthropic sign-in for the API. For a Claude plan, use `kind: claude_cli`.
 
 **Grok** has two routes, billed differently:
 - **Subscription** (SuperGrok or X Premium+): `kind: grok_cli` drives xAI's Grok Build CLI (`grok`) headless, once

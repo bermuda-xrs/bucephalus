@@ -732,8 +732,9 @@ def test_leaving_the_graph_while_it_loads_starts_no_timer(console):
     page.evaluate("closeControl()")
     page.wait_for_timeout(1000)
     assert page.evaluate(GRAPH_TIMERS) == [0, False]
-    page.evaluate("() => { openPane('map'); setTimeout(() => openPane('map'), 200); }")
-    page.wait_for_timeout(1500)
+    page.evaluate("() => { openPane('map'); setTimeout(() => { openPane('map'); window.AGAIN = true; }, 200); }")
+    console.until("window.AGAIN && S.map && S.mapReady")
+    page.wait_for_timeout(600)
     assert page.evaluate(GRAPH_TIMERS) == [1, True]
 
 

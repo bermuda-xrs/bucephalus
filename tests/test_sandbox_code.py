@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -465,6 +467,35 @@ def test_a_child_left_running_does_not_hold_the_run():
     while _alive(pid) and time.monotonic() < end:
         time.sleep(0.2)
     assert not _alive(pid)
+
+
+def _held_box(seconds):
+    held = []
+
+    def hold(line):
+        if not held:
+            held.append((line.strip(), subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({seconds})"],
+                                                        cwd=line.strip())))
+    r = run_sandboxed("import os, time\nprint(os.getcwd(), flush=True)\ntime.sleep(1)\nprint('done')", timeout_s=90, on_output=hold)
+    return r, *held[0]
+
+
+def test_a_folder_that_is_still_in_use_does_not_lose_the_result(monkeypatch):
+    monkeypatch.setattr(sb, "CLEAN_S", 0.5, raising=False)
+    r, box, holder = _held_box(100)
+    try:
+        assert "done" in _ok(r)["stdout"]
+    finally:
+        holder.kill()
+        holder.wait()
+        shutil.rmtree(Path(box).parent, ignore_errors=True)
+
+
+def test_a_folder_in_use_for_a_moment_is_still_removed():
+    r, box, holder = _held_box(3)
+    holder.wait()
+    assert "done" in _ok(r)["stdout"]
+    assert not Path(box).parent.exists()
 
 
 # --- B11, B12: ordinary programs

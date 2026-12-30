@@ -53,7 +53,8 @@ def _finished(ctx, task_ids) -> set[str]:
 
 
 def _follow(ctx, since: dict[str, int], live: bool, idle_timeout_s: float) -> Iterator[tuple[str, dict | None]]:
-    # yields (task, event), (task, None) when that task ended, ("", None) when all were quiet for a while
+    # yields (task, event), (task, None) when that task ended, ("", None) when all were quiet for a while,
+    # and ("", {}) every round, since a server that closes waits until this gives something back
     import queue
     import time
 
@@ -116,6 +117,8 @@ def _follow(ctx, since: dict[str, int], live: bool, idle_timeout_s: float) -> It
             if time.monotonic() - quiet_since >= idle_timeout_s:
                 quiet_since = time.monotonic()
                 yield "", None
+            else:
+                yield "", {}
     finally:
         for stop in stops:
             stop()
@@ -127,14 +130,14 @@ def stream_events(ctx, task_id: str, since_seq: int = -1,
         if event:
             yield sse(event)
         elif not tid:
-            yield KEEPALIVE
+            yield KEEPALIVE if event is None else ""
 
 
 def stream_many(ctx, since: dict[str, int], idle_timeout_s: float = 30.0) -> Iterator[str]:
     seen = dict(since)
     for tid, event in _follow(ctx, since, True, idle_timeout_s):
         if not tid:
-            yield KEEPALIVE
+            yield KEEPALIVE if event is None else ""
             continue
         event = event or {"event": "stream.end", "seq": "end", "data": {}}
         if event["seq"] is not None:

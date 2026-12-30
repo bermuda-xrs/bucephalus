@@ -10,6 +10,117 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Third review close - 2026-12-27 (HARNESS_VERSION 32; the prompt digest is that of 31)
+
+- HARNESS_VERSION 32 closes a third review, of what version 31 had changed. It found 34 things. All but one part are fixed,
+  each with a test: without a skill in use a task now starts without a search through the whole history, but with one in
+  use the search still grows with it.
+- The fixed prompt text is the same as in 31. A run can still end differently: the pytest check passes only when pytest
+  reached its end, and a program's version of a database that is open elsewhere is not written back.
+- Version 31 can open data from 32. After a rewind of the conversation it shows the model only the newest part.
+- On Windows, a sandboxed program's result is no longer lost when its temporary folder is still in use as it ends. The
+  folder is tried again for five seconds. One that is in use for longer stays in the temp folder.
+- The console closes promptly with anyio 4.17 (29 December) too. That version waits for a live view that is still open, and
+  a quiet one could take up to 30 seconds to answer. It now answers four times a second.
+
+## Storage: no lost anchor lines, and a console that stays quick with a long history - 2026-12-26 (no HARNESS_VERSION change: no prompt bytes)
+
+- Two programs, or two parts of one, that write to the anchor file at the same moment no longer lose each other's lines.
+  A lost line could pause a schedule as "changed", or report a normal deletion as tampering. The programs now take turns,
+  with a small `chain.anchor.lock` file next to the anchor. The turn ends by itself when a program is stopped or crashes.
+  Older versions do not know about the turns, so do not run an old and a new version on the same data at once.
+- A line that was cut off by a power cut or a full disk no longer swallows the line after it.
+- The run list, a conversation and the budget checks find the cost of a run at once, however many tasks there are. An
+  existing database gets the new index when it is first opened; version 30 can still open it.
+- While a task runs, the check of the records asks the database a few questions in all instead of three for each task, and
+  reads the anchor file a few times instead of once for each deleted task. It finds the same changes as before.
+- `glob`, `grep` and the console's folder view decide much faster whether a file is protected. The rule is the same.
+- Checking or restoring a backup no longer needs memory for the whole database.
+- A task starts without a search through the whole history when no skill is in use.
+
+## A second look at the sandbox and the test checks - 2026-12-26 (no HARNESS_VERSION change: no prompt bytes)
+
+- A database that another program has open is safe when the agent's program works on a copy of your files (the usual case
+  on Windows; elsewhere a program works in the folder itself). The program's version of an SQLite database is written back
+  only if nobody else has the database open and nothing changed in it meanwhile, its `-wal` and `-journal` files included.
+  Otherwise your version stays as it is, and a note says that the program's version was not written. If the disk is full
+  halfway, the version from before is put back. Close the app that has the database open and run the program again to keep
+  its changes.
+- The pytest check passes only when pytest itself reached its end. Tests, or code under test, that end the whole program
+  early are no longer a pass, and neither is a run that was told to stop, or a failed test with a good exit code.
+- The usual layout with `src` and `tests` works in the pytest check: tests can import the other folders and files of the
+  task, and the `pythonpath` setting of the project is used.
+- The pytest and ruff checks and a grader also work when the first entry of the task's scope is a file.
+- Tool calls that a program makes from several threads each get their own answer.
+- Programs and tests can open SQLite databases by an address such as `file:name?mode=memory` on Windows again. The file
+  that the address stands for is still checked in every form, and in a few odd ones that were not checked before.
+- Programs, commands and checks start and end faster in large folders on Windows: with 1,000 files, about 5 seconds in
+  place of 11. The check of what a program changed still reads every file.
+- On Linux a program can start many threads. The memory limit also counted address space that threads only set aside, so a
+  program could stop with "can't start new thread" after a few.
+
+## Rewind and checkpoints: nothing lost in silence, and much less to store - 2026-12-26 (no HARNESS_VERSION change: no prompt bytes)
+
+- Undoing a rewind first saves what is there. Work done after the rewind comes back with a second `rewind --undo`, and the
+  command says so. A rewind of only the conversation no longer hides the undo of an earlier rewind of the files.
+- A rewind deletes or replaces only files that it saved just before. A file that could not be read, is too big, or is open in
+  another program stays as it is and is named. Files that the checkpoint could not hold and that are gone now are named too.
+- The files of a git repository inside the task's folder are saved and rewound like all others. Its `.git` folder is left alone
+  and named.
+- Installed packages (`node_modules` and Python environments) are no longer saved in checkpoints. A rewind leaves them in place
+  and names them.
+- A checkpoint that took longer than 120 seconds no longer stops all later ones: the next one goes on where it stopped. After
+  three in a row that took too long, the task tries no more in that run. `rewind` says why a task has no checkpoints.
+- A rewind that stops half way, for example on a full disk, can be undone once there is space again.
+- A task that changes nothing makes no checkpoint. The first checkpoint of a folder with 1,000 files took 2 seconds in place of
+  10, and left 49 files on disk in place of 1,047.
+- The list of changes of a task starts the same few git programs for any number of checkpoints.
+- The conversation stored with each checkpoint holds only what is new since the one before. Everything that older versions stored
+  still loads. An older version can open a task made by this one and rewind its files, but after a rewind of the conversation it
+  shows the model only the newest part.
+- What you change while a task waits for your approval is saved before the approved action runs. If it cannot be saved, the
+  action still runs, and Rewind says that this step has no saved copy.
+
+## The first GitHub task and the first Telegram message - 2026-12-26 (no HARNESS_VERSION change: no prompt bytes)
+
+- `bucephalus github poll` and `bucephalus github run` refuse to start while `git_mode` is off, and say how to turn it on.
+  Before, such a task ran, was paid for, changed your own checkout, and nothing was pushed. An event that arrives by
+  webhook meanwhile starts no task: it is kept, you are told once, and it is handled when git mode is on. `bucephalus
+  run`, the console and the terminal UI refuse a GitHub task in the same way. `git_mode` stays off by default. `config.yaml`, the README and
+  `docs/GITHUB_APP.md` now explain it, and the guide says that the `gh` program is needed.
+- When a GitHub task ends without a push, you get one notification that says why: no budget or steps left, stuck,
+  failed, a refused push, or no file changed. A task that changed no file no longer opens an empty pull request.
+- Each task from GitHub or Telegram has its own budget: `limits.channel_task_budget_usd` (default 0.50) and
+  `limits.channel_task_budget_seconds` (default 600), in place of a fifth of the usual one. Nothing in a message or an
+  issue can raise it, and you can change it on the Config page. A config whose `default_task_budget_usd` is 0 keeps 0 here too, until you set the new one. Tasks
+  from the plain webhook and schedules keep their rule.
+- In a task from GitHub, Telegram or a webhook, one answer of the model can no longer go far past the budget: its length
+  is limited to the money left, but never below 4096 tokens. This holds where the price of the model is known. Your own
+  tasks are not limited in this way.
+- `/start` and `/help` in Telegram are answered with a short text and start no task.
+- A Telegram task whose question you answer with `bucephalus approvals` or in the console goes on without a restart of
+  the bot, once. If another program finished the task, its answer still arrives in the chat.
+- Telegram shows the answer as text, and a failed request shows what Telegram said about it.
+- A review comment that polling finds is accepted when GitHub names our repository only by its address. If GitHub does
+  not name the repository of the pull request at all, the comment is still not acted on, and now you are told.
+- When GitHub cannot be read because `gh` is missing or not signed in, the message says so.
+
+## The first call on the Anthropic API: a saved key works, and a problem is told - 2026-12-26 (no HARNESS_VERSION change: no prompt bytes)
+
+- The Keys page offers `ANTHROPIC_API_KEY`, also with a config from before this version, and the key saved there is
+  used. The order is: the environment variable or `.env`, then an Anthropic sign-in on this computer, then the saved
+  key. If you give a backend its own `api_key_env`, the key of that name comes first. A key that you save or remove
+  counts from the next call on, without a restart. A variable that holds only spaces does not hide the saved key.
+- When a model refuses or cannot be reached, the console says why and what to do: a missing key, a wrong key and where
+  it came from, no credit, no connection. Before, it said only "Internal error". The reason also stays on the task, for
+  a plan that could not be drafted and for a run that failed. Keys and the private parts of addresses are taken out of
+  it, and other internal errors are still not shown.
+- A lost connection while the newest model of a tier is looked up is tried again, like one during a call.
+- A running task with many calls no longer freezes the page: it is drawn at most once per frame.
+- Rewind and Changes say which steps had no saved copy of the files, and why, in place of "it changed nothing". The
+  Verbose view shows it at the step.
+- On Linux, a task or program that ended at the very moment it was looked at could be reported as still running. Now it is not.
+
 ## Tools, plans and approvals, second round - 2026-12-25 (no HARNESS_VERSION change: no prompt bytes)
 
 - A rewind goes to the checkpoint that you choose, also when the task ran more than once. Each run counts its steps from
