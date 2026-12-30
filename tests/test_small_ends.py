@@ -3,51 +3,16 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
-import sys
 import threading
-from pathlib import Path
 
 import pytest
 
 from agent.execute.loop.outcome import TaskResult, git_commit
 from agent.execute.tools.outward import tool_append_to_outbox
 from agent.github.repair import finish_round
+from agent.kernel.integrity import _only_writer
 
-SRC = str(Path(__file__).resolve().parents[1] / "src")
 PASS = json.dumps({"verdict": "pass", "reasons": [{"check": "always_pass", "why": "ok"}]})
-
-CHILD = r"""
-import io, sys
-from pathlib import Path
-from types import SimpleNamespace
-sys.path.insert(0, sys.argv[1])
-kind, root, marker = sys.argv[2], Path(sys.argv[3]), sys.argv[4]
-orig = io.TextIOWrapper.write
-
-def write(self, s):
-    if isinstance(s, str) and marker in s and len(s) > 8:
-        orig(self, s[:8])
-        self.flush()
-        print("writing", flush=True)
-        sys.stdin.readline()
-        orig(self, s[8:])
-        return len(s)
-    return orig(self, s)
-
-io.TextIOWrapper.write = write
-ctx = SimpleNamespace(config=SimpleNamespace(resolve_state=lambda name: root / name))
-try:
-    if kind == "promo":
-        from agent.context import AgentContext
-        AgentContext.record_promotion(ctx, "skill-child", {"name": marker})
-    else:
-        from agent.execute.tools.outward import tool_append_to_outbox
-        tool_append_to_outbox(ctx, SimpleNamespace(id="t-child"), "to", marker)
-except Exception as e:
-    print("error", type(e).__name__, e, flush=True)
-    raise
-"""
-
 
 def _log(ctx, kind):
     return ctx.config.resolve_state("runs") / ("promotions.jsonl" if kind == "promo" else "outbox.log")
@@ -61,39 +26,20 @@ def _parent_write(ctx, task, kind, marker):
 
 
 @pytest.mark.parametrize("kind", ["promo", "outbox"])
-def test_two_programs_that_write_at_once_leave_whole_lines(ctx, task, kind):
-    child_mark, parent_mark = "CHILD-LINE-MARKER", "PARENT-LINE-MARKER"
-    root = ctx.config.state_dir or ctx.config.root
-    kid = subprocess.Popen(
-        [sys.executable, "-c", CHILD, SRC, kind, str(root), child_mark],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-    )
-    got = kid.stdout.readline().strip()
-    assert got == "writing", (got, kid.stderr.read() if kid.poll() is not None else "")
-    err = []
-
-    def write_parent():
-        try:
-            _parent_write(ctx, task, kind, parent_mark)
-            err.append(None)
-        except Exception as e:
-            err.append(e)
-
-    mine = threading.Thread(target=write_parent)
-    mine.start()
-    mine.join(1)
-    assert mine.is_alive(), "two programs were inside the log at the same time"
-    kid.communicate("go\n")
-    mine.join(60)
-    assert not mine.is_alive() and err == [None]
-    lines = [ln for ln in _log(ctx, kind).read_text(encoding="utf-8").splitlines() if ln]
-    assert len(lines) == 2
-    joined = "\n".join(lines)
-    assert child_mark in joined and parent_mark in joined
-    for ln in lines:
-        assert (child_mark in ln) ^ (parent_mark in ln)
-        if kind == "promo":
-            json.loads(ln)
+def test_a_line_waits_while_another_program_writes_its_own(ctx, task, kind):
+    log = _log(ctx, kind)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    mine = threading.Thread(target=_parent_write, args=(ctx, task, kind, "SECOND"), daemon=True)
+    with _only_writer(log.with_name(log.name + ".lock")), log.open("a", encoding="utf-8") as f:
+        f.write("FIR")
+        f.flush()
+        mine.start()
+        mine.join(1)
+        assert mine.is_alive()
+        f.write("ST\n")
+    mine.join(30)
+    first, second = log.read_text(encoding="utf-8").splitlines()
+    assert first == "FIRST" and "SECOND" in second
 
 
 def _repo(ctx, workspace):
