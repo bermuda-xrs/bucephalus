@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
@@ -89,3 +93,28 @@ def test_the_thread_stays_quiet_when_its_answer_comes_after_the_loop_has_closed(
     finally:
         threading.excepthook = old
         finish.set()
+
+
+def test_a_server_that_is_being_tested_ends_with_the_console(tmp_path):
+    from agent.proc import _alive
+
+    note = tmp_path / "pid"
+    server = f"import os, pathlib, time; pathlib.Path({str(note)!r}).write_text(str(os.getpid())); time.sleep(100)"
+    console = f"""
+import pathlib, sys, threading, time
+from types import SimpleNamespace
+from agent.config import McpServerConfig
+from agent.control import mcp_page
+cfg = McpServerConfig(argv=[sys.executable, "-c", {server!r}])
+ctx = SimpleNamespace(config=SimpleNamespace(mcp_servers={{"slow": cfg}}, root="."))
+threading.Thread(target=mcp_page.test, args=(ctx, "slow"), daemon=True).start()
+note, end = pathlib.Path({str(note)!r}), time.monotonic() + 15
+while not (note.exists() and note.read_text()) and time.monotonic() < end:
+    time.sleep(0.05)
+"""
+    src = str(Path(desktop.__file__).parents[1])
+    subprocess.run([sys.executable, "-c", console], cwd=tmp_path, env={**os.environ, "PYTHONPATH": src}, timeout=60, check=True)
+    pid, end = int(note.read_text()), time.monotonic() + 10
+    while _alive(pid) and time.monotonic() < end:
+        time.sleep(0.05)
+    assert not _alive(pid)
