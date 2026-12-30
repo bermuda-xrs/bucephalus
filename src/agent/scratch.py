@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Iterator
 
@@ -18,14 +18,14 @@ def scratch(prefix: str, dir=None) -> Iterator[str]:
         yield tmp.name
     finally:
         end = time.monotonic() + CLEAN_S
-        tmp.cleanup()
-        while os.path.exists(tmp.name) and time.monotonic() < end:  # Windows lets go of a stopped program's folder late
-            time.sleep(0.1)
-            tmp.cleanup()
+        while True:
+            with suppress(OSError, RecursionError):  # on POSIX, Python 3.11 calls itself without end for a folder it may not remove
+                tmp.cleanup()
+            if not os.path.exists(tmp.name) or time.monotonic() >= end:
+                break
+            time.sleep(0.1)  # Windows lets go of a stopped program's folder late
 
 
 def drop(path) -> None:
-    try:
+    with suppress(OSError):
         Path(path).unlink(missing_ok=True)
-    except OSError:
-        pass
