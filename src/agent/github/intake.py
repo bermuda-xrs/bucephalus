@@ -102,6 +102,12 @@ def has_write(client, repo: str, login: str) -> bool:
     r = client.api(f"repos/{repo}/collaborators/{login}/permission")
     if r.status not in (200, 403, 404) or limited(r):
         raise GitHubUnreachable(f"GitHub did not say whether {login} can write to {repo} ({r.status or 'no answer'})")
+    if r.status == 403 and isinstance(r.data, dict) and isinstance(r.data.get("message"), str):
+        msg = r.data["message"]
+        if "secondary rate limit" in msg:
+            raise GitHubUnreachable(f"GitHub did not say whether {login} can write to {repo} (secondary rate limit)")
+        if "Resource not accessible by integration" in msg:
+            raise GitHubUnreachable(f"GitHub did not say whether {login} can write to {repo} (Resource not accessible by integration)")
     return r.status == 200 and isinstance(r.data, dict) and r.data.get("permission") in WRITE
 
 
@@ -111,6 +117,10 @@ def _login(o) -> str:
 
 def _ours(ref) -> bool:
     return isinstance(ref, str) and ref.startswith("bucephalus/")
+
+
+HOOK_EVENTS = ("Issues", "Issue comments", "Pull request reviews", "Pull request review comments",
+               "Check suites", "Workflow runs")
 
 
 def classify(event: str, p: dict, cfg) -> tuple[str, bool] | None:

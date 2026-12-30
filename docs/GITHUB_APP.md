@@ -33,6 +33,7 @@ Until the App is set up, unattended work also uses your `gh` login.
    - Pull requests: **Read and write**
    - Issues: **Read and write**
    - Checks: **Read-only**
+   - Commit statuses: **Read-only**
    - Metadata: **Read-only** (GitHub sets this)
    - Workflows: **No access**. Leave it unset. Bucephalus never edits `.github/`.
    - Leave every other permission at **No access**.

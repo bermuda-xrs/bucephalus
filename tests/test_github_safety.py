@@ -651,7 +651,7 @@ def test_an_unknown_merge_state_is_asked_again_for_up_to_a_minute(ctx, monkeypat
 
     def run(*args, stdin=None):
         if args[:2] == ("pr", "view") and not g.view["isDraft"]:
-            g.view = {**g.view, "mergeStateStatus": next(left)}
+            g.view = {**g.view, "mergeStateStatus": next(left, states[-1])}
         return real(*args, stdin=stdin)
 
     g.run = run

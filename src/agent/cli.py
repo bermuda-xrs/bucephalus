@@ -25,7 +25,7 @@ from .kernel.tasks import create_task, load_task
 from .kernel.types import Budget, TaskContract
 from .memory import cli as memory_cli
 from .plan.planner import approve_plan, draft_plan, load_plan, reject_plan
-from .security.origin import GITHUB
+from .security.origin import GITHUB, TELEGRAM
 from .shown import short, visible
 from .skills import cli as skills_cli
 from .skills.cli import _parse_drafted_from
@@ -212,6 +212,24 @@ def cmd_status(ctx, args, console) -> int:
     return 0
 
 
+def _say_next(ctx, console, out: dict) -> None:
+    from .control.server.shared import to_run
+    from .execute.loop import not_started
+    from .kernel.asks import owner, to_resume
+
+    tid = to_run(ctx, out["task_id"])
+    task = load_task(ctx.conn, tid)
+    if task.status != "paused":
+        return
+    origin = ctx.task_origin(out["task_id"])
+    if origin in (TELEGRAM, GITHUB) and owner(ctx.conn, out["task_id"]) in to_resume(ctx.conn, origin):
+        console.print(("bucephalus channel" if origin == TELEGRAM else "bucephalus github poll") + " takes it up")
+        return
+    if not out["approved"] and not_started(ctx, task) is not None:
+        return
+    console.print(f"next: bucephalus run {tid}")
+
+
 def cmd_approvals(ctx, args, console) -> int:
     theme = load_theme(ctx)
     if args.decide and args.yes is None:
@@ -222,6 +240,8 @@ def cmd_approvals(ctx, args, console) -> int:
         said = f"already {out['decision']}; your answer was not used" if out["already_decided"] else \
             "approved" if out["approved"] else "denied"
         console.print(f"{args.decide} → {said}")
+        if not out["already_decided"]:
+            _say_next(ctx, console, out)
         return 0
     pend = ctx.pending_approvals()
     if not pend:

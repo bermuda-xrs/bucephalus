@@ -10,6 +10,25 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Ready for the first real use - 2026-12-30 (no HARNESS_VERSION change: no prompt bytes)
+
+Every connection that has only met a fake was compared with the vendor's current documentation.
+
+- Telegram: the first start skips messages that were sent before it and says so. A wait that Telegram asks for is kept, the
+  parts of a long question are sent a second apart, and the terminal shows the first failed read. A conflict names its two causes.
+- ChatGPT plan: requests leave out `max_output_tokens`, which the plan refuses, and its error codes have their own messages.
+  The Responses API is asked for one tool call at a time.
+- Claude: one tool call is asked for at a time, because only the first one was used. A short request that thinks has room for
+  its answer. With `claude_cli`, the message that a plan limit is reached switches to the next backend.
+- GitHub: a webhook event may have 25 MB, `github hook` lists the events to tick, and `github poll` prints what it reads and
+  what goes wrong. An event is kept when GitHub answers with a secondary rate limit or a missing permission.
+- GitHub merges: a merge method that the repository allows, drafts that GitHub calls blocked, merge queues and commit statuses
+  are handled, and a repository without checks waits five minutes instead of two hours. With the App, an SSH remote on
+  github.com is used over https. The App needs one more permission, Commit statuses: Read-only.
+- Isolation: the folder for the image is made before the import, rules that a crashed run left in the shared WSL network are
+  removed, and `/etc/resolv.conf` is replaced instead of written through a link.
+- `bucephalus approvals --decide` says what continues the task.
+
 ## Closing is quick, or says what it waits for - 2026-12-30 (no HARNESS_VERSION change: no prompt bytes)
 
 - Closing the console no longer waits for a plan that is being drafted, a run in the foreground, a pull request that is being

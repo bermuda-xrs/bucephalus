@@ -13,6 +13,8 @@ from .notify import insert, plain
 
 log = logging.getLogger("agent.github")
 FAILED = frozenset({"failure", "timed_out", "cancelled", "action_required", "startup_failure"})
+STATUS_FAILED = frozenset({"failure", "error"})
+EMPTY_WAIT_S = 300
 
 
 def check_runs(client, path: str) -> tuple[list[dict], bool]:
@@ -34,14 +36,43 @@ def _runs(client, branch: str) -> tuple[list[dict], bool]:
     return check_runs(client, f"repos/{{owner}}/{{repo}}/commits/{branch}/check-runs")
 
 
+def _commit_status(client, branch: str) -> tuple[list[dict], bool, bool, bool, bool]:
+    try:
+        r = client.api(f"repos/{{owner}}/{{repo}}/commits/{branch}/status")
+    except (GitModeError, OSError):
+        return [], False, False, False, False
+    if r.status in (403, 404):
+        return [], False, True, True, False
+    if r.status != 200 or not isinstance(r.data, dict):
+        return [], False, False, False, False
+    statuses = [s for s in (r.data.get("statuses") or []) if isinstance(s, dict)]
+    has = bool(statuses) or int(r.data.get("total_count") or 0) > 0
+    pending = has and (r.data.get("state") == "pending" or any(s.get("state") == "pending" for s in statuses))
+    return statuses, pending, True, False, has
+
+
+def _picture(client, branch: str) -> tuple[list[dict], list[dict], bool, bool]:
+    runs, run_ok = _runs(client, branch)
+    statuses, pending, st_ok, skip, has = _commit_status(client, branch)
+    if not run_ok or not st_ok:
+        return runs, statuses, False, False
+    empty = not runs and (skip or not has)
+    ended = (not empty) and all(c.get("status") == "completed" for c in runs) and (skip or not pending)
+    return runs, statuses, ended, empty
+
+
 def watch(ctx, task_id: str, branch: str, client, sleep=time.sleep, clock=time.monotonic) -> dict:
     cfg = ctx.config.github
-    deadline = clock() + cfg.check_timeout_s
+    start = clock()
+    deadline = start + cfg.check_timeout_s
     while True:
-        runs, whole = _runs(client, branch)
-        done = _ended(runs, whole)
-        if done or clock() > deadline:
-            bad = sorted(plain(c.get("name", "?"), 80) for c in runs if c.get("conclusion") in FAILED)
+        runs, statuses, done, empty = _picture(client, branch)
+        now = clock()
+        if empty and now - start >= EMPTY_WAIT_S:
+            done = True
+        if done or now > deadline:
+            bad = sorted([plain(c.get("name", "?"), 80) for c in runs if c.get("conclusion") in FAILED]
+                         + [plain(s.get("context", "?"), 80) for s in statuses if s.get("state") in STATUS_FAILED])
             result = ("failed" if bad else "passed") if done else "timed out"
             detail = {"branch": branch, "result": result, "failed": bad, "checks": len(runs)}
             ctx.log.append(task_id, "github.checks", detail)
@@ -70,7 +101,7 @@ def merge_step(ctx, task_id: str, branch: str, client, sleep=time.sleep, wait: b
                         f"The merge step of {branch} is taken up again: the program stopped before the merge was decided")})
                     again = False
                 if not ctx.log.has(task_id, "github.checks", since=seq):
-                    if not wait and not _ended(*_runs(client, branch)):
+                    if not wait and not _picture(client, branch)[2]:
                         return {"checks": "still running"}
                     watch(ctx, task_id, branch, client, sleep)
                 if pr_head(ctx, task_id) != head:

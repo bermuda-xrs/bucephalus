@@ -21,6 +21,7 @@ from . import files
 MIN_GAP_S = 10.0
 MAX_PENDING = 5
 MAX_BODY = 64 * 1024
+MAX_GITHUB_BODY = 25 * 1024 * 1024
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 SCOPE = re.compile(r"^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$")
 DELIVERY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -98,10 +99,20 @@ def delete(ctx, name: str) -> dict:
     return {"name": name, "removed": True}
 
 
+def too_large(n: int) -> str:
+    return f"larger than {n // (1024 * 1024)} MB" if n >= 1024 * 1024 else f"larger than {n // 1024} KB"
+
+
 def authenticate(ctx, name: str, secret: str) -> None:
     row = ctx.conn.execute("SELECT secret_hash, enabled, kind FROM webhooks WHERE name=?", (name,)).fetchone()
     ok = hmac.compare_digest(_hash(secret or ""), row[0] if row else NOBODY)
     if row is None or not ok or not row[1] or row[2] != "plain":
+        raise Refused(401, "refused")
+
+
+def before_github(ctx, name: str, headers: dict) -> None:
+    row = ctx.conn.execute("SELECT enabled FROM webhooks WHERE name=? AND kind='github'", (name,)).fetchone()
+    if not row or not row[0]:
         raise Refused(401, "refused")
 
 
@@ -113,8 +124,8 @@ def receive_github(ctx, name: str, headers: dict, body: bytes, gh=None) -> dict:
     key = keystore.get(key_name(name)) if row else None
     if not intake.verify_signature(key or NOBODY, body, h.get("x-hub-signature-256", "")) or not key or not row[0]:
         raise Refused(401, "refused")
-    if len(body) > MAX_BODY:
-        raise Refused(413, f"larger than {MAX_BODY // 1024} KB")
+    if len(body) > MAX_GITHUB_BODY:
+        raise Refused(413, too_large(MAX_GITHUB_BODY))
     if not DELIVERY.fullmatch(h.get("x-github-delivery", "")):
         raise Refused(400, "no X-GitHub-Delivery")
     try:
@@ -142,19 +153,21 @@ def receive(ctx, name: str, secret: str, delivery: str, body: bytes) -> dict:
 class Receiver:
     before_body: Callable[[object, str, dict], None]
     receive: Callable[[object, str, dict, bytes], dict]
+    max_body: int = MAX_BODY
 
 
 RECEIVERS = {
     "plain": Receiver(lambda ctx, name, h: authenticate(ctx, name, h.get("x-hook-secret", "")),
                       lambda ctx, name, h, body: receive(ctx, name, h.get("x-hook-secret", ""),
                                                          h.get("x-delivery-id", ""), body)),
-    "github": Receiver(lambda ctx, name, h: None, receive_github),
+    "github": Receiver(before_github, receive_github, MAX_GITHUB_BODY),
 }
 
 
 def receiver(ctx, name: str) -> Receiver:
-    row = ctx.conn.execute("SELECT kind FROM webhooks WHERE name=?", (name,)).fetchone()
-    return RECEIVERS[row[0] if row else "plain"]
+    row = ctx.conn.execute("SELECT kind, enabled FROM webhooks WHERE name=?", (name,)).fetchone()
+    kind = row[0] if row and row[1] and row[0] in RECEIVERS else "plain"
+    return RECEIVERS[kind]
 
 
 def _receive(ctx, name: str, secret: str, delivery: str, body: bytes) -> dict:
@@ -163,7 +176,7 @@ def _receive(ctx, name: str, secret: str, delivery: str, body: bytes) -> dict:
     if not DELIVERY.fullmatch(delivery or ""):
         raise Refused(400, "send X-Delivery-Id: 1 to 128 letters, digits, dots, dashes or underscores")
     if len(body) > MAX_BODY:
-        raise Refused(413, f"larger than {MAX_BODY // 1024} KB")
+        raise Refused(413, too_large(MAX_BODY))
     goal, scope, last = row
     wait = (last or 0) + MIN_GAP_S - time.time()
     if wait > 0:

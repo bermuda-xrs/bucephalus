@@ -52,6 +52,9 @@ An entry is removed in the change that closes it; its history is in git and CHAN
   could mix two lines. No check reads them as proof.
 - What GitHub sends for a review comment that polling finds was built from its documentation. The first live poll (D91)
   shows whether it is right.
+- A wait that Telegram asks for is kept up to a minute; a longer one is tried again after a minute.
+- Whether a ChatGPT plan takes plain function tools, or wants them in a namespace, needs a live call (D93).
+- Whether WSL still sets `WSL_INTEROP` when interop is off needs a live run (D102). If it does, isolation refuses to start.
 - Plain webhook tasks keep a fifth of the usual budget; only GitHub and Telegram tasks have their own setting.
 - Closing the console while it makes or checks a backup, or rewinds a task, waits until that is done.
 
@@ -599,6 +602,9 @@ real queries justifies them (the `ponytail:` note at `find`). `run` is a kind wi
 G-B and G-N are built and tested against a fake client; nothing has called GitHub. Open:
 - No live call. `Gh.api` parses `gh api --include`; its 304 and rate-limit handling has only met fakes. The first
   `bucephalus github poll` against a real repo closes this.
+- GitHub ends a delivery that is not answered within 10 seconds. The route answers after the event is handled, which can take
+  longer in a large repository; press Redeliver on GitHub's page then. Polling does not have this limit.
+- A pull request that GitHub's merge queue drops is not merged again; the notice says that it was queued.
 - Reaching the webhook needs a tunnel the user runs (Cloudflare Tunnel or Tailscale Funnel) to the console's
   loopback port (D83 stands: nothing listens beyond loopback).
 - Tasks run in the console's own checkout: an event starts a task only when its repo is that checkout's `origin`.

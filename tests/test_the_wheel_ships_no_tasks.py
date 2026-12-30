@@ -10,7 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-pytestmark = pytest.mark.xdist_group("wheel-build")
+pytestmark = [pytest.mark.xdist_group("wheel-build"), pytest.mark.timeout(660)]  # the build itself may take 600 s
 
 
 def _not_build_state(src: str, names: list[str]) -> set[str]:

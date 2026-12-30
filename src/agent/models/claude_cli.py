@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import tempfile
@@ -16,6 +17,7 @@ from ..cost import price
 from ..frozen import interpreter_argv
 from ..kernel.types import ModelResponse, TokenUsage
 from . import base, inert_mcp, tiers
+from .anthropic import _tokens_for
 from .base import CUT, TOO_LONG, BackendBase, BackendError, Billing, NotLoggedIn, PlanLimit, Retryable
 from .stall import StallWatch, injected_stall, next_call_index
 
@@ -31,6 +33,7 @@ HARD = {"rate_limit": PlanLimit, "billing_error": Billing, "authentication_faile
 RETRYABLE = {"overloaded", "server_error"}
 STATUS = {429: "rate_limit", 402: "billing_error", 401: "authentication_failed",
           529: "overloaded", 500: "server_error", 503: "server_error"}
+PLAN_HIT = re.compile(r"^You've hit your \S+ limit")
 INSTALL = ("the claude program was not found: install Claude Code (https://claude.com/claude-code), "
            "sign in with `claude auth login`, or set `command:` on this backend")
 LOGIN = "not signed in to Claude: run `claude auth login`, then try again"
@@ -124,8 +127,9 @@ class ClaudeCliBackend(BackendBase):
     def login_status(self) -> dict:
         return auth_status(self.cfg)
 
-    def _files(self, d: Path, prefix, tools, max_tokens, schema) -> None:
-        extra: dict = {"max_tokens": max(max_tokens, self.cfg.max_output_tokens)}
+    def _files(self, d: Path, prefix, tools, max_tokens, schema, tail="") -> None:
+        thinking = tiers.thinking_param(tiers.Resolved(self.route), self.cfg.thinking, self.cfg.effort)
+        extra: dict = {"max_tokens": _tokens_for(self.cfg, max_tokens, thinking, prefix, tail)}
         if schema:
             takes = tiers.accepts_effort(tiers.Resolved(self.route), self.cfg.effort)
             extra["output_config"] = {**({"effort": self.cfg.effort} if takes else {}),
@@ -149,7 +153,7 @@ class ClaudeCliBackend(BackendBase):
         d = Path(tempfile.mkdtemp(prefix="bucephalus-claude-")).resolve()
         kill = None
         try:
-            self._files(d, prefix, tools, max_tokens, schema)
+            self._files(d, prefix, tools, max_tokens, schema, tail)
             try:
                 proc, kill = _spawn(build_argv(exe, self.route, d, self.cfg.effort),
                                     child_env(self.cfg), d)
@@ -258,6 +262,9 @@ class ClaudeCliBackend(BackendBase):
         if result.get("is_error") and not calls:
             if "/login" in said or "auth login" in said:
                 raise NotLoggedIn(LOGIN)
+            if PLAN_HIT.match(said):
+                raise PlanLimit("Claude plan stopped the call (rate_limit); "
+                                "this is a hard stop and is not retried: " + said[:300], self.name)
             raise BackendError(f"the claude CLI failed ({result.get('subtype')}): {said[:300] or tail}")
         watch.finish()
         if tiers.tier_of(tiers.bare(served)):

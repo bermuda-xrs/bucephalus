@@ -60,8 +60,11 @@ def cmd_github(ctx, args, console) -> int:
         except webhooks.Refused as e:
             console.print(Text(f"refused: {e}"))
             return 1
-        console.print(Text(f"payload URL: https://<your tunnel>/hooks/{out['name']}  (content type application/json)\n"
-                           f"secret: {out['secret']}\nThe secret is shown once and kept in the keystore."))
+        console.print(Text(f"payload URL: https://<your tunnel>/hooks/{out['name']}\n"
+                           "content type must be application/json (GitHub's other choice is not read)\n"
+                           f"secret: {out['secret']}\n"
+                           f"events to tick: {', '.join(intake.HOOK_EVENTS)}\n"
+                           "The secret is shown once and kept in the keystore."))
         return 0
     if args.action == "app-forget":
         keystore.remove(app.KEY)
@@ -90,7 +93,7 @@ def cmd_github(ctx, args, console) -> int:
             return 2
         if app.wanted(ctx.config.github.policy):
             app.ready(ctx.config.github.policy)
-        Poller(ctx, Gh(cwd=ctx.config.root)).run()
+        Poller(ctx, Gh(cwd=ctx.config.root), say=lambda t: console.print(Text(t))).run()
     except app.AppSetupError as e:
         console.print(Text(str(e)))
         return 2
