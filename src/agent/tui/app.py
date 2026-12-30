@@ -44,6 +44,7 @@ class Shown(Text):
 
 
 class BucephalusTUI(App):
+    waits = True
     TITLE = "Bucephalus"
     COMMAND_PALETTE_BINDING = "ctrl+k"
     CSS = """
@@ -493,9 +494,23 @@ class BucephalusTUI(App):
         for t, tid in self._threads:
             if tid and t.is_alive():
                 pause(self.ctx.conn, tid)
-        for t, _ in self._threads:
-            t.join(JOIN_S)  # the caller closes the database next; a write still in flight would crash it
+        if self.waits:
+            self.wait_for_steps()
+
+    def wait_for_steps(self) -> None:
+        try:
+            for t, _ in self._threads:
+                t.join(JOIN_S)  # the caller closes the database next; a write still in flight would crash it
+        except KeyboardInterrupt:
+            pass
 
 
 def run(ctx, task_id: str | None = None) -> None:
-    BucephalusTUI(ctx, task_id).run()
+    app = BucephalusTUI(ctx, task_id)
+    app.waits = False  # here, after the screen is given back, so the person can read why
+    try:
+        app.run()
+    finally:
+        if any(t.is_alive() for t, _ in app._threads):
+            print(clean(f"A task is still working. Closing waits up to {JOIN_S} seconds for it. Ctrl+C again stops at once."), flush=True)
+        app.wait_for_steps()

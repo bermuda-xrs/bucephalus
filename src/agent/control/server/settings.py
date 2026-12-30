@@ -8,6 +8,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
+from .aside import aside
 from .shared import _runs, _runs_lock, find_preset, refuse_while_running
 
 
@@ -129,29 +130,33 @@ def register(app: FastAPI, ctx) -> None:
         return {"servers": servers, "executor": executor, "reviewer": reviewer}
 
     @app.post("/models/run")
-    def post_model_run(body: ModelIn) -> dict:
-        local, b, endpoint = _local(body)
-        try:
-            out = local.run(endpoint, body.model, Path(ctx.config.root))
-            out.update(local.window_warning([{"name": body.model, "context_length": out["context_length"]}],
-                                            body.model, b.cfg.budgeted_window) or {})
-            return out
-        except ValueError as e:
-            raise HTTPException(400, str(e)) from None
-        except local.Refused as e:
-            raise HTTPException(503, str(e)) from None
-        except Exception as e:  # noqa: BLE001
-            raise HTTPException(502, f"the model server failed: {local.bare(str(e))}") from None
+    async def post_model_run(body: ModelIn) -> dict:
+        def go():
+            local, b, endpoint = _local(body)
+            try:
+                out = local.run(endpoint, body.model, Path(ctx.config.root))
+                out.update(local.window_warning([{"name": body.model, "context_length": out["context_length"]}],
+                                                body.model, b.cfg.budgeted_window) or {})
+                return out
+            except ValueError as e:
+                raise HTTPException(400, str(e)) from None
+            except local.Refused as e:
+                raise HTTPException(503, str(e)) from None
+            except Exception as e:  # noqa: BLE001
+                raise HTTPException(502, f"the model server failed: {local.bare(str(e))}") from None
+        return await aside(go)
 
     @app.post("/models/unload")
-    def post_model_unload(body: ModelIn) -> dict:
-        local, _, endpoint = _local(body)
-        try:
-            return local.unload(endpoint, body.model)
-        except local.Refused as e:
-            raise HTTPException(503, str(e)) from None
-        except Exception as e:  # noqa: BLE001
-            raise HTTPException(502, f"the model server failed: {local.bare(str(e))}") from None
+    async def post_model_unload(body: ModelIn) -> dict:
+        def go():
+            local, _, endpoint = _local(body)
+            try:
+                return local.unload(endpoint, body.model)
+            except local.Refused as e:
+                raise HTTPException(503, str(e)) from None
+            except Exception as e:  # noqa: BLE001
+                raise HTTPException(502, f"the model server failed: {local.bare(str(e))}") from None
+        return await aside(go)
 
     @app.get("/presets")
     def get_presets() -> dict:
@@ -249,15 +254,17 @@ def register(app: FastAPI, ctx) -> None:
         return mcp_page.listing(ctx)
 
     @app.post("/mcp/{name}/test")
-    def post_mcp_test(name: str) -> dict:
-        from .. import mcp_page
+    async def post_mcp_test(name: str) -> dict:
+        def body():
+            from .. import mcp_page
 
-        if name not in ctx.config.mcp_servers:
-            raise HTTPException(404, "no such configured server")
-        busy = ctx.conn.execute("SELECT 1 FROM tasks WHERE status='running' LIMIT 1").fetchone()
-        if busy or any(t.is_alive() for t in _runs.values()):
-            raise HTTPException(409, "a task is running; test a server when it has finished")
-        return mcp_page.test(ctx, name)
+            if name not in ctx.config.mcp_servers:
+                raise HTTPException(404, "no such configured server")
+            busy = ctx.conn.execute("SELECT 1 FROM tasks WHERE status='running' LIMIT 1").fetchone()
+            if busy or any(t.is_alive() for t in _runs.values()):
+                raise HTTPException(409, "a task is running; test a server when it has finished")
+            return mcp_page.test(ctx, name)
+        return await aside(body)
 
     proposals: dict = {}
 

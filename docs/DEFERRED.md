@@ -53,7 +53,7 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 - What GitHub sends for a review comment that polling finds was built from its documentation. The first live poll (D91)
   shows whether it is right.
 - Plain webhook tasks keep a fifth of the usual budget; only GitHub and Telegram tasks have their own setting.
-- Closing the console while it drafts a plan, loads a local model or tests an MCP server can wait until that is done.
+- Closing the console while it makes or checks a backup, or rewinds a task, waits until that is done.
 
 ## D106 - limits of the sandbox after the second review (2026-12-25)
 

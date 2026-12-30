@@ -10,6 +10,14 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Closing is quick, or says what it waits for - 2026-12-30 (no HARNESS_VERSION change: no prompt bytes)
+
+- Closing the console no longer waits for a plan that is being drafted, a run in the foreground, a pull request that is being
+  opened, a local model that is loading, or the test of an MCP server.
+- After Ctrl+C the Telegram bot and the terminal interface say so when they still wait for a task. Ctrl+C again stops at once.
+- `starlette` is listed as a dependency of its own. `httpx`, `starlette` and `pywebview` have an upper limit, because the
+  program uses some of their insides; tests fail by name when one of those changes.
+
 ## Cleaning up never loses a finished result - 2026-12-30 (no HARNESS_VERSION change: no prompt bytes)
 
 - A temporary file or folder that cannot be deleted, as happens on Windows while another program has it open, no longer
