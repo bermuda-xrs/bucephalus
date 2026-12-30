@@ -4,9 +4,9 @@ import functools
 import hashlib
 import os
 import subprocess
-import tempfile
 from pathlib import Path
 from .keystore import scrubbed
+from .scratch import scratch
 
 WORKTREES = ".bucephalus-worktrees"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
@@ -26,7 +26,7 @@ class GitModeError(RuntimeError):
 def attr_source_honoured() -> bool:
     env = {**os.environ, **IDENTITY}
     try:
-        with tempfile.TemporaryDirectory(prefix="bucephalus-attrprobe-") as d:
+        with scratch("bucephalus-attrprobe-") as d:
             subprocess.run(["git", "init", "-q", d], capture_output=True, timeout=30, env=env, check=True)  # noqa: S603, S607
             Path(d, ".gitattributes").write_text("probe filter=probe" + chr(10), encoding="utf-8")
             out = subprocess.run(["git", "-C", d, "check-attr", "filter", "--", "probe"], capture_output=True,  # noqa: S603, S607
@@ -94,7 +94,7 @@ def commit_scope(root, scopes: list[str], branch: str, message: str, expect: dic
 
 
 def scope_tree(top: Path, root, scopes: list[str], base: str) -> str:
-    with tempfile.TemporaryDirectory(prefix="bucephalus-gitmode-") as d:
+    with scratch("bucephalus-gitmode-") as d:
         env = {"GIT_INDEX_FILE": str(Path(d) / "index")}
         if base:
             git(top, "read-tree", base, env=env)

@@ -308,7 +308,7 @@ def register(app: FastAPI, ctx) -> None:
         from ...profiles import LOCAL, PROVIDER_CREDENTIALS
 
         if ctx.config.profile == LOCAL and name in PROVIDER_CREDENTIALS:
-            raise HTTPException(409, "profile=local refuses provider credentials; run with --profile mixed to use one")
+            raise HTTPException(409, "with profile local no key of a model provider can be saved; start the console with a config whose profile is mixed, such as config.yaml")
         try:
             keystore.put(name, body.value)
         except ValueError as e:

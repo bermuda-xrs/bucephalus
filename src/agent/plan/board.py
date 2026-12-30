@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import threading
 import time
@@ -14,6 +15,8 @@ from ..kernel.db import chain_lock, transaction
 from ..kernel.events import EventLog
 from ..kernel.integrity import IntegrityError
 from ..paths import replace_file
+
+log = logging.getLogger(__name__)
 
 _PIN = "board.spec_pinned"
 _MOVES = ("board.item_taken", "board.item_renewed", "board.item_returned", "board.item_done", "board.item_blocked",
@@ -234,7 +237,14 @@ def by_hand(ctx, child):
         and move("paused", "board.item_taken", worker="by hand", until=_lease(ctx))
     try:
         yield
-    finally:
+    except BaseException:
+        if held:
+            try:
+                move("doing", "board.item_paused", reason="its task was run by hand")
+            except Exception:  # noqa: BLE001
+                log.exception("the item stays held until its lease ends")
+        raise
+    else:
         if held:
             move("doing", "board.item_paused", reason="its task was run by hand")
 
@@ -434,7 +444,7 @@ def _stopped(ctx, task) -> str | None:
     return why if why in _STOPS else None
 
 
-def _work_items(ctx, task_id: str, plan, worker: str, branch: str | None, idle=None, settled=None):
+def _work_items(ctx, task_id: str, plan, worker: str, branch: str | None, idle=None, settled=None, halted=None):
     from ..kernel.tasks import load_task
 
     held, n, paused = _resume(ctx, task_id, plan, worker), 0, None
@@ -444,7 +454,7 @@ def _work_items(ctx, task_id: str, plan, worker: str, branch: str | None, idle=N
         _block_the_unreachable(ctx, task_id, plan)
         if not any(i.status in ("todo", "doing") for i in items(ctx.conn, task_id, plan)):
             return "drained", n, paused
-        if _stopped(ctx, task):
+        if _stopped(ctx, task) or (halted is not None and halted.is_set()):
             return "stopped", n, paused
         if task.budget.exhausted():
             return "budget", n, paused
@@ -488,7 +498,7 @@ def _worker_ctx(ctx, task_id: str):
 
 def _fan_out(ctx, task_id: str, plan, worker: str, branch: str | None, cap: int) -> list[tuple]:
     ids = [f"{worker}/{k}" for k in range(1, cap + 1)]
-    wake, stop, outs, errors = threading.Condition(), threading.Event(), [], []
+    wake, stop, halted, outs, errors = threading.Condition(), threading.Event(), threading.Event(), [], []
 
     def settled():
         with wake:
@@ -510,7 +520,7 @@ def _fan_out(ctx, task_id: str, plan, worker: str, branch: str | None, cap: int)
             return
         try:
             with _worker_lock(c, task_id, wid):
-                outs.append(_work_items(c, task_id, plan, wid, branch, lambda: idle(c), settled))
+                outs.append(_work_items(c, task_id, plan, wid, branch, lambda: idle(c), settled, halted))
         except BaseException as e:  # noqa: BLE001
             errors.append(e)
             stop.set()
@@ -520,11 +530,17 @@ def _fan_out(ctx, task_id: str, plan, worker: str, branch: str | None, cap: int)
 
     ctx.planning.add(task_id)
     try:
-        threads = [threading.Thread(target=run, args=(wid,), name=f"board-{wid}") for wid in ids]
+        threads = [threading.Thread(target=run, args=(wid,), name=f"board-{wid}", daemon=True) for wid in ids]
         for t in threads:
             t.start()
-        for t in threads:
-            t.join()
+        try:
+            for t in threads:
+                t.join()
+        except BaseException:
+            halted.set()
+            stop.set()
+            settled()
+            raise
     finally:
         ctx.planning.discard(task_id)
     if errors:

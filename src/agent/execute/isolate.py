@@ -18,6 +18,7 @@ from typing import Callable
 
 from ..paths import user_data_dir
 from ..platform import current as _platform
+from ..scratch import drop
 from .shadow import _is_link
 
 log = logging.getLogger("agent.isolate")
@@ -148,7 +149,7 @@ def setup(rootfs: Path, *, wsl: Wsl | None = None, image: Path | None = None) ->
         os.replace(part, image)
         return image
     finally:
-        part.unlink(missing_ok=True)
+        drop(part)
         unregister(wsl, name)
         shutil.rmtree(root, ignore_errors=True)
 

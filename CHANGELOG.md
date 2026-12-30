@@ -10,6 +10,15 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## Cleaning up never loses a finished result - 2026-12-30 (no HARNESS_VERSION change: no prompt bytes)
+
+- A temporary file or folder that cannot be deleted, as happens on Windows while another program has it open, no longer
+  turns finished work into a failure or hides the first error. This holds for a backup and its check, a restore, git mode,
+  written files, saved keys and settings, the setup of the isolation image, and a Copilot answer.
+- After Ctrl+C the workers of a board take no further item, and the program does not wait for them.
+- The message for a key that profile `local` refuses no longer names an option that does not exist. The README says how to
+  start the live tests (`--live`), and `docs/GITHUB_APP.md` says what makes a GitHub task start.
+
 ## Third review close - 2026-12-27 (HARNESS_VERSION 32; the prompt digest is that of 31)
 
 - HARNESS_VERSION 32 closes a third review, of what version 31 had changed. It found 34 things. All but one part are fixed,

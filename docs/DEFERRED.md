@@ -53,6 +53,7 @@ An entry is removed in the change that closes it; its history is in git and CHAN
 - What GitHub sends for a review comment that polling finds was built from its documentation. The first live poll (D91)
   shows whether it is right.
 - Plain webhook tasks keep a fifth of the usual budget; only GitHub and Telegram tasks have their own setting.
+- Closing the console while it drafts a plan, loads a local model or tests an MCP server can wait until that is done.
 
 ## D106 - limits of the sandbox after the second review (2026-12-25)
 
@@ -503,7 +504,7 @@ is now a thing `bench/inventory.py` re-answers rather than a thing to derive.
 
 ## D26 addendum, 2026-09-14 - the tests are waiting
 
-Both live paths now have a test that runs the moment the credential exists:
+Both live paths now have a test that runs with `--live` or `BUCEPHALUS_LIVE=1` when the credential is in the environment:
 `tests/test_live_credentials.py::test_telegram_transport_live`
 (`BUCEPHALUS_TELEGRAM_TOKEN`) and `::test_anthropic_streaming_live`
 (`ANTHROPIC_API_KEY`, one small paid call per Anthropic backend). Both skip

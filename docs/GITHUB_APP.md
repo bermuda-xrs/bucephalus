@@ -16,6 +16,9 @@ Until the App is set up, unattended work also uses your `gh` login.
    refuse to start, and events that arrive by webhook are kept until it is on.
 3. Each GitHub task may use $0.50 and 600 seconds. To change that, set `channel_task_budget_usd` and
    `channel_task_budget_seconds` under `limits` in `config.yaml`. The text of an issue cannot raise them.
+4. A task starts from `github.bot` (the account whose assignment or @mention starts a task) or from the
+   label in `github.label` (default `bucephalus`).
+5. `bucephalus github poll` prints nothing while all is well and stops with Ctrl+C.
 
 ## 1. Create the App
 
@@ -71,7 +74,8 @@ Until the App is set up, unattended work also uses your `gh` login.
    bucephalus github list
    ```
 
-   The last line reads `unattended credential: GitHub App 123456`.
+   The last line is the unattended credential. Once `app_id`, `installation_id` and the key are set it
+   reads `unattended credential: GitHub App 123456`.
 
 ## What happens
 

@@ -12,6 +12,7 @@ from pathlib import Path
 import yaml
 
 from ..config import read_yaml
+from ..scratch import drop
 
 PHRASE = "apply config"
 TENFOLD = 10
@@ -213,7 +214,7 @@ def apply(ctx, store: dict, h: str, phrase: str, acks: list[str]) -> dict:
             yaml.safe_dump(prop["new"], fh, sort_keys=False, allow_unicode=True)
         os.replace(tmp, p)
     except BaseException:
-        Path(tmp).unlink(missing_ok=True)
+        drop(tmp)
         raise
     store.pop(h, None)
     return {"applied": True, "backup": backup.name, "takes_effect": "next start",
