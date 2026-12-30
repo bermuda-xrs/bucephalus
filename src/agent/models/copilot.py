@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 import tempfile
@@ -13,6 +14,8 @@ from ..kernel.types import ModelResponse, TokenUsage
 from . import base
 from .base import TOO_LONG, BackendBase, BackendError, NotLoggedIn, PlanLimit
 from .stall import ModelStall, StallWatch, injected_stall, next_call_index
+
+log = logging.getLogger(__name__)
 
 TOKEN_ENV = "COPILOT_GITHUB_TOKEN"
 ACCEPTED = ("gho_", "ghu_", "github_pat_")
@@ -205,7 +208,10 @@ class CopilotBackend(BackendBase):
         try:
             return await self.sdk.quota(client)
         finally:
-            await client.stop()
+            try:
+                await client.stop()
+            except Exception:  # noqa: BLE001
+                log.exception("copilot stop")
 
     def complete(self, prefix, tail, tools=None, max_tokens=4096, temperature=0.0,
                  schema=None, on_chunk=None) -> ModelResponse:
@@ -279,5 +285,11 @@ class CopilotBackend(BackendBase):
                     raise TimeoutError(f"no event for {IDLE_S:g}s")
         finally:
             if session is not None:
-                await session.disconnect()
-            await client.stop()
+                try:
+                    await session.disconnect()
+                except Exception:  # noqa: BLE001
+                    log.exception("copilot disconnect")
+            try:
+                await client.stop()
+            except Exception:  # noqa: BLE001
+                log.exception("copilot stop")

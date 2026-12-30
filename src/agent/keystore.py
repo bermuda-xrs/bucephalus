@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .paths import replace_file, sync_root, user_config_dir
+from .scratch import drop
 
 MAX_LEN = 512
 GITHUB_APP_KEY = "BUCEPHALUS_GITHUB_APP_KEY"
@@ -118,7 +119,7 @@ def _write(p: Path, d: dict) -> None:
             json.dump(d, fh)
         replace_file(tmp, p)
     except BaseException:
-        Path(tmp).unlink(missing_ok=True)
+        drop(tmp)
         raise
 
 

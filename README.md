@@ -610,15 +610,17 @@ run untrusted code safely.
 ## Two paths no live request has ever tested
 
 **The Telegram transport and the Anthropic adapter are both unverified against
-the live service.** Neither has made one real request. Each has a test that
-makes one the moment its credential exists, and skips until then:
+the live service.** Neither has made one real request. Each has a test marked
+`live` that makes one. Those tests run only with `--live` or `BUCEPHALUS_LIVE=1`
+(`tests/conftest.py`). They read the key only from the environment, not from the
+Keys page, and skip until both the flag and the key are there:
 
 | path | test | runs when | what it does |
 |---|---|---|---|
-| Telegram HTTP transport | `tests/test_live_credentials.py::test_telegram_transport_live` | `BUCEPHALUS_TELEGRAM_TOKEN` is set | `getMe`, a `getUpdates` at offset 0 and timeout 0 (read-only; confirms nothing), and one unknown method that must be refused |
-| Anthropic adapter, streaming | `tests/test_live_credentials.py::test_anthropic_streaming_live` - once per Anthropic backend in `config.yaml` | `ANTHROPIC_API_KEY` is set | one tiny streamed call with that backend's exact request shape; text must reach the surface in chunks, and usage, stop reason and model must come back |
+| Telegram HTTP transport | `tests/test_live_credentials.py::test_telegram_transport_live` | `--live` or `BUCEPHALUS_LIVE=1`, and `BUCEPHALUS_TELEGRAM_TOKEN` is set | `getMe`, a `getUpdates` at offset 0 and timeout 0 (read-only; confirms nothing), and one unknown method that must be refused |
+| Anthropic adapter, streaming | `tests/test_live_credentials.py::test_anthropic_streaming_live` - once per Anthropic backend in `config.yaml` | `--live` or `BUCEPHALUS_LIVE=1`, and `ANTHROPIC_API_KEY` is set | one tiny streamed call with that backend's exact request shape; text must reach the surface in chunks, and usage, stop reason and model must come back |
 
-**A key in the environment makes the full suite spend** - two small paid calls,
+**With a key in the environment, `--live` spends** - two small paid calls,
 a few hundred tokens each. A skipped test proves nothing about its body, so
 the same bodies run on every suite against local fake servers speaking each
 protocol (`test_the_telegram_body_against_a_fake_api`,
@@ -627,23 +629,23 @@ to catch a broken transport rather than pass it.
 
 ### When you have a credential, this is the whole procedure
 
-One command each. Nothing else needs doing: the tests unskip on the
-environment variable alone.
+One command each. Nothing else needs doing: the tests unskip on `--live` or
+`BUCEPHALUS_LIVE=1` plus the environment variable. They read that variable
+only, not the console's Keys page.
 
 ```powershell
 # Telegram. A bot token from @BotFather; the test only READS.
-# (This test reads the environment variable only, not the console's Keys page.)
 $env:BUCEPHALUS_TELEGRAM_TOKEN = "123456:ABC..."
-..\..\..\.bucephalus-venv\Scripts\python.exe -m pytest tests/test_live_credentials.py -k telegram -v
+& "$env:USERPROFILE\.bucephalus-venv\Scripts\python.exe" -m pytest tests/test_live_credentials.py -k telegram -v --live
 
 # Anthropic. One small streamed call per Anthropic backend in config.yaml.
 $env:ANTHROPIC_API_KEY = "sk-ant-..."
-..\..\..\.bucephalus-venv\Scripts\python.exe -m pytest tests/test_live_credentials.py -k anthropic -v
+& "$env:USERPROFILE\.bucephalus-venv\Scripts\python.exe" -m pytest tests/test_live_credentials.py -k anthropic -v --live
 ```
 
 **A pass looks like `1 passed` (Telegram) or `2 passed` (Anthropic, one per
-backend) and nothing skipped.** A skip means the variable is not visible to
-that shell, which is the only way to get a false pass here.
+backend) and nothing skipped.** A skip means you did not pass `--live` or set
+`BUCEPHALUS_LIVE=1`, or the variable is not visible to that shell.
 
 **What a failure would mean, per path:**
 - **Telegram:** `getMe` rejected the token, `getUpdates` returned a shape the
@@ -653,8 +655,8 @@ that shell, which is the only way to get a false pass here.
   or model did not come back as the adapter assumes. Either way the adapter's
   `UNVERIFIED` banner comes off only when this passes.
 
-**Unset the variable afterwards** unless you want every future suite run to
-spend: the two live tests cost a few hundred tokens each time.
+**Unset the variable afterwards**, so that no later run with `--live` spends
+without you meaning it.
 
 ## Reading the numbers it produces
 

@@ -17,6 +17,7 @@ from pathlib import Path
 from ...frozen import interpreter_argv
 from ...kernel.types import Taint
 from ...platform import current
+from ...scratch import drop
 from ...shown import cut
 from .spec import _STR, ToolSpec, _s, reader, say
 
@@ -75,7 +76,7 @@ def _save(p: Path, text: str) -> int:
             fh.write(data)
             fh.truncate()
     finally:
-        tmp.unlink(missing_ok=True)
+        drop(tmp)
     return len(data)
 
 

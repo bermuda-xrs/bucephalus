@@ -4,12 +4,12 @@ import itertools
 import os
 import platform
 import shutil
-import tempfile
 import time
 import zipfile
 from pathlib import Path
 
 from ..paths import replace_file, sync_root, user_config_dir
+from ..scratch import drop, scratch
 
 STARTED = time.time()
 RESTORE = "bucephalus restore <backup.zip>, with the console stopped; it checks the backup first and keeps what it replaces"
@@ -91,7 +91,7 @@ def _pack(ctx, part: Path) -> None:
     from ..kernel.db import snapshot
 
     anchor = ctx.config.resolve_state(ctx.config.anchor_path)
-    with tempfile.TemporaryDirectory() as tmp, zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
+    with scratch("tmp") as tmp, zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
         if anchor.is_file():  # before the database: an anchor may lag behind its record, never run ahead of it
             z.write(anchor, "chain.anchor")
         z.write(snapshot(ctx.conn, Path(tmp) / "agent.db"), "agent.db")
@@ -116,7 +116,7 @@ def backup(ctx) -> dict:
                 break
         replace_file(part, dest)
     except BaseException:
-        part.unlink(missing_ok=True)
+        drop(part)
         raise
     return {"name": dest.name, "bytes": dest.stat().st_size, "problems": problems}
 
@@ -158,7 +158,7 @@ def _examine(d: Path) -> dict:
 
 
 def check(zip_path: Path) -> dict:
-    with tempfile.TemporaryDirectory() as tmp:
+    with scratch("tmp") as tmp:
         try:
             _unpack(zip_path, Path(tmp))
         except (zipfile.BadZipFile, OSError) as e:
@@ -179,7 +179,7 @@ def restore(ctx, zip_path: Path) -> dict:
         ctx.close()
         replaced = db.parent / time.strftime("replaced-%Y%m%d-%H%M%S")
         replaced.mkdir()
-        with tempfile.TemporaryDirectory(dir=db.parent) as tmp:
+        with scratch("tmp", dir=db.parent) as tmp:
             _unpack(zip_path, Path(tmp))
             for p in (db, db.with_name(db.name + "-wal"), db.with_name(db.name + "-shm"), anchor, memory):
                 if p.exists():

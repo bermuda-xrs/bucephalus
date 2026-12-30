@@ -11,13 +11,13 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
 
 from ..frozen import CHILD_ENV, interpreter_argv
 from ..platform import LimitsRefused
 from ..platform import current as _platform
+from ..scratch import drop, scratch
 from ..security.capabilities import PROTECTED_DIRS, PROTECTED_FILES, _protected_at
 from .sandbox_guard import _GUARD_TEMPLATE, _LAUNCH_TEMPLATE
 from .shadow import _is_link
@@ -120,7 +120,7 @@ def _swap(unit: list[Path], new: list[Path | None]) -> None:
             raise OSError(f"{err.strerror or err}; what it held before is in the files beside it that end in {end}") from err
         raise
     for copy in saved.values():
-        copy.unlink(missing_ok=True)
+        drop(copy)
 
 
 def _off_limits(src: Path, protected, by_name: bool) -> Callable[[Path], bool]:
@@ -495,22 +495,6 @@ def _outermost(scopes: list, workdir: str) -> list:
     return [s for i, s in enumerate(scopes) if not any(inside(i, j) for j in range(len(scopes)))]
 
 
-CLEAN_S = 5
-
-
-@contextmanager
-def _scratch():
-    tmp = tempfile.TemporaryDirectory(prefix="bucephalus_sbx_", ignore_cleanup_errors=True)
-    try:
-        yield tmp.name
-    finally:
-        end = time.monotonic() + CLEAN_S
-        tmp.cleanup()
-        while os.path.exists(tmp.name) and time.monotonic() < end:  # Windows lets go of a stopped program's folder late
-            time.sleep(0.1)
-            tmp.cleanup()
-
-
 def run_sandboxed(
     code: str,
     allowed_paths: list[str] | None = None,
@@ -536,7 +520,7 @@ def run_sandboxed(
     if note:
         notes.append(note)
 
-    with _scratch() as tmp:
+    with scratch("bucephalus_sbx_") as tmp:
         # One name for the work directory everywhere - cwd, TEMP, the guard.
         # The guard fences by the resolved name; given the unresolved one (an
         # 8.3 short name, C:\Users\RUNNER~1\..., or a symlinked TMPDIR),
@@ -600,7 +584,7 @@ def run_sandboxed(
                     on_touch(None)
             result = _run_with_bridge(argv, workdir, env, timeout_s, tool_handler, limits, mark, before if on_touch else None)
 
-        script.unlink(missing_ok=True)
+        drop(script)
         for why, names in ((LEFT_OUT, left_out), (UNREAD, unread)):
             if names:
                 more = f" and {len(names) - 5} more" if len(names) > 5 else ""
@@ -617,10 +601,7 @@ def run_sandboxed(
         result["touched"] = (_read_touched(touch_path, workdir, links)
                              if touch_path else None)
         if touch_path:
-            try:
-                os.unlink(touch_path)
-            except OSError:
-                pass
+            drop(touch_path)
         return result
 
 

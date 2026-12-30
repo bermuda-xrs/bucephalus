@@ -293,7 +293,8 @@ Plan, in order:
    patterns, plus Sessions, Files and Models pages over existing routes only. The pages we lack follow one approved
    plan (2026-11-08) in four waves by risk: 1 Analytics, Docs, Sessions/Files/Schedules gaps; 2 System, MCP read-only;
    3 config editor with a sign step, write-only keys, Telegram pairing; 4 loopback webhooks. Plugins, the skills hub,
-   MCP install, MoA, cloud providers, update/restart/restore and anything that sends data out are not built.
+   MCP install, MoA, cloud providers, update/restart and anything that sends data out are not built.
+   Restore is `bucephalus restore`, with the console stopped; it is not on the page.
    Wave 1 done: Analytics (measurement tasks carry `origin='bench'` and are left out), Docs (read only, source
    checkout), bulk archive, new folder and removing a file you added, and schedules that pause, resume, run now,
    edit as a new record and are sealed in the anchor. Wave 2 done: System, MCP read-only, the reviewer model. Wave 3 done: Keys, Telegram sender allow, Config editor (a closed set of settings; review, typed phrase, backup; takes effect at next start). HARNESS_VERSION 21. Wave 4 done: loopback webhooks, HARNESS_VERSION 22. The dashboard plan is complete; what it left out is D81 and D83.

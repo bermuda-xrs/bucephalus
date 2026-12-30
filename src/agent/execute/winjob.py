@@ -109,12 +109,18 @@ def spawn_in_job(argv: list[str], limits: JobLimits,
 def _refuse(proc: subprocess.Popen, k32, job: int) -> None:
     try:
         proc.kill()
-        proc.wait(timeout=5)
+        try:
+            proc.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     finally:
         k32.CloseHandle(job)
         for stream in (proc.stdin, proc.stdout, proc.stderr):
             if stream:
-                stream.close()
+                try:
+                    stream.close()
+                except OSError:
+                    pass
 
 
 def close_job(job: int) -> None:

@@ -114,7 +114,10 @@ class RunLock:
         except OSError:
             pass
         finally:
-            self._fh.close()
+            try:
+                self._fh.close()
+            except OSError:
+                pass
             self._fh = None
             _HELD.discard(self)
 

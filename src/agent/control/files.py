@@ -102,6 +102,7 @@ def edit(ctx, task, raw: str, text: str, base: str) -> dict:
     from ..kernel.types import Taint
     from ..ledger.artifacts import write_artifact
     from ..runlock import RunLockBusy, task_lock
+    from ..scratch import drop
 
     data = text.encode("utf-8")
     if len(data) > MAX_UPLOAD_BYTES:
@@ -137,7 +138,7 @@ def edit(ctx, task, raw: str, text: str, base: str) -> dict:
             os.replace(tmp, p)  # replaces the name itself: never writes through a link swapped in meanwhile
         except OSError as e:
             if tmp:
-                Path(tmp).unlink(missing_ok=True)
+                drop(tmp)
             raise Unwritable(f"cannot write {rel}: {e.strerror or e}") from None
         after = hashlib.sha256(data).hexdigest()
         ctx.log.append(task.id, "human.edited", {"path": rel, "before_sha256": base, "after_sha256": after,
