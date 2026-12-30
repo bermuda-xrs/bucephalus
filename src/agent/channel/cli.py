@@ -28,7 +28,10 @@ def cmd_channel(ctx, args, console) -> int:
     console.print(
         f"telegram bot polling; {len(allowed_senders(ctx.conn, cfg))} allowed sender(s); "
         f"channel tasks are denied {', '.join(sorted(CHANNEL_DENIED))}")
-    bot.serve_forever()
+    try:
+        bot.serve_forever(say=console.print)
+    except KeyboardInterrupt:
+        return 0
     return 0
 
 

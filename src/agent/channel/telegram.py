@@ -658,7 +658,7 @@ class TelegramBot:
                         log.exception(what)
             stop.wait(pause)
 
-    def work_queue(self, stop: threading.Event, idle_s: float = 0.5) -> None:
+    def work_queue(self, stop: threading.Event, idle_s: float = 0.5, say=None) -> None:
         self.queued, self._stop = True, stop
         self.resend_pending()
         self.resume_decided()
@@ -669,12 +669,22 @@ class TelegramBot:
         w.start()
         try:
             self._keep_going(stop, "Telegram is not read", self.poll_once, idle_s)
+        except KeyboardInterrupt:
+            pass
         finally:
             stop.set()
-            w.join(60)
+            w.join(1)
+            if w.is_alive():
+                if say is not None:
+                    say("A task is still working. The bot waits up to a minute for it. "
+                        "Ctrl+C again stops at once; the task is taken up again at the next start.")
+                try:
+                    w.join(60)
+                except KeyboardInterrupt:
+                    pass
 
-    def serve_forever(self) -> None:  # pragma: no cover - needs a live token
-        self.work_queue(threading.Event())
+    def serve_forever(self, say=None) -> None:  # pragma: no cover - needs a live token
+        self.work_queue(threading.Event(), say=say)
 
 
 def build(ctx, transport: Transport | None = None) -> TelegramBot:

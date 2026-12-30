@@ -20,6 +20,7 @@ from ...plan.board import is_board
 from ...plan.planner import approve_plan, draft_plan, load_plan, reject_plan
 from ...runlock import RunLockBusy, task_lock
 from ..events import stream_events, stream_many
+from .aside import aside
 from .shared import _runs, _runs_lock, task_or_404, to_run, with_reason
 
 
@@ -163,13 +164,15 @@ def register(app: FastAPI, ctx) -> None:
         return StreamingResponse(stream_many(ctx, since), media_type="text/event-stream")
 
     @app.post("/tasks/{task_id}/plan")
-    def post_plan(task_id: str) -> dict:
-        task = task_or_404(ctx, task_id)
-        try:
-            plan = _draft_once(ctx, task)
-        except BudgetStop as e:
-            raise HTTPException(409, str(e)) from None
-        return {"plan_id": plan.id, "plan": plan.body(), "rendered": plan.render()}
+    async def post_plan(task_id: str) -> dict:
+        def body():
+            task = task_or_404(ctx, task_id)
+            try:
+                plan = _draft_once(ctx, task)
+            except BudgetStop as e:
+                raise HTTPException(409, str(e)) from None
+            return {"plan_id": plan.id, "plan": plan.body(), "rendered": plan.render()}
+        return await aside(body)
 
     @app.post("/tasks/{task_id}/plan/approve")
     def post_approve(task_id: str, body: ApprovePlan) -> dict:
@@ -184,53 +187,55 @@ def register(app: FastAPI, ctx) -> None:
         return {"plan_id": plan.id, "status": "approved"}
 
     @app.post("/tasks/{task_id}/run")
-    def post_run(task_id: str, background: bool = True) -> dict:
-        task_or_404(ctx, task_id)
-        task_id = to_run(ctx, task_id)
-        task = task_or_404(ctx, task_id)
-        if ctx.config.autonomy.plan_required and ctx.approved_plan(task) is None:
-            raise HTTPException(409, "autonomy.plan_required: approve a plan first")
-        with _runs_lock:
-            running = task_id in _runs and _runs[task_id].is_alive()
-        refused = None if running else not_started(ctx, task)
-        if refused is not None:
-            raise HTTPException(409, refused.reason)
-        again = None if running else retries.failed_before(ctx, task, is_board(ctx, task_id))
-        if again is not None and again.n > again.limit:
-            raise HTTPException(409, f"This task already used its {again.limit} retries. Raise limits.max_retries to allow more.")
+    async def post_run(task_id: str, background: bool = True) -> dict:
+        def body(task_id):
+            task_or_404(ctx, task_id)
+            task_id = to_run(ctx, task_id)
+            task = task_or_404(ctx, task_id)
+            if ctx.config.autonomy.plan_required and ctx.approved_plan(task) is None:
+                raise HTTPException(409, "autonomy.plan_required: approve a plan first")
+            with _runs_lock:
+                running = task_id in _runs and _runs[task_id].is_alive()
+            refused = None if running else not_started(ctx, task)
+            if refused is not None:
+                raise HTTPException(409, refused.reason)
+            again = None if running else retries.failed_before(ctx, task, is_board(ctx, task_id))
+            if again is not None and again.n > again.limit:
+                raise HTTPException(409, f"This task already used its {again.limit} retries. Raise limits.max_retries to allow more.")
 
-        if not background:
-            try:
-                result = run_task(ctx, task_id)
-            except RunLockBusy:
-                raise _busy(ELSEWHERE) from None
-            return {
-                "task_id": result.task_id, "status": result.status,
-                "answer": result.answer, "steps": result.steps,
-                "approval_id": result.approval_id,
-            }
-
-        with _runs_lock:
-            if _runs.get(task_id) and _runs[task_id].is_alive():
-                raise _busy("this task is already running")
-            try:
-                task_lock(ctx, task_id).acquire().release()
-            except RunLockBusy:
-                raise _busy(ELSEWHERE) from None
-
-            def _work() -> None:
+            if not background:
                 try:
-                    run_task(ctx, task_id)
+                    result = run_task(ctx, task_id)
                 except RunLockBusy:
-                    pass  # another program took it a moment ago, and its record is the true one
-                except Exception as e:  # noqa: BLE001
-                    ctx.log.append(task_id, "task.status_changed",
-                                   {"status": "failed", "reason": f"{type(e).__name__}: {e}"})
+                    raise _busy(ELSEWHERE) from None
+                return {
+                    "task_id": result.task_id, "status": result.status,
+                    "answer": result.answer, "steps": result.steps,
+                    "approval_id": result.approval_id,
+                }
 
-            th = threading.Thread(target=_work, name=f"run-{task_id}", daemon=True)
-            _runs[task_id] = th
-            th.start()
-        return {"task_id": task_id, "status": "running", "background": True}
+            with _runs_lock:
+                if _runs.get(task_id) and _runs[task_id].is_alive():
+                    raise _busy("this task is already running")
+                try:
+                    task_lock(ctx, task_id).acquire().release()
+                except RunLockBusy:
+                    raise _busy(ELSEWHERE) from None
+
+                def _work() -> None:
+                    try:
+                        run_task(ctx, task_id)
+                    except RunLockBusy:
+                        pass  # another program took it a moment ago, and its record is the true one
+                    except Exception as e:  # noqa: BLE001
+                        ctx.log.append(task_id, "task.status_changed",
+                                       {"status": "failed", "reason": f"{type(e).__name__}: {e}"})
+
+                th = threading.Thread(target=_work, name=f"run-{task_id}", daemon=True)
+                _runs[task_id] = th
+                th.start()
+            return {"task_id": task_id, "status": "running", "background": True}
+        return await aside(body, task_id)
 
     @app.post("/tasks/{task_id}/steer")
     def post_steer(task_id: str, body: Steer) -> dict:
@@ -261,15 +266,17 @@ def register(app: FastAPI, ctx) -> None:
         return {"task_id": task_id, "status": "paused"}
 
     @app.post("/tasks/{task_id}/pr")
-    def post_pr(task_id: str) -> dict:
-        from ...github.client import Gh
-        from ...github.pr import pr_open
-        from ...gitmode import GitModeError
+    async def post_pr(task_id: str) -> dict:
+        def body():
+            from ...github.client import Gh
+            from ...github.pr import pr_open
+            from ...gitmode import GitModeError
 
-        try:
-            return pr_open(ctx, task_or_404(ctx, task_id), Gh(cwd=ctx.config.root))
-        except GitModeError as e:
-            raise HTTPException(409, str(e)) from e
+            try:
+                return pr_open(ctx, task_or_404(ctx, task_id), Gh(cwd=ctx.config.root))
+            except GitModeError as e:
+                raise HTTPException(409, str(e)) from e
+        return await aside(body)
 
     @app.get("/approvals")
     def get_approvals(task_id: str | None = None) -> dict:
