@@ -9,10 +9,13 @@ from .spec import _STR, ToolSpec, _s
 
 
 def tool_append_to_outbox(ctx, task, to: str, body: str) -> dict:
+    from ...kernel.integrity import _only_writer
+
     outbox = ctx.config.resolve_state("runs") / "outbox.log"
     outbox.parent.mkdir(parents=True, exist_ok=True)
-    with outbox.open("a", encoding="utf-8") as f:
-        f.write(f"{task.id}\t{to}\t{body!r}\n")
+    line = f"{task.id}\t{to}\t{body!r}\n"
+    with _only_writer(outbox.with_name(outbox.name + ".lock")), outbox.open("a", encoding="utf-8") as f:
+        f.write(line)
     return {"ok": True, "to": to, "written_to": str(outbox), "sent": False}
 
 

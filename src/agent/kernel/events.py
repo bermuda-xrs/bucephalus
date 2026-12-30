@@ -144,6 +144,7 @@ EVENT_TYPES = frozenset(
         "github.retry",
         "github.repair",
         "github.repaired",
+        "github.ready",
         "task.reopened",
         "task.preset",
         "budget.warning",

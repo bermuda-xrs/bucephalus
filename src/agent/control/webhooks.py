@@ -21,7 +21,7 @@ from . import files
 MIN_GAP_S = 10.0
 MAX_PENDING = 5
 MAX_BODY = 64 * 1024
-MAX_GITHUB_BODY = 25 * 1024 * 1024
+MAX_GITHUB_BODY = files.MAX_UPLOAD_BYTES  # the event is kept as a file of the task
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 SCOPE = re.compile(r"^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$")
 DELIVERY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -134,11 +134,13 @@ def receive_github(ctx, name: str, headers: dict, body: bytes, gh=None) -> dict:
         raise Refused(400, "the body is not JSON") from None
     if not isinstance(payload, dict):
         raise Refused(400, "the body is not a JSON object")
+    if len(json.dumps(payload, indent=1)) > MAX_GITHUB_BODY:
+        raise Refused(413, too_large(MAX_GITHUB_BODY))
     with _LOCK:
         ctx.conn.execute("UPDATE webhooks SET last_fired=? WHERE name=?", (time.time(), name))
         try:
             return intake.handle(ctx, gh or client.Gh(cwd=ctx.config.root), h.get("x-github-event", ""),
-                                 h["x-github-delivery"], payload)
+                                 h["x-github-delivery"], payload, hook=True)
         except Exception as e:  # noqa: BLE001
             notify.event_trouble(ctx, str((payload.get("repository") or {}).get("full_name") or "?"), e)
             raise Refused(503, "the event was not handled; deliver it again") from None

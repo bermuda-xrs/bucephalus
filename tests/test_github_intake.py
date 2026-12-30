@@ -111,7 +111,8 @@ def test_a_github_hook_checks_the_signature_over_the_raw_body_and_drops_a_replay
     with pytest.raises(webhooks.Refused):
         webhooks.receive_github(ctx, "gh", {k: v for k, v in hdr.items() if k != "x-hub-signature-256"}, body, FakeGh())
     client = FakeGh({"alice": "write"})
-    assert webhooks.receive_github(ctx, "gh", hdr, body, client)["action"] == "task"
+    assert webhooks.receive_github(ctx, "gh", hdr, body, client)["action"] == "kept"
+    assert intake.start_kept(ctx, client)[0]["action"] == "task"
     assert webhooks.receive_github(ctx, "gh", hdr, body, client)["action"] == "duplicate"
     assert len(tasks(ctx)) == 1
     with pytest.raises(webhooks.Refused) as e:
@@ -141,6 +142,7 @@ def test_the_server_route_passes_github_headers(gh_ctx, monkeypatch):
     assert r.status_code == 413
     chunks = iter([b"x" * 40000] * 3)
     assert c.post("/hooks/gh", content=chunks, headers=hdr).status_code == 413
+    intake.start_kept(ctx, FakeGh({"alice": "write"}))
     assert len(tasks(ctx)) == 1
 
 

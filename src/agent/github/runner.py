@@ -251,12 +251,9 @@ def _run_one(ctx, gh: Gh, iso, tid: str) -> dict | None:
         ctx.log.append(tid, "github.retry", {})
     elif r.status == "paused" and r.approval_id:
         entry["notification"] = sched.notify_parked(ctx, tid, r.approval_id)
-    elif repair.round_open(ctx.log, tid):
-        entry.update(repair.finish_round(ctx, task, r, iso))
-        if "committed" in entry:
-            entry.update(_deliver(ctx, gh, task))
-    elif loop.is_done(r.status) and _has_work(ctx, task):
-        entry.update(_deliver(ctx, gh, task))
+    elif repair.round_open(ctx.log, tid) or (loop.is_done(r.status) and _has_work(ctx, task)):
+        with task_lock(ctx, tid):
+            entry.update(_finish(ctx, gh, task, r, iso))
     if why := _not_pushed(ctx, task, r, entry):
         notice(ctx, tid, "github.trouble", {"text": why})
     return entry
@@ -275,6 +272,89 @@ def _empty(ctx, task) -> bool:
     top = toplevel(task_branch_where(ctx, task)[1])
     return top is not None and git(top, "diff", "--quiet", f"{row['payload']['sha']}^", f"refs/heads/bucephalus/{task.id}",
                                    check=False).returncode == 0
+
+
+def _ready(ctx, task) -> None:
+    # from now on a run writes this before the push, so a task from before this change is not pushed
+    ctx.log.append(task.id, "github.ready", {"head": _head(ctx, task)})
+
+
+def _close_push(ctx, tid: str, why: str) -> None:
+    if ctx.log.has(tid, "github.ready") and "why" not in (ctx.log.last(tid, "github.ready")["payload"] or {}):
+        ctx.log.append(tid, "github.ready", {"why": why})
+
+
+def open_pushes(ctx) -> list[str]:
+    # run ended, and nobody has pushed it, asked about it or refused it since
+    out = []
+    for (tid,) in ctx.log.select("DISTINCT task_id", "WHERE type='github.ready' AND task_id IN "
+                                 "(SELECT id FROM tasks WHERE origin=? AND status='done') ORDER BY task_id", (GITHUB,)):
+        try:
+            if _unfinished_push(ctx, tid):
+                out.append(tid)
+        except Exception:  # noqa: BLE001 - one task that cannot be read does not hold the others
+            log.exception("the push of %s could not be looked at", tid)
+    return out
+
+
+def _unfinished_push(ctx, tid: str) -> bool:
+    from ..kernel.tasks import load_task
+
+    row = ctx.log.last(tid, "github.ready")
+    if row is None or "why" in (row["payload"] or {}):
+        return False
+    since = row["seq"]
+    if ctx.log.has(tid, "pr.opened", "pr.pushed", since=since) or \
+            ctx.log.has(tid, "approval.asked", since=since, match={"tool": "pr_push"}):
+        return False
+    task = load_task(ctx.conn, tid)
+    head = _head(ctx, task)
+    if not head:
+        return False
+    if repair.round_open(ctx.log, tid):
+        return True
+    return _has_work(ctx, task) and pr_state(ctx.conn, tid).head != head
+
+
+def _final_answer(ctx, tid: str) -> str:
+    row = ctx.conn.execute(
+        "SELECT content FROM artifacts WHERE task_id=? AND kind='answer' "
+        "AND json_extract(origin_json, '$.source')='final' ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (tid,),
+    ).fetchone()
+    return row[0] if row else ""
+
+
+def _finish(ctx, gh: Gh, task, r, iso) -> dict:
+    from ..execute import loop
+
+    out = {}
+    if loop.is_done(r.status) and (repair.round_open(ctx.log, task.id) or _has_work(ctx, task)):
+        _ready(ctx, task)
+    if repair.round_open(ctx.log, task.id):
+        out.update(repair.finish_round(ctx, task, r, iso))
+        if "committed" in out:
+            out.update(_deliver(ctx, gh, task))
+    elif loop.is_done(r.status) and _has_work(ctx, task):
+        out.update(_deliver(ctx, gh, task))
+    if out.get("push_refused"):
+        _close_push(ctx, task.id, out["push_refused"])
+    return out
+
+
+def _pick_up_push(ctx, gh: Gh, iso, tid: str) -> dict | None:
+    from ..execute.loop.outcome import TaskResult
+    from ..kernel.tasks import load_task
+
+    with task_lock(ctx, tid):
+        if not _unfinished_push(ctx, tid):
+            return None
+        task = load_task(ctx.conn, tid)
+        r = TaskResult(tid, "done", answer=_final_answer(ctx, tid))
+        entry = {"task_id": tid, "status": "done", **_finish(ctx, gh, task, r, iso)}
+        if why := _not_pushed(ctx, task, r, entry):
+            notice(ctx, tid, "github.trouble", {"text": why})
+        return entry
 
 
 def _not_pushed(ctx, task, r, entry: dict) -> str | None:
@@ -313,6 +393,7 @@ def _broke(ctx, tid: str, e: Exception) -> dict:
         text = f"{tid} is {task.status.value}, but the step after it failed: {why}"
         if pr_state(ctx.conn, tid).offerable:
             text += f". Its pull request can be opened with: bucephalus pr {tid}"
+        _close_push(ctx, tid, why)
     else:
         if task.status != TaskStatus.FAILED:
             ctx.log.append(tid, "task.crashed", {"error": why})
@@ -333,6 +414,15 @@ def run_pending(ctx, gh: Gh, run_isolated: repair.RunIsolated | None = None,
     for tid in _to_run(ctx, hurry):
         try:
             entry = _run_one(ctx, gh, iso, tid)
+        except RunLockBusy:
+            continue
+        except Exception as e:  # noqa: BLE001
+            entry = _broke(ctx, tid, e)
+        if entry is not None:
+            out.append(entry)
+    for tid in open_pushes(ctx):
+        try:
+            entry = _pick_up_push(ctx, gh, iso, tid)
         except RunLockBusy:
             continue
         except Exception as e:  # noqa: BLE001

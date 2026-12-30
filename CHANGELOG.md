@@ -10,6 +10,17 @@
 Dates are commit dates. `0.1.0` is not released yet — see "Unreleased" for
 what still stands between here and a first iteration.
 
+## GitHub work that could get stuck - 2026-12-30 (no HARNESS_VERSION change: no prompt bytes)
+
+- A GitHub task that was finished when the program stopped, but not pushed yet, is pushed or asked about at the next look of
+  `github poll` or `github run`. The same holds for a repair round. Tasks from before this change are left alone.
+- A webhook event that starts a task is stored and answered at once; the task starts at the next look. Events over 10 MB are
+  refused, because a task cannot keep them as a file.
+- When GitHub's merge queue drops a pull request, you are asked once whether to merge it.
+- An answer to an item of a board that came from Telegram, GitHub or a schedule continues the board, not only the item.
+- A repair round that changes no file makes no commit. Two programs that write to the outbox or the list of promoted skills at
+  the same moment no longer mix their lines.
+
 ## Ready for the first real use - 2026-12-30 (no HARNESS_VERSION change: no prompt bytes)
 
 Every connection that has only met a fake was compared with the vendor's current documentation.

@@ -175,8 +175,8 @@ def test_a_webhook_beyond_the_bound_is_answered_with_an_error_so_it_can_come_aga
     with pytest.raises(webhooks.Refused) as e:
         webhooks.receive_github(gh_ctx, "gh", hdr, body, gh)
     assert e.value.status == 503
-    gh_ctx.conn.execute("UPDATE tasks SET status='done'")
-    assert webhooks.receive_github(gh_ctx, "gh", hdr, body, gh)["action"] == "task"
+    monkeypatch.setattr(intake, "KEPT_EACH", 1)
+    assert webhooks.receive_github(gh_ctx, "gh", hdr, body, gh)["action"] == "kept"
 
 
 def test_a_kept_event_is_checked_again_and_one_that_fails_does_not_hold_the_others(gh_ctx, monkeypatch):

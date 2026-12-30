@@ -213,16 +213,15 @@ def cmd_status(ctx, args, console) -> int:
 
 
 def _say_next(ctx, console, out: dict) -> None:
-    from .control.server.shared import to_run
     from .execute.loop import not_started
-    from .kernel.asks import owner, to_resume
+    from .kernel.asks import to_resume, to_run
 
-    tid = to_run(ctx, out["task_id"])
+    tid = to_run(ctx.conn, out["task_id"])
     task = load_task(ctx.conn, tid)
     if task.status != "paused":
         return
     origin = ctx.task_origin(out["task_id"])
-    if origin in (TELEGRAM, GITHUB) and owner(ctx.conn, out["task_id"]) in to_resume(ctx.conn, origin):
+    if origin in (TELEGRAM, GITHUB) and tid in to_resume(ctx.conn, origin):
         console.print(("bucephalus channel" if origin == TELEGRAM else "bucephalus github poll") + " takes it up")
         return
     if not out["approved"] and not_started(ctx, task) is not None:

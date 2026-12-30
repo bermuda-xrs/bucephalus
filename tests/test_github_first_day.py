@@ -49,14 +49,25 @@ def test_an_enabled_github_hook_accepts_a_body_over_64kb(gh_ctx, monkeypatch):
     assert r.status_code == 413 and "64 KB" in r.text
 
 
-def test_a_github_hook_over_25mb_is_refused_and_the_message_names_the_limit(gh_ctx):
+def test_a_github_hook_over_10mb_is_refused_and_the_message_names_the_limit(gh_ctx):
     webhooks.create(gh_ctx, "gh", "github events", "work", kind="github")
     c = hook_client(gh_ctx)
     r = c.post("/hooks/gh", content=b"x" * (webhooks.MAX_GITHUB_BODY + 1),
                headers={"X-GitHub-Event": "issues", "X-GitHub-Delivery": "d", "content-type": "application/json"})
-    assert r.status_code == 413 and "25 MB" in r.text
+    assert r.status_code == 413 and "10 MB" in r.text
     assert c.post("/hooks/nosuch", content=b"x" * 70_000,
                   headers={"X-GitHub-Event": "issues", "X-GitHub-Delivery": "d"}).status_code == 401
+
+
+def test_an_event_that_its_task_could_not_keep_as_a_file_is_refused_at_once(gh_ctx):
+    out = webhooks.create(gh_ctx, "gh", "github events", "work", kind="github")
+    body = json.dumps({**issue(), "pad": [0] * 3_000_000}, separators=(",", ":")).encode()
+    assert len(body) < webhooks.MAX_GITHUB_BODY
+    hdr = {"x-github-event": "issues", "x-github-delivery": "d-wide", "x-hub-signature-256": sign(out["secret"], body)}
+    with pytest.raises(webhooks.Refused) as e:
+        webhooks.receive_github(gh_ctx, "gh", hdr, body, FakeGh({"alice": "write"}))
+    assert e.value.status == 413 and "10 MB" in str(e.value)
+    assert gh_ctx.conn.execute("SELECT COUNT(*) FROM github_kept").fetchone()[0] == 0
 
 
 def test_github_hook_prints_the_events_to_tick_and_that_json_is_required(gh_ctx):

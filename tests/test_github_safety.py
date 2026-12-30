@@ -518,13 +518,16 @@ def test_a_webhook_that_fails_answers_with_an_error_and_tells_the_user_once(gh_c
 
     out = webhooks.create(gh_ctx, "gh", "github events", "work", kind="github")
     body = json.dumps(issue()).encode()
+    real = intake.classify
+    monkeypatch.setattr(intake, "classify", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
     for d in ("d-1", "d-2"):
         hdr = {"x-github-event": "issues", "x-github-delivery": d, "x-hub-signature-256": sign(out["secret"], body)}
         with pytest.raises(webhooks.Refused) as e:
-            webhooks.receive_github(gh_ctx, "gh", hdr, body, PollGh({}, perm=Resp(0, {}, {})))
+            webhooks.receive_github(gh_ctx, "gh", hdr, body, PollGh({}))
         assert e.value.status == 503
     assert len(trouble(gh_ctx)) == 1
-    assert webhooks.receive_github(gh_ctx, "gh", hdr, body, PollGh({}))["action"] == "task", "sent again, it works"
+    monkeypatch.setattr(intake, "classify", real)
+    assert webhooks.receive_github(gh_ctx, "gh", hdr, body, PollGh({}))["action"] == "kept", "sent again, it works"
 
 
 def test_an_event_another_process_is_handling_is_not_handled_twice(gh_ctx):

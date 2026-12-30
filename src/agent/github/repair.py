@@ -71,6 +71,11 @@ def _waits(ctx, task) -> str | None:
         return f"The task of {name} waits for an answer"
     if task.status == TaskStatus.DONE and _push_asked(ctx, task.id):
         return f"The push of {name} waits for an answer"
+    if task.status == TaskStatus.DONE and not round_open(ctx.log, task.id):  # a comment during the checks opens the next round
+        from .runner import _unfinished_push
+
+        if _unfinished_push(ctx, task.id):
+            return f"The push of {name} has not been made yet"
     return None
 
 
@@ -258,9 +263,11 @@ def finish_round(ctx, task, result, run_isolated: RunIsolated | None) -> dict:
         ctx.log.append(task.id, "verify.passed" if j.passed else "verify.failed",
                        {"verifier": j.verifier_id, "score": round(j.score, 4), "detail": j.observation})
         record["judge"] = "pass" if j.passed else "fail"
-        sha = git_commit(ctx, task) if j.passed else None
+        sha = git_commit(ctx, task, empty=False) if j.passed else None
         outcome = "committed" if sha else "checks failed" if not check.passed else \
             "judge failed" if not j.passed else "nothing to commit"
+        if j.passed and not sha and ctx.log.has(task.id, "git.skipped", since=ctx.log.last(task.id, "github.repair")["seq"]):
+            outcome = "the commit failed; the reason is in the task's record"  # git's own words can hold paths, and the PR shows this
     ctx.log.append(task.id, "github.repaired", {**record, "sha": sha, "result": outcome})
     if sha:
         return {"round": n, "committed": sha}

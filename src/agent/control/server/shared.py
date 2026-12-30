@@ -6,9 +6,8 @@ import threading
 from fastapi import HTTPException
 
 from ...cost import BudgetStop
-from ...kernel.asks import owner
+from ...kernel import asks
 from ...kernel.tasks import load_task
-from ...kernel.types import TaskStatus
 from ...models.base import BackendError, Billing, NotLoggedIn, PlanLimit, Retryable
 from ...models.stall import ModelStall
 from ...shown import clean
@@ -61,14 +60,7 @@ def task_or_404(ctx, task_id: str):
 
 
 def to_run(ctx, task_id: str) -> str:
-    # a delegated task goes on inside the one that waits for it, never on its own
-    top = owner(ctx.conn, task_id)
-    parent = load_task(ctx.conn, top).parent_id
-    if parent is None or not ctx.log.has(parent, "delegation.opened", match={"child_task_id": top}):
-        return top
-    item = ctx.log.last(parent, "board.item_taken", "board.item_paused", "board.item_unpaused", match={"child": top})
-    waits = item is not None and item["type"] == "board.item_paused"
-    return parent if waits or load_task(ctx.conn, parent).status == TaskStatus.RUNNING else top
+    return asks.to_run(ctx.conn, task_id)
 
 
 def find_preset(ctx, name: str, missing: int = 404) -> dict:

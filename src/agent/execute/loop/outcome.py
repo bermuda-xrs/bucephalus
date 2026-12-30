@@ -60,7 +60,7 @@ def not_started(ctx, task) -> TaskResult | None:
     return TaskResult(task.id, "paused", reason=f"approval required for {row[1]}", approval_id=row[0]) if row else None
 
 
-def git_commit(ctx, task) -> str | None:
+def git_commit(ctx, task, empty: bool = True) -> str | None:
     if not ctx.config.git_mode:
         return None
     from ...gitmode import commit_scope, task_branch_where
@@ -71,7 +71,7 @@ def git_commit(ctx, task) -> str | None:
         wt, where, scopes = task_branch_where(ctx, task)
         w = who(ctx, task)
         sha = commit_scope(where, scopes, branch, plain(f"bucephalus {task.id}: {task.contract.goal[:72]}") + "\n\n"
-                           + "\n".join(trailers(w)), expect=wt.get("identity") if wt else None)
+                           + "\n".join(trailers(w)), expect=wt.get("identity") if wt else None, empty=empty)
     except Exception as e:  # noqa: BLE001 - whatever git does, the task still has to end
         ctx.log.append(task.id, "git.skipped", {"why": str(e)[:300]})
         return None

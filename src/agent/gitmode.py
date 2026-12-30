@@ -74,7 +74,8 @@ def identity(top: Path, dirs: tuple[Path, Path] | None = None) -> dict:
     return {"gitdir": str(gitdir), "common": str(common), "dotgit": _dotgit(top)}
 
 
-def commit_scope(root, scopes: list[str], branch: str, message: str, expect: dict | None = None) -> str | None:
+def commit_scope(root, scopes: list[str], branch: str, message: str, expect: dict | None = None,
+                 empty: bool = True) -> str | None:
     top = toplevel(root)
     if top is None or not scopes:
         return None
@@ -88,6 +89,8 @@ def commit_scope(root, scopes: list[str], branch: str, message: str, expect: dic
                 raise GitModeError(f"the artifact scope {s!r} covers the repository's .git; git mode refuses it")
     head = git(top, "rev-parse", "--verify", "-q", "HEAD", check=False).stdout.strip()
     tree = scope_tree(top, root, scopes, head)
+    if not empty and head and git(top, "rev-parse", f"{head}^{{tree}}").stdout.strip() == tree:
+        return None
     sha = git(top, "commit-tree", tree, "-m", message, *(["-p", head] if head else [])).stdout.strip()
     git(top, "update-ref", f"refs/heads/{branch}", sha)
     return sha

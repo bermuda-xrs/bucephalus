@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 from dataclasses import dataclass
 
@@ -19,11 +20,14 @@ MERGEABLE = frozenset({"CLEAN", "HAS_HOOKS"})
 DRAFT_OK = frozenset({"DRAFT", "BLOCKED"})
 GUARDED = ".github/"
 VIEW = "state,baseRefName,headRefOid,isDraft,mergeStateStatus,changedFiles,isCrossRepository"
+QUEUE_VIEW = "query($url:URI!){resource(url:$url){...on PullRequest{isInMergeQueue autoMergeRequest{enabledAt}}}}"
 NOT_OURS = "the pull request comes from another repository, so it is not ours"
 CLOSED = "the pull request is closed"
 NEVER = "github.merge is never"
 QUEUED = "GitHub has queued it"
+DROPPED = "GitHub's merge queue dropped it"
 SETTLE_S, SETTLE_STEP_S = 60, 5
+QUEUE_S = 300  # GitHub can take a moment to put a pull request into its queue
 
 
 @dataclass(frozen=True)
@@ -79,9 +83,27 @@ def _retargeted(view: dict, base: str | None) -> str | None:
     return None if now == base else f"its target branch is now {plain(now or 'unknown')}, not {plain(base or 'the recorded one')}"
 
 
-def _queued(ctx, task_id: str, since: int = -1) -> bool:
+def _blocks(ctx, task_id: str, since: int = -1):
     row = ctx.log.last(task_id, "pr.merge_asked", since=since)
-    return bool(row and QUEUED in (row["payload"].get("blocks") or ()))
+    return row["payload"].get("blocks") or () if row else ()
+
+
+def _queued(ctx, task_id: str, since: int = -1) -> bool:
+    return QUEUED in _blocks(ctx, task_id, since)
+
+
+def _queue_dropped(gh, url: str) -> bool:
+    try:
+        r = gh.run("api", "graphql", "-f", "query=" + QUEUE_VIEW, "-f", "url=" + url)
+        raw = json.loads(r.stdout or "null")
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return False
+    if r.returncode != 0 or not isinstance(raw, dict) or raw.get("errors"):
+        return False
+    data = raw.get("data")
+    res = data.get("resource") if isinstance(data, dict) else None
+    return (isinstance(res, dict) and res.get("isInMergeQueue") is False
+            and "autoMergeRequest" in res and res["autoMergeRequest"] is None)
 
 
 def open_steps(ctx) -> list[str]:
@@ -107,8 +129,14 @@ def over(ctx, task_id: str, gh) -> dict | None:
         ctx.log.append(task_id, "pr.merge_refused", {"url": url, "head": view.get("headRefOid"), "why": CLOSED})
         return {"merge": CLOSED}
     push = ctx.log.last(task_id, "pr.opened", "pr.pushed")
-    if _queued(ctx, task_id, push["seq"] if push else -1):
+    since = push["seq"] if push else -1
+    if _queued(ctx, task_id, since):
+        age = time.time() - ctx.log.last(task_id, "pr.merge_asked")["created_at"]
+        if url and view.get("state") == "OPEN" and age >= QUEUE_S and _queue_dropped(gh, url):
+            return ask_person(ctx, task_id, url, pr_state(ctx.conn, task_id).head or "", base_of(ctx.conn, task_id), [DROPPED])
         return {"merge": "queued"}
+    if DROPPED in _blocks(ctx, task_id, since):
+        return {"merge": "asked"}
     return None
 
 

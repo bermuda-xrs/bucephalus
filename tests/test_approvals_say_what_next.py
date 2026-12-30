@@ -6,8 +6,10 @@ import io
 import pytest
 from rich.console import Console
 
+from agent.channel.telegram import FakeTransport, TelegramBot
 from agent.cli import cmd_approvals
 from agent.execute.loop import run_task
+from agent.kernel.asks import to_resume
 from agent.kernel.tasks import create_task, set_status
 from agent.kernel.types import Budget, TaskContract, TaskStatus
 from agent.security.origin import GITHUB, TELEGRAM
@@ -47,7 +49,8 @@ def test_a_denial_of_a_paused_task_says_the_same_run_command(ctx):
     assert f"next: bucephalus run {t.id}" in out
 
 
-def test_a_board_item_says_to_run_the_parent(ctx, task):
+@pytest.mark.parametrize("origin", ["local", TELEGRAM, GITHUB])
+def test_a_board_item_continues_its_board(ctx, task, origin):
     from test_r1_board_lease import _board
 
     ctx.config.autonomy.auto_review = False
@@ -57,11 +60,18 @@ def test_a_board_item_says_to_run_the_parent(ctx, task):
     r = run_task(ctx, task.id)
     assert r.status == "paused" and r.approval_id, r
     child = ctx.pending_approvals()[0]["task_id"]
+    ctx.conn.execute("UPDATE tasks SET origin=?", (origin,))
+    ctx._origin.clear()
     assert child != task.id
     code, out = _decide(ctx, r.approval_id, True)
     assert code == 0
-    assert f"next: bucephalus run {task.id}" in out
-    assert f"next: bucephalus run {child}" not in out
+    assert child not in out
+    if origin == "local":
+        assert f"next: bucephalus run {task.id}" in out
+    else:
+        assert to_resume(ctx.conn, origin) == [task.id] and "takes it up" in out
+    if origin == TELEGRAM:
+        assert TelegramBot(ctx, FakeTransport())._due(task.id)
 
 
 @pytest.mark.parametrize("origin, program", [
