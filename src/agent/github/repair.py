@@ -71,8 +71,9 @@ def _waits(ctx, task) -> str | None:
         return f"The task of {name} waits for an answer"
     if task.status == TaskStatus.DONE and _push_asked(ctx, task.id):
         return f"The push of {name} waits for an answer"
-    if task.status == TaskStatus.DONE:
+    if task.status == TaskStatus.DONE and not round_open(ctx.log, task.id):  # a comment during the checks opens the next round
         from .runner import _unfinished_push
+
         if _unfinished_push(ctx, task.id):
             return f"The push of {name} has not been made yet"
     return None
