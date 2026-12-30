@@ -224,7 +224,9 @@ def test_a_repair_whose_commit_fails_says_so(opened, monkeypatch):
     intake.handle(ctx, gh, "pull_request_review_comment", "r1", review(tid))
     monkeypatch.setattr(gitmode, "commit_scope", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
     out = runner.run_pending(ctx, gh, run_isolated=lambda w, a, *, timeout_s: Ran(0, "ok"))
-    assert "disk full" in out[0]["repair"]
+    assert "the commit failed" in out[0]["repair"]
+    kept = ctx.log.last(tid, "git.skipped")["payload"]["why"]
+    assert "disk full" in kept and "disk full" not in ctx.log.last(tid, "github.repaired")["payload"]["result"]
 
 
 def test_poll_takes_up_a_lost_push(ctx, repo, gh, watchers, monkeypatch):
